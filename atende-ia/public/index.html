@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AtendeIA</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Figtree:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/style.css?v=3" />
+</head>
+<body>
+  <!-- Entrada -->
+  <main id="tela-entrada" class="entrada" hidden>
+    <section class="entrada-texto">
+      <h1>Seu WhatsApp responde sozinho, do jeito da sua empresa.</h1>
+      <p>Conecte o número, conte para a assistente como funciona o seu negócio e acompanhe cada conversa. Quando o cliente precisar de uma pessoa, ela chama você.</p>
+    </section>
+    <form id="form-entrada" class="cartao entrada-form" novalidate>
+      <h2 id="entrada-titulo">Entrar</h2>
+      <label data-so-cadastro hidden>Nome da empresa
+        <input name="nome" autocomplete="organization" />
+      </label>
+      <label>E-mail
+        <input name="email" type="email" autocomplete="email" required />
+      </label>
+      <label>Senha
+        <input name="senha" type="password" autocomplete="current-password" required minlength="6" />
+      </label>
+      <p class="erro" id="entrada-erro" role="alert"></p>
+      <button class="botao primario" type="submit" id="entrada-botao">Entrar</button>
+      <button class="botao-link" type="button" id="alternar-entrada">Ainda não tenho conta</button>
+    </form>
+  </main>
+
+  <!-- Painel -->
+  <div id="tela-app" class="app" hidden>
+    <nav class="trilho" aria-label="Seções">
+      <span class="marca">AtendeIA</span>
+      <button data-aba="conversas" class="aba">Conversas <span class="contador" id="contador-humano" hidden></span></button>
+      <button data-aba="conexao" class="aba">Conexão <span class="ponto" id="ponto-wa"></span></button>
+      <button data-aba="assistente" class="aba">Assistente</button>
+      <div class="trilho-rodape">
+        <span id="nome-empresa"></span>
+        <button class="botao-link" id="sair">Sair</button>
+      </div>
+    </nav>
+
+    <!-- Conversas -->
+    <section id="aba-conversas" class="aba-conteudo conversas" hidden>
+      <aside class="lista">
+        <header class="lista-topo">
+          <h2>Conversas</h2>
+          <label class="filtro"><input type="checkbox" id="filtro-humano" /> Só quem precisa de mim</label>
+        </header>
+        <ul id="lista-conversas"></ul>
+        <p class="vazio" id="lista-vazia" hidden>Nenhuma conversa ainda. Quando alguém mandar mensagem para o seu WhatsApp, ela aparece aqui.</p>
+      </aside>
+      <article class="chat" id="chat">
+        <div class="chat-vazio" id="chat-vazio">
+          <p>Escolha uma conversa para ver o histórico.</p>
+          <div class="legenda">
+            <span class="voz cliente">Cliente</span>
+            <span class="voz ia">Assistente</span>
+            <span class="voz humano">Sua equipe</span>
+          </div>
+        </div>
+        <div class="chat-aberto" id="chat-aberto" hidden>
+          <header class="chat-topo">
+            <button class="botao-link voltar" id="voltar-lista" aria-label="Voltar para a lista">Voltar</button>
+            <div>
+              <h3 id="chat-nome"></h3>
+              <span id="chat-telefone" class="suave"></span>
+            </div>
+            <button class="botao" id="alternar-ia"></button>
+          </header>
+          <div class="faixa-humano" id="faixa-humano" hidden>A assistente passou esta conversa para você. Responda abaixo e reative a assistente quando terminar.</div>
+          <ol class="mensagens" id="mensagens"></ol>
+          <form class="compositor" id="form-enviar">
+            <textarea id="texto-enviar" rows="1" placeholder="Responder como equipe…" aria-label="Mensagem"></textarea>
+            <button class="botao primario" type="submit">Enviar</button>
+          </form>
+        </div>
+      </article>
+    </section>
+
+    <!-- Conexão -->
+    <section id="aba-conexao" class="aba-conteudo conexao" hidden>
+      <div class="conexao-qr cartao" id="caixa-qr"></div>
+      <div class="conexao-texto">
+        <h2 id="conexao-titulo">Conecte o WhatsApp da empresa</h2>
+        <ol class="passos" id="passos">
+          <li>Abra o WhatsApp no celular da empresa.</li>
+          <li>Toque em <strong>Mais opções</strong> ou <strong>Configurações</strong> e depois em <strong>Aparelhos conectados</strong>.</li>
+          <li>Toque em <strong>Conectar um aparelho</strong> e aponte a câmera para o código ao lado.</li>
+        </ol>
+        <p class="suave" id="conexao-nota">Use um número dedicado ao atendimento. Evite enviar mensagens em massa: isso pode bloquear o número.</p>
+        <div class="acoes">
+          <button class="botao primario" id="conectar">Gerar QR Code</button>
+          <button class="botao perigo" id="desconectar" hidden>Desconectar número</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Assistente -->
+    <section id="aba-assistente" class="aba-conteudo assistente" hidden>
+      <form id="form-config" class="config">
+        <header class="config-topo">
+          <h2>Assistente</h2>
+          <label class="interruptor">
+            <input type="checkbox" name="ia_ativa" />
+            <span>Responder clientes automaticamente</span>
+          </label>
+        </header>
+        <p class="pdv-status" id="pdv-status" hidden></p>
+        <div class="linha">
+          <label>Nome da empresa <input name="nome" required /></label>
+          <label>Nome da assistente <input name="nome_assistente" placeholder="Ex.: Bia" /></label>
+        </div>
+        <label>Sobre a empresa
+          <span class="dica">Tudo que a assistente pode usar para responder: produtos, preços, horários, endereço, formas de pagamento, entrega, políticas. Ela não inventa nada que não esteja aqui.</span>
+          <textarea name="base_conhecimento" rows="12" placeholder="Abrimos de segunda a sábado, das 8h às 18h.&#10;Troca de tela iPhone 11: R$ 350. Troca de bateria: a partir de R$ 120.&#10;Orçamento de conserto é grátis e sai em até 1 dia.&#10;Aceitamos Pix e cartão em até 10x.&#10;(Preços dos produtos e andamento das OS vêm direto do Zoom PDV.)"></textarea>
+        </label>
+        <label>Como ela deve atender
+          <span class="dica">Tom de voz, o que priorizar e quando chamar alguém da equipe.</span>
+          <textarea name="instrucoes" rows="5" placeholder="Seja simpática e use o nome do cliente. Quando perguntarem de celular, ofereça capinha e película. Conserto de placa ou aparelho molhado: chame a equipe."></textarea>
+        </label>
+        <label>Mensagem ao passar para a equipe
+          <input name="msg_transferencia" />
+        </label>
+        <div class="acoes">
+          <button class="botao primario" type="submit">Salvar alterações</button>
+          <span class="suave" id="config-status" role="status"></span>
+        </div>
+      </form>
+
+      <aside class="teste cartao">
+        <header>
+          <h3>Testar a assistente</h3>
+          <button class="botao-link" id="limpar-teste">Recomeçar</button>
+        </header>
+        <p class="suave">Converse como se fosse um cliente. O teste usa o que está escrito ao lado, mesmo antes de salvar.</p>
+        <label class="teste-numero" id="teste-numero" hidden>WhatsApp do cliente (opcional)
+          <span class="dica">Coloque o telefone de um cliente do PDV para testar as perguntas sobre o conserto dele.</span>
+          <input id="telefone-teste" inputmode="tel" placeholder="(11) 90000-0000" />
+        </label>
+        <ol class="mensagens" id="mensagens-teste"></ol>
+        <form class="compositor" id="form-teste">
+          <textarea id="texto-teste" rows="1" placeholder="Escreva como cliente…" aria-label="Mensagem de teste"></textarea>
+          <button class="botao primario" type="submit">Enviar</button>
+        </form>
+      </aside>
+    </section>
+  </div>
+
+  <div class="aviso" id="aviso" role="status" hidden></div>
+  <script src="/app.js?v=3" type="module"></script>
+</body>
+</html>

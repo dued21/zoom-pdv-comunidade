@@ -1,0 +1,12 @@
+{
+  "name": "zoom-pdv-comunidade",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ponto de venda local e assistência técnica com SQLite.",
+  "license": "MIT",
+  "engines": { "node": ">=22.13.0" },
+  "scripts": {
+    "start": "node zoom-pdv/server.js",
+    "test": "node --test tests/smoke.test.cjs"
+  }
+}

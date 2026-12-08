@@ -1,0 +1,441 @@
+// Zoom PDV Comunidade, com dados locais em SQLite.
+// Não precisa de nenhum pacote extra: só o Node.js.
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+
+const PORTA = +process.env.ZOOM_PORTA || 5270;
+const LAN_MICROSCOPIO = process.env.ZOOM_MICRO_LAN === '1';
+const RAIZ = __dirname;
+const DADOS = process.env.ZOOM_DADOS || path.join(RAIZ, 'dados');
+const BACKUPS = path.join(DADOS, 'backups');
+const ARQ_CFG = path.join(DADOS, 'servidor.json');
+const ESTATICOS = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/index.html': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/microscopio.js': ['microscopio.js', 'text/javascript; charset=utf-8'],
+  '/microscopio/ao-vivo': ['microscopio-ao-vivo.html', 'text/html; charset=utf-8'],
+  '/microscopio-ao-vivo.js': ['microscopio-ao-vivo.js', 'text/javascript; charset=utf-8'],
+  '/reparos.js': ['reparos.js', 'text/javascript; charset=utf-8'],
+  '/reparos-dados.json': ['reparos-dados.json', 'application/json; charset=utf-8'],
+  '/reparos-iphone.js': ['reparos-iphone.js', 'text/javascript; charset=utf-8'],
+  '/reparos-iphone.json': ['reparos-iphone.json', 'application/json; charset=utf-8'],
+  '/app.css': ['app.css', 'text/css; charset=utf-8'],
+  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'],
+  '/icone.svg': ['icone.svg', 'image/svg+xml'],
+};
+
+fs.mkdirSync(BACKUPS, { recursive: true });
+// diagnóstico de celular pelo USB. A página de testes abre no celular do cliente por outra porta,
+// só acessível pelo cabo (adb reverse), sem nenhum acesso aos dados da loja.
+const PORTA_TESTE = PORTA + 1;
+const diag = require('./diagnostico').criar({ raiz: RAIZ, portaTeste: PORTA_TESTE });
+const iphone = require('./iphone').criar(RAIZ);
+const buscarGuiasReparo = require('./reparos-busca').buscar;
+const lerJSON = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return null; } };
+function gravar(f, texto) {
+  const tmp = f + '.tmp';
+  fs.writeFileSync(tmp, texto);
+  try { fs.renameSync(tmp, f); } catch (e) { fs.writeFileSync(f, texto); try { fs.unlinkSync(tmp); } catch (_) { } }
+}
+
+const cfg = lerJSON(ARQ_CFG) || {};
+if (!cfg.chave || !cfg.bancoId) {
+  cfg.chave ||= crypto.randomBytes(16).toString('hex');
+  cfg.bancoId ||= crypto.randomUUID();
+  gravar(ARQ_CFG, JSON.stringify(cfg, null, 2));
+}
+
+// banco de dados SQLite em dados\zoom-pdv.db (traz o estado.json antigo sozinho na primeira vez)
+const db = require('./banco').criar({ dados: DADOS, backups: BACKUPS });
+const salvarEstado = (state, operacao) => db.salvar(state, operacao);
+const respostaEstado = () => `{"rev":${db.rev},"bancoId":${JSON.stringify(cfg.bancoId)},"state":${db.json || 'null'}}`;
+// cópia na nuvem (Google Drive / OneDrive) e início com o Windows
+// fotos dos produtos: arquivos em dados\fotos, com nome aleatório; o produto guarda só o nome do arquivo
+const FOTOS = path.join(DADOS, 'fotos');
+const FOTOS_OS = path.join(DADOS, 'os-fotos');
+fs.mkdirSync(FOTOS, { recursive: true });
+fs.mkdirSync(FOTOS_OS, { recursive: true });
+const FOTO_NOME = /^[a-f0-9]{24}\.(webp|jpg|png)$/;
+function tipoFoto(buf) {
+  if (buf.length > 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'webp';
+  if (buf.length > 3 && buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) return 'jpg';
+  if (buf.length > 8 && buf.readUInt32BE(0) === 0x89504E47) return 'png';
+  return null;
+}
+// ao ligar, apaga fotos que nenhum produto usa mais (só as com mais de 2 dias, para não pegar uma recém-enviada)
+setTimeout(() => {
+  try {
+    const usadas = new Set(((db.state && db.state.produtos) || []).map(p => p.foto).filter(Boolean));
+    for (const n of fs.readdirSync(FOTOS)) {
+      if (!FOTO_NOME.test(n) || usadas.has(n)) continue;
+      const f = path.join(FOTOS, n);
+      if (Date.now() - fs.statSync(f).mtimeMs > 2 * 86400e3) fs.unlinkSync(f);
+    }
+  } catch (e) { console.error('Limpeza de fotos:', e.message); }
+}, 20000).unref();
+function fotosOsUsadas() {
+  const nomes = new Set();
+  for (const o of Array.isArray(db.state?.os) ? db.state.os : []) {
+    for (const grupo of [o?.fotos?.entrada, o?.fotos?.saida]) {
+      if (Array.isArray(grupo)) for (const foto of grupo) if (typeof foto?.nome === 'string' && FOTO_NOME.test(foto.nome)) nomes.add(foto.nome);
+    }
+  }
+  return nomes;
+}
+const protecao = require('./protecao').criar({ raiz: RAIZ, db, cfg, fotos: FOTOS, fotosOs: FOTOS_OS, fotosOsUsadas, salvarCfg: () => gravar(ARQ_CFG, JSON.stringify(cfg, null, 2)) });
+const restauro = require('./restauro').criar({ backups: BACKUPS, db, cfg, fotos: FOTOS, fotosOs: FOTOS_OS,
+  salvarCfg: () => gravar(ARQ_CFG, JSON.stringify(cfg, null, 2)) });
+
+// ---------- quem está pedindo ----------
+const LOOP = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+function ehLocal(req) {
+  // o próprio PC, acessando por localhost (o túnel também chega por localhost, mas com cabeçalhos da Cloudflare)
+  const h = req.headers;
+  if (!LOOP.has(req.socket.remoteAddress)) return false;
+  if (h['cf-connecting-ip'] || h['cf-ray'] || h['x-forwarded-for']) return false;
+  const host = String(h.host || '').toLowerCase();
+  return host === `localhost:${PORTA}` || host === `127.0.0.1:${PORTA}`;
+}
+const autorizado = req => ehLocal(req);
+
+const aparelhos = new Map();
+function registrarAparelho(req) {
+  const id = String(req.headers['x-aparelho'] || '').slice(0, 40); if (!id) return;
+  const via = ehLocal(req) ? 'pc' : (req.headers['cf-connecting-ip'] ? 'internet' : 'wifi');
+  let usuario = ''; try { usuario = decodeURIComponent(String(req.headers['x-usuario'] || '')).slice(0, 60); } catch (e) { }
+  const ua = String(req.headers['user-agent'] || '');
+  const tipo = /iphone/i.test(ua) ? 'iPhone' : /ipad/i.test(ua) ? 'iPad' : /android/i.test(ua) ? 'Android' : /windows/i.test(ua) ? 'Windows' : /mac os/i.test(ua) ? 'Mac' : 'Navegador';
+  aparelhos.set(id, { id, via, usuario, tipo, ip: req.headers['cf-connecting-ip'] || req.socket.remoteAddress, visto: Date.now() });
+}
+
+function ipsDaRede() {
+  const out = [];
+  for (const [nome, lista] of Object.entries(os.networkInterfaces())) {
+    if (/vethernet|virtualbox|vmware|hyper-v|wsl|loopback|bluetooth/i.test(nome)) continue;
+    for (const a of lista || []) if (a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.')) out.push({ ip: a.address, rede: nome });
+  }
+  const prio = ip => ip.startsWith('192.168.') ? 0 : ip.startsWith('10.') ? 1 : /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ? 2 : 3;
+  return out.sort((a, b) => prio(a.ip) - prio(b.ip));
+}
+
+// Um visor por servidor. A imagem fica só em memória e expira quando a câmera deixa de enviar.
+const MICRO_ROTA = '/api/microscopio/ao-vivo';
+const MICRO_LIMITE = 320 * 1024;
+const ipDaLan = ip => /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(ip);
+let microSessao = null;
+function microExpirar() {
+  if (microSessao && microSessao.expira <= Date.now()) microSessao = null;
+}
+setInterval(microExpirar, 2000).unref();
+
+async function microAoVivo(req, res) {
+  const local = ehLocal(req);
+  const h = req.headers;
+  const metodo = req.method;
+  if (metodo === 'GET') {
+    const remoto = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    if (h.forwarded || (!local && (!ipDaLan(remoto) || h['cf-connecting-ip'] || h['cf-ray'] || h['x-forwarded-for']))) {
+      return enviar(res, 403, { erro: 'Acesso disponível apenas na rede local.' });
+    }
+  } else if (!local || h.forwarded || h['x-zoom'] !== '1') return enviar(res, 403, { erro: 'Abra o Zoom PDV no PC do microscópio.' });
+  microExpirar();
+  if (metodo === 'POST') {
+    if (!LAN_MICROSCOPIO) return enviar(res, 409, { erro: 'Abra a opção Microscópio em rede na instalação do Zoom PDV Comunidade.' });
+    const enderecos = ipsDaRede().filter(a => ipDaLan(a.ip) && !/tailscale|warp|wireguard|vpn|tunnel/i.test(a.rede))
+      .map(a => ({ ip: a.ip, origem: 'http://' + a.ip + ':' + PORTA }));
+    if (!enderecos.length) return enviar(res, 409, { erro: 'Conecte o PC ao Wi-Fi ou cabo da rede local.' });
+    const codigo = crypto.randomBytes(16).toString('hex');
+    microSessao = { codigo, expira: Date.now() + 15000, imagem: null, quadro: 0, visto: 0 };
+    return enviar(res, 201, { codigo, enderecos });
+  }
+  if (!microSessao || h['x-micro-codigo'] !== microSessao.codigo) return enviar(res, 410, { erro: 'Transmissão encerrada.' });
+  const sessao = microSessao;
+  const semConteudo = () => { res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); };
+  if (metodo === 'DELETE') { microSessao = null; return semConteudo(); }
+  if (metodo === 'GET') {
+    sessao.visto = Date.now();
+    if (!sessao.imagem || String(sessao.quadro) === h['x-micro-quadro']) return semConteudo();
+    res.writeHead(200, {
+      'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+      'X-Micro-Quadro': String(sessao.quadro),
+    });
+    return res.end(sessao.imagem);
+  }
+  if (metodo !== 'PUT') return enviar(res, 405, { erro: 'Método inválido.' });
+  if (!(Number(h['content-length']) > 3 && Number(h['content-length']) <= MICRO_LIMITE)) return enviar(res, 413, { erro: 'Imagem fora do limite.' });
+  const imagem = await lerBuffer(req, MICRO_LIMITE);
+  if (microSessao !== sessao || sessao.expira <= Date.now()) return enviar(res, 410, { erro: 'Transmissão encerrada.' });
+  if (tipoFoto(imagem) !== 'jpg') return enviar(res, 415, { erro: 'Imagem JPEG inválida.' });
+  sessao.imagem = imagem;
+  sessao.quadro++;
+  sessao.expira = Date.now() + 8000;
+  return enviar(res, 200, { assistindo: Date.now() - sessao.visto < 4000 });
+}
+
+// atendimento com IA no WhatsApp (pasta atende-ia): liga junto com o PDV real (não nos testes, que usam outra porta)
+const whatsIA = require('./whatsapp-ia').criar({ raiz: RAIZ });
+const LIGAR_WHATS_IA = PORTA === 5270 && process.env.ZOOM_WHATSAPP_IA === '1';
+process.on('exit', () => whatsIA.parar());
+['SIGINT', 'SIGTERM', 'SIGHUP'].forEach(s => process.on(s, () => process.exit(0)));
+
+// ---------- HTTP ----------
+function enviar(res, status, obj, extra = {}) {
+  const corpo = typeof obj === 'string' ? obj : JSON.stringify(obj);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...extra });
+  res.end(corpo);
+}
+function lerBuffer(req, limite = 80 * 1024 * 1024) {
+  return new Promise((ok, falha) => {
+    const partes = []; let tam = 0;
+    req.on('data', c => { tam += c.length; if (tam > limite) { falha(new Error('grande demais')); req.destroy(); } else partes.push(c); });
+    req.on('end', () => ok(Buffer.concat(partes)));
+    req.on('error', falha);
+  });
+}
+const lerCorpo = async (req, limite) => (await lerBuffer(req, limite)).toString('utf8');
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Private-Network': 'true' };
+
+async function api(req, res, rota) {
+  const local = ehLocal(req);
+  // usados pela página aberta direto do arquivo (file://) para achar o servidor e trazer os dados antigos
+  if (rota === '/api/ping') return enviar(res, 200, { app: 'zoom-pdv', local, temDados: !!db.state }, CORS);
+  if (rota === '/api/migrar' && req.method === 'OPTIONS') { res.writeHead(204, { ...CORS, 'Access-Control-Allow-Methods': 'POST' }); return res.end(); }
+  if (rota === '/api/migrar' && req.method === 'POST') {
+    if (!local || req.headers['x-zoom'] !== '1') return enviar(res, 403, { erro: 'só no computador' });
+    const txt = await lerCorpo(req);
+    if (db.state) return enviar(res, 200, { migrado: false }, CORS);
+    let st; try { st = JSON.parse(txt); } catch (e) { return enviar(res, 400, { erro: 'json' }, CORS); }
+    if (!st || !Array.isArray(st.produtos)) return enviar(res, 400, { erro: 'formato' }, CORS);
+    try { salvarEstado(st); } catch (e) { return enviar(res, 500, { erro: 'gravar' }, CORS); }
+    console.log('Dados do navegador trazidos para o servidor.');
+    return enviar(res, 200, { migrado: true, rev: db.rev }, CORS);
+  }
+
+  if (!autorizado(req)) return enviar(res, 401, { erro: 'acesso negado' });
+  // pedidos que mudam algo precisam do cabeçalho x-zoom (impede que outros sites mexam no PDV)
+  if (req.method !== 'GET' && req.headers['x-zoom'] !== '1') return enviar(res, 403, { erro: 'cabeçalho' });
+  registrarAparelho(req);
+
+  if (rota === '/api/pix-config' && req.method === 'GET') {
+    const config = db.state?.config;
+    return enviar(res, 200, { pix: config?.pix || {}, loja: { nome: config?.loja?.nome, cidade: config?.loja?.cidade } });
+  }
+  if (rota === '/api/rev' && req.method === 'GET') return enviar(res, 200, { rev: db.rev });
+  if (rota === '/api/estado' && req.method === 'GET') {
+    if (req.headers['if-none-match'] === `"${cfg.bancoId}:${db.rev}"`) {
+      res.writeHead(304, { 'Cache-Control': 'no-store' }); return res.end();
+    }
+    return enviar(res, 200, respostaEstado());
+  }
+  if (rota === '/api/estado' && req.method === 'PUT') {
+    let corpo; try { corpo = JSON.parse(await lerCorpo(req)); } catch (e) { return enviar(res, 400, { erro: 'json' }); }
+    if (!corpo || !corpo.state || !Array.isArray(corpo.state.produtos)) return enviar(res, 400, { erro: 'formato' });
+    if (corpo.bancoId != null && corpo.bancoId !== cfg.bancoId) return enviar(res, 412, { erro: 'banco diferente' });
+    let operacao;
+    if (corpo.operacao != null) {
+      if (typeof corpo.operacao !== 'string' || !/^[a-f0-9]{32}$/.test(corpo.operacao)) return enviar(res, 400, { erro: 'operação inválida' });
+      const hash = crypto.createHash('sha256').update(JSON.stringify(corpo)).digest('hex');
+      const anterior = db.operacao(corpo.operacao);
+      if (anterior) return anterior.hash === hash
+        ? enviar(res, 200, { rev: anterior.rev })
+        : enviar(res, 422, { erro: 'operação reutilizada' });
+      operacao = { id: corpo.operacao, hash };
+    }
+    if (!corpo.forcar && corpo.baseRev !== db.rev) return enviar(res, 409, respostaEstado());
+    try { salvarEstado(corpo.state, operacao); } catch (e) { console.error('Erro ao gravar no banco:', e.message); return enviar(res, 500, { erro: 'gravar' }); }
+    return enviar(res, 200, { rev: db.rev });
+  }
+  // foto de produto (vale também pelo celular): o app já manda a imagem reduzida
+  if (rota === '/api/foto' && req.method === 'POST') {
+    let buf; try { buf = await lerBuffer(req, 4 * 1024 * 1024); } catch (e) { return enviar(res, 413, { erro: 'Foto grande demais' }); }
+    const ext = tipoFoto(buf);
+    if (!ext) return enviar(res, 400, { erro: 'Arquivo não é uma foto (use JPG, PNG ou WEBP)' });
+    const nome = crypto.randomBytes(12).toString('hex') + '.' + ext;
+    try { fs.writeFileSync(path.join(FOTOS, nome), buf); } catch (e) { return enviar(res, 500, { erro: 'Não foi possível gravar a foto' }); }
+    return enviar(res, 200, { nome });
+  }
+  if (rota === '/api/os-foto' && req.method === 'POST') {
+    const limite = 3 * 1024 * 1024;
+    if (Number(req.headers['content-length']) > limite) return enviar(res, 413, { erro: 'A foto excede 3 MB.' });
+    let buf; try { buf = await lerBuffer(req, limite); } catch (e) { return enviar(res, 413, { erro: 'A foto excede 3 MB.' }); }
+    const ext = tipoFoto(buf), mime = { webp: 'image/webp', jpg: 'image/jpeg' }[ext];
+    const completo = ext === 'webp' ? buf.length > 20 && buf.readUInt32LE(4) === buf.length - 8 :
+      ext === 'jpg' && buf.length > 64 && buf.at(-2) === 0xFF && buf.at(-1) === 0xD9;
+    if (!mime || mime !== req.headers['content-type'] || !completo) return enviar(res, 400, { erro: 'Envie uma foto JPEG ou WebP válida.' });
+    const nome = crypto.randomBytes(12).toString('hex') + '.' + ext;
+    try { fs.writeFileSync(path.join(FOTOS_OS, nome), buf, { flag: 'wx' }); }
+    catch (e) { return enviar(res, 500, { erro: 'Não foi possível guardar a foto no computador da loja.' }); }
+    return enviar(res, 201, { nome, em: new Date().toISOString() });
+  }
+  if (rota.startsWith('/api/os-foto/') && req.method === 'GET') {
+    const nome = rota.slice('/api/os-foto/'.length);
+    if (!FOTO_NOME.test(nome)) return enviar(res, 404, { erro: 'Foto não encontrada.' });
+    let data;
+    try { data = await fs.promises.readFile(path.join(FOTOS_OS, nome)); }
+    catch (e) { return enviar(res, 404, { erro: 'Foto não encontrada.' }); }
+    res.writeHead(200, {
+      'Content-Type': { jpg: 'image/jpeg', webp: 'image/webp', png: 'image/png' }[nome.split('.').at(-1)],
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+    });
+    return res.end(data);
+  }
+
+  // daqui para baixo, só no próprio computador da loja
+  if (!local) return enviar(res, 403, { erro: 'só no computador da loja' });
+  if (rota === '/api/info' && req.method === 'GET') {
+    const agora = Date.now();
+    for (const [k, a] of aparelhos) if (agora - a.visto > 30 * 60e3) aparelhos.delete(k);
+    return enviar(res, 200, {
+      chave: cfg.chave, porta: PORTA, ips: ipsDaRede(), nomePC: os.hostname(),
+      aparelhos: [...aparelhos.values()].sort((a, b) => b.visto - a.visto).map(a => ({ ...a, haSeg: Math.round((agora - a.visto) / 1000) })),
+      pasta: DADOS,
+    });
+  }
+  if (rota === '/api/banco' && req.method === 'GET') return enviar(res, 200, db.info());
+  if (rota === '/api/protecao' && req.method === 'GET') return enviar(res, 200, { ...await protecao.info(), restauro: local ? restauro.info() : null });
+  if (rota.startsWith('/api/protecao/') && req.method === 'POST') {
+    let c = {}; try { c = JSON.parse(await lerCorpo(req, 64 * 1024) || '{}'); } catch (e) { return enviar(res, 400, { erro: 'json' }); }
+    if (rota === '/api/protecao/pasta') return enviar(res, 200, protecao.definirPasta(c.pasta));
+    if (rota === '/api/protecao/copiar') return enviar(res, 200, protecao.copiar(true));
+    if (rota === '/api/protecao/restauro' && local) return enviar(res, 200, c.testar ? restauro.testar() : restauro.copiar());
+    if (rota === '/api/protecao/inicio') return enviar(res, 200, protecao.definirInicio(!!c.ligar));
+    return enviar(res, 404, { erro: 'rota' });
+  }
+  if (rota === '/api/reparos/guias' && req.method === 'GET') {
+    const query = new URL(req.url, 'http://x').searchParams.get('q') || '';
+    if (req.headers['x-zoom'] !== '1') return enviar(res, 403, { erro: 'cabeçalho' });
+    if (!/^[\p{L}\p{N} +(),.\-/_]{2,100}$/u.test(query) || /\d{12,}/.test(query))
+      return enviar(res, 400, { erro: 'Use a marca, o modelo ou o código comercial do aparelho.' });
+    try { return enviar(res, 200, { guias: await buscarGuiasReparo(query) }); }
+    catch { return enviar(res, 503, { erro: 'A busca da iFixit está indisponível. Os manuais da biblioteca e os atalhos de pesquisa continuam disponíveis.' }); }
+  }
+  if (rota === '/api/iphone/usb' && req.method === 'POST') {
+    if (!local) return enviar(res, 403, { erro: 'A leitura USB está disponível no computador da loja.' });
+    try {
+      const c = JSON.parse(await lerCorpo(req, 2048));
+      if (c?.acao === 'listar') return enviar(res, 200, await iphone.listar());
+      if (c?.acao === 'identificar') return enviar(res, 200, await iphone.identificar(c.id));
+      return enviar(res, 400, { erro: 'Operação USB inválida.' });
+    } catch (e) {
+      return enviar(res, 400, { erro: e instanceof SyntaxError ? 'Dados da leitura USB inválidos.' : e.message });
+    }
+  }
+  if (rota.startsWith('/api/diag/')) {
+    let c = {};
+    if (req.method === 'POST') { try { c = JSON.parse(await lerCorpo(req, 1024 * 1024) || '{}'); } catch (e) { return enviar(res, 400, { erro: 'json' }); } }
+    try {
+      if (rota === '/api/diag/status') return enviar(res, 200, await diag.status());
+      if (rota === '/api/diag/instalar-adb' && req.method === 'POST') { diag.instalarAdb(); return enviar(res, 200, { ok: true }); }
+      if (rota === '/api/diag/coletar' && req.method === 'POST') return enviar(res, 200, await diag.coletar(c.serial));
+      if (rota === '/api/diag/acao' && req.method === 'POST') return enviar(res, 200, await diag.acao(c.serial, c.acao, c.params || {}));
+      if (rota === '/api/diag/job') { const id = new URL(req.url, 'http://x').searchParams.get('id'); return enviar(res, 200, diag.job(id) || { status: 'desconhecido' }); }
+      if (rota === '/api/diag/botoes') { const q = new URL(req.url, 'http://x').searchParams; return enviar(res, 200, diag.lerBotoes(q.get('serial'), q.get('transporte'))); }
+      if (rota === '/api/diag/testes') { const t = new URL(req.url, 'http://x').searchParams.get('t'); const s = diag.sessao(t); return enviar(res, 200, s ? { resultados: s.resultados } : { resultados: null }); }
+    } catch (e) { return enviar(res, 400, { erro: e.message }); }
+    return enviar(res, 404, { erro: 'rota' });
+  }
+  if (rota === '/api/nova-chave' && req.method === 'POST') {
+    cfg.chave = crypto.randomBytes(16).toString('hex'); gravar(ARQ_CFG, JSON.stringify(cfg, null, 2));
+    aparelhos.clear();
+    return enviar(res, 200, { chave: cfg.chave });
+  }
+  return enviar(res, 404, { erro: 'rota' });
+}
+
+const servidor = http.createServer(async (req, res) => {
+  try {
+    const rota = decodeURIComponent(String(req.url || '/').split('?')[0]);
+    if (rota === MICRO_ROTA) return await microAoVivo(req, res);
+    const visorNaRede = LAN_MICROSCOPIO && req.method === 'GET' &&
+      ['/microscopio/ao-vivo', '/microscopio-ao-vivo.js', '/app.css'].includes(rota);
+    if (!ehLocal(req) && !visorNaRede) return enviar(res, 403, { erro: 'O painel fica no computador que executa o Zoom PDV.' });
+    if (rota.startsWith('/api/')) return await api(req, res, rota);
+    // fotos dos produtos: abertas sem a chave (a tag <img> não manda cabeçalhos); o nome aleatório não dá para adivinhar
+    if (rota.startsWith('/fotos/') && req.method === 'GET') {
+      const n = rota.slice(7);
+      if (!FOTO_NOME.test(n)) { res.writeHead(404); return res.end(); }
+      return fs.readFile(path.join(FOTOS, n), (e, dados) => {
+        if (e) { res.writeHead(404); return res.end(); }
+        res.writeHead(200, { 'Content-Type': { webp: 'image/webp', jpg: 'image/jpeg', png: 'image/png' }[n.split('.').pop()], 'Cache-Control': 'public, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' });
+        res.end(dados);
+      });
+    }
+    const est = ESTATICOS[rota];
+    if (!est || req.method !== 'GET') { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Não encontrado'); }
+    fs.readFile(path.join(RAIZ, est[0]), (e, dados) => {
+      if (e) { res.writeHead(404); return res.end(); }
+      const seguranca = rota === '/microscopio/ao-vivo' ? {
+        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+        'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+      } : {};
+      res.writeHead(200, { 'Content-Type': est[1], 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', ...seguranca });
+      res.end(dados);
+    });
+  } catch (e) {
+    console.error(e);
+    if (!res.headersSent) enviar(res, 500, { erro: 'interno' }); else res.end();
+  }
+});
+// ---------- página de testes no celular do cliente (porta separada, só pelo cabo) ----------
+const servidorTeste = http.createServer(async (req, res) => {
+  try {
+    const rota = String(req.url || '/').split('?')[0];
+    if (rota === '/teste' && req.method === 'GET') {
+      return fs.readFile(path.join(RAIZ, 'teste.html'), (e, d) => {
+        if (e) { res.writeHead(404); return res.end(); }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'Permissions-Policy': 'camera=(self), microphone=(self)' });
+        res.end(d);
+      });
+    }
+    if (rota === '/teste/resultado' && req.method === 'POST') {
+      let c; try { c = JSON.parse(await lerCorpo(req, 16 * 1024)); } catch (e) { return enviar(res, 400, { erro: 'json' }); }
+      if (!c || !diag.sessao(c.t)) return enviar(res, 410, { erro: 'Sessão encerrada ou expirada.' });
+      return enviar(res, diag.registrarTeste(c.t, c.item, c.ok, c.detalhe) ? 200 : 400, {});
+    }
+    if (rota === '/teste/loja' && req.method === 'GET') {
+      const token = new URL(req.url, 'http://x').searchParams.get('t');
+      const sessao = diag.sessao(token);
+      if (!sessao) return enviar(res, 410, { erro: 'Sessão encerrada ou expirada.' });
+      const loja = db.state && db.state.config && db.state.config.loja ? db.state.config.loja.nome : 'Assistência técnica';
+      return enviar(res, 200, { loja, resultados: sessao.resultados });
+    }
+    res.writeHead(404); res.end();
+  } catch (e) { if (!res.headersSent) enviar(res, 500, {}); else res.end(); }
+});
+servidorTeste.on('error', e => console.error('Página de testes do celular indisponível:', e.message));
+servidorTeste.listen(PORTA_TESTE, '127.0.0.1');
+
+servidor.on('error', e => {
+  if (e.code === 'EADDRINUSE') console.log(`A porta ${PORTA} já está em uso. O Zoom PDV provavelmente já está aberto em outra janela.`);
+  else console.error(e);
+  setTimeout(() => process.exit(1), 4000);
+});
+servidor.listen(PORTA, LAN_MICROSCOPIO ? '0.0.0.0' : '127.0.0.1', () => {
+  console.log('==============================================');
+  console.log('  ZOOM PDV - servidor ligado');
+  console.log('  NÃO FECHE esta janela enquanto usar o sistema.');
+  console.log('==============================================');
+  console.log(`  Neste computador: http://localhost:${PORTA}/`);
+  if (LAN_MICROSCOPIO) ipsDaRede().forEach(i => console.log(`  No Wi-Fi da loja:  http://${i.ip}:${PORTA}/  (${i.rede})`));
+  console.log(`  Dados salvos em:  ${DADOS}`);
+  if (LIGAR_WHATS_IA) whatsIA.iniciar().catch(e => console.error('WhatsApp IA não ligou:', e.message));
+});
+
+if (process.env.ZOOM_LAUNCHER) {
+  process.stdin.once('end', () => {
+    let abertas = 2;
+    const fechou = () => { if (--abertas === 0) process.exit(0); };
+    for (const http of [servidor, servidorTeste]) {
+      http.close(fechou);
+      http.closeIdleConnections();
+    }
+  });
+  process.stdin.resume();
+}

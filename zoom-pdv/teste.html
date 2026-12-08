@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1d1d1f">
+<title>Teste do aparelho</title>
+<style>
+  :root { --ok: #1a8f4c; --bad: #d70015; --acc: #0071e3; --muted: #6e6e73; --line: #e6e6eb; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; background: #f5f5f7; color: #1d1d1f; overscroll-behavior: none; }
+  .wrap { max-width: 520px; margin: 0 auto; padding: 20px 18px calc(24px + env(safe-area-inset-bottom)); min-height: 100%; display: flex; flex-direction: column; }
+  .top { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: 13px; margin-bottom: 14px; }
+  .bar { height: 5px; background: var(--line); border-radius: 9px; overflow: hidden; margin-bottom: 22px; }
+  .bar i { display: block; height: 100%; background: var(--acc); transition: width .3s; }
+  h1 { font-size: 26px; margin: 0 0 8px; letter-spacing: -.5px; }
+  p { color: #3a3a3c; font-size: 16px; line-height: 1.45; margin: 0 0 16px; }
+  .area { flex: 1; display: flex; flex-direction: column; gap: 12px; }
+  .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: auto; padding-top: 14px; }
+  button { font: inherit; border: 0; border-radius: 14px; padding: 16px; font-size: 17px; font-weight: 600; cursor: pointer; }
+  .b-ok { background: var(--ok); color: #fff; } .b-bad { background: #fde8ea; color: var(--bad); }
+  .b-main { background: var(--acc); color: #fff; width: 100%; } .b-sec { background: #e8e8ed; color: #1d1d1f; width: 100%; }
+  .full { position: fixed; inset: 0; z-index: 10; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 40px; }
+  .full small { background: rgba(0,0,0,.5); color: #fff; padding: 8px 14px; border-radius: 99px; font-size: 14px; }
+  .grid { position: fixed; inset: 0; z-index: 10; display: grid; background: #fff; touch-action: none; }
+  .grid div { border: 1px solid #e0e0e6; } .grid div.on { background: var(--ok); border-color: var(--ok); }
+  .grid-x { position: fixed; top: 12px; right: 12px; z-index: 11; background: rgba(0,0,0,.6); color: #fff; padding: 8px 14px; font-size: 14px; border-radius: 99px; }
+  .multi { position: fixed; inset: 0; z-index: 10; background: #1d1d1f; color: #fff; display: grid; place-items: center; text-align: center; touch-action: none; }
+  .multi b { font-size: 90px; display: block; } .dot { position: fixed; width: 70px; height: 70px; margin: -35px 0 0 -35px; border-radius: 50%; background: rgba(0,113,227,.6); pointer-events: none; }
+  video { width: 100%; border-radius: 16px; background: #000; max-height: 50vh; object-fit: cover; }
+  .meter { height: 26px; background: var(--line); border-radius: 12px; overflow: hidden; } .meter i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .08s; }
+  .card { background: #fff; border-radius: 16px; padding: 14px 16px; }
+  .vals { font-variant-numeric: tabular-nums; font-size: 15px; line-height: 1.7; }
+  .res { display: flex; justify-content: space-between; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 15px; } .res:last-child { border: 0; }
+  .ok { color: var(--ok); font-weight: 600; } .bad { color: var(--bad); font-weight: 600; } .na { color: var(--muted); }
+  .erro { color: var(--bad); font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<script>
+'use strict';
+const T = (location.hash.match(/^#t=([a-f0-9]{32})$/) || [])[1] || '';
+const $ = s => document.querySelector(s);
+const resultados = {};
+async function enviar(item, ok, detalhe = '') {
+  const resposta = await fetch('/teste/resultado', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ t: T, item, ok, detalhe }), signal: AbortSignal.timeout(4500) });
+  if (resposta.status === 410) throw new Error('A sessão terminou. Peça ao técnico para abrir o teste novamente.');
+  if (!resposta.ok) throw new Error('O computador não aceitou o resultado.');
+  resultados[item] = ok;
+}
+let streamAtual = null;
+let versao = 0, audioAtual = null, audioURL = '', contexto = null, detalheAtual = '', loja = 'Teste do aparelho';
+function pararMidia() {
+  versao++;
+  if (streamAtual) { streamAtual.getTracks().forEach(t => t.stop()); streamAtual = null; }
+  if (audioAtual) { audioAtual.pause(); audioAtual = null; }
+  if (audioURL) { URL.revokeObjectURL(audioURL); audioURL = ''; }
+  if (contexto) { contexto.close().catch(() => {}); contexto = null; }
+  if (navigator.vibrate) navigator.vibrate(0);
+  window.ondevicemotion = null;
+  document.querySelectorAll('.full, .grid, .grid-x, .multi').forEach(el => el.remove());
+}
+async function obterMidia(constraints) {
+  const atual = versao;
+  const stream = await navigator.mediaDevices.getUserMedia(constraints);
+  if (atual !== versao) { stream.getTracks().forEach(t => t.stop()); return null; }
+  streamAtual = stream;
+  return stream;
+}
+async function telaCheia() { try { if (!document.fullscreenElement) await document.documentElement.requestFullscreen(); } catch (e) { } }
+function sairTelaCheia() { try { if (document.fullscreenElement) document.exitFullscreen(); } catch (e) { } }
+
+const PASSOS = [
+  { id: 'tela', nome: 'Tela', titulo: 'Tela', texto: 'A tela vai mostrar cores fortes, uma de cada vez. Procure manchas, linhas, pontos que não acendem ou partes mais escuras. Toque na tela para trocar de cor.', iniciar: testeTela },
+  { id: 'touch', nome: 'Touch', titulo: 'Touch (toque)', texto: 'Passe o dedo por toda a tela até todos os quadradinhos ficarem verdes. Se algum lugar não responde, o touch tem defeito naquela área.', iniciar: testeTouch },
+  { id: 'multitoque', nome: 'Multitoque', titulo: 'Vários dedos', texto: 'Encoste 2 ou mais dedos na tela ao mesmo tempo. O número de dedos aparece no meio.', iniciar: testeMulti },
+  { id: 'alto', nome: 'Alto-falante', titulo: 'Alto-falante', texto: 'Aumente o volume. Vai tocar um som de teste, do grave ao agudo.', iniciar: testeSom },
+  { id: 'mic', nome: 'Microfone', titulo: 'Microfone', texto: 'Fale perto do celular. A barra verde deve se mexer. Depois você ouve a gravação.', iniciar: testeMic },
+  { id: 'camtras', nome: 'Câmera traseira', titulo: 'Câmera traseira', texto: 'Confira nitidez, manchas e foco de perto e de longe.', iniciar: () => testeCamera('environment') },
+  { id: 'camfront', nome: 'Câmera frontal', titulo: 'Câmera frontal (selfie)', texto: 'Confira a imagem da câmera da frente.', iniciar: () => testeCamera('user') },
+  { id: 'vibra', nome: 'Vibração', titulo: 'Vibração', texto: 'O celular vai vibrar duas vezes.', iniciar: testeVibra },
+  { id: 'sensores', nome: 'Sensores de movimento', titulo: 'Sensores de movimento', texto: 'Gire e balance o celular. Os números devem mudar.', iniciar: testeSensores },
+  { id: 'lanterna', nome: 'Lanterna', titulo: 'Lanterna', texto: 'Abra os atalhos do Android, ligue a lanterna e verifique se a luz acende. Desligue a lanterna antes de continuar.' },
+  { id: 'proximidade', nome: 'Proximidade', titulo: 'Sensor de proximidade', texto: 'Durante uma ligação com viva-voz desligado, cubra a parte de cima da tela. Confira se a tela apaga e volta ao afastar a mão.' },
+  { id: 'auricular', nome: 'Auricular', titulo: 'Auricular de chamadas', texto: 'Durante uma ligação autorizada, desligue o viva-voz e confirme que o som é claro pelo alto-falante superior.' },
+  { id: 'wifi', nome: 'Wi-Fi', titulo: 'Internet pelo Wi-Fi', texto: 'Conecte a uma rede conhecida e abra uma página em outra aba. Volte a esta tela para registrar o resultado.' },
+  { id: 'bluetooth', nome: 'Bluetooth', titulo: 'Pareamento Bluetooth', texto: 'Em Configurações, pareie com um acessório de teste conhecido e confira a conexão.' },
+  { id: 'chip', nome: 'Chip e rede móvel', titulo: 'Chip e rede móvel', texto: 'Confirme que o chip registra na rede. Com autorização, teste dados móveis ou uma ligação. Sem chip disponível, marque Não testado.' },
+  { id: 'carga', nome: 'Carregamento', titulo: 'Carregamento', texto: 'Confira no Android se o aparelho indica carga com um cabo e uma fonte conhecidos. Se a bateria já estiver cheia, descreva isso na bancada.' },
+];
+let passo = -1;
+
+function render(html) { $('#app').innerHTML = html; }
+function cabecalho() {
+  const pct = Math.round(Math.max(0, passo) / PASSOS.length * 100);
+  return `<div class="top"><span id="loja">Teste do aparelho</span><span>${passo >= 0 && passo < PASSOS.length ? `${passo + 1} de ${PASSOS.length}` : ''}</span></div><div class="bar"><i style="width:${pct}%"></i></div>`;
+}
+async function inicio() {
+  if (!T) return render(`<h1>Link inválido</h1><p>Abra os testes pelo computador da loja.</p>`);
+  render('<h1>Conectando ao computador…</h1>');
+  try {
+    const r = await fetch('/teste/loja?t=' + T, { cache: 'no-store', signal: AbortSignal.timeout(4500) });
+    if (r.status === 410) return render('<h1>Sessão encerrada</h1><p>Peça ao técnico para abrir os testes novamente.</p>');
+    if (!r.ok) throw new Error();
+    const j = await r.json();
+    if (j.loja) loja = j.loja;
+    for (const {id} of PASSOS) if (Object.hasOwn(j.resultados || {}, id)) resultados[id] = j.resultados[id].ok;
+  } catch (e) {
+    render('<h1>Computador indisponível</h1><p>Confira se o cabo continua conectado.</p><button class="b-main" id="retry">Tentar de novo</button>');
+    $('#retry').onclick = inicio; return;
+  }
+  const pendente = PASSOS.findIndex(p => !Object.hasOwn(resultados, p.id));
+  if (pendente === -1) { passo = PASSOS.length; return fim(); }
+  render(`${cabecalho()}<h1>Teste seu aparelho</h1><p>Em cada etapa, registre <b>Funcionou</b>, <b>Com defeito</b> ou <b>Não testado</b>. O computador confirma o recebimento antes de avançar.</p><p class="na">A gravação de microfone e a imagem de câmera ficam só neste celular durante o teste.</p><div class="btns" style="grid-template-columns:1fr"><button class="b-main" id="go">${pendente ? 'Continuar' : 'Começar'}</button></div>`);
+  $('#loja').textContent = loja;
+  $('#go').onclick = () => { passo = pendente - 1; proximo(); };
+}
+function proximo() {
+  pararMidia(); sairTelaCheia(); detalheAtual = ''; passo++;
+  if (passo >= PASSOS.length) return fim();
+  const P = PASSOS[passo];
+  render(`${cabecalho()}<h1>${P.titulo}</h1><p>${P.texto}</p><div class="area" id="area"></div><p class="erro" id="envio" role="status"></p><div class="btns"><button class="b-bad" id="bad">Com defeito</button><button class="b-ok" id="ok">Funcionou</button></div><button class="b-sec" id="pular" style="margin-top:10px">Não testado</button>`);
+  $('#loja').textContent = loja;
+  const opcoes = [['#ok', true], ['#bad', false], ['#pular', null]];
+  for (const [seletor, valor] of opcoes) $(seletor).onclick = async () => {
+    for (const [b] of opcoes) $(b).disabled = true;
+    $('#envio').textContent = 'Enviando resultado…';
+    try { await enviar(P.id, valor, detalheAtual); proximo(); }
+    catch (e) {
+      $('#envio').textContent = e.name === 'Error' ? e.message : 'Sem conexão com o computador. Confira o cabo e tente enviar de novo.';
+      for (const [b] of opcoes) $(b).disabled = false;
+    }
+  };
+  P.iniciar?.();
+}
+function fim() {
+  const nomes = PASSOS.map(p => `<div class="res"><span>${p.nome}</span>${resultados[p.id] === true ? '<span class="ok">✓ OK</span>' : resultados[p.id] === false ? '<span class="bad">✗ Defeito</span>' : '<span class="na">Não testado</span>'}</div>`).join('');
+  render(`${cabecalho()}<h1>Resultados recebidos</h1><p>O computador da loja confirmou o recebimento. Pode devolver o aparelho ao técnico.</p><div class="card">${nomes}</div><div class="btns" style="grid-template-columns:1fr"><button class="b-sec" id="de-novo">Refazer os testes</button></div>`);
+  $('#loja').textContent = loja;
+  $('#de-novo').onclick = () => { passo = -1; proximo(); };
+}
+
+// ---------- testes ----------
+function testeTela() {
+  $('#area').innerHTML = '<button class="b-main" id="cores">Mostrar as cores</button>';
+  $('#cores').onclick = async () => {
+    await telaCheia();
+    const cores = ['#ff0000', '#00ff00', '#0000ff', '#ffffff', '#000000', '#808080'];
+    let i = 0;
+    const d = document.createElement('div'); d.className = 'full';
+    const mostrar = () => { d.style.background = cores[i]; d.innerHTML = `<small>${i + 1}/${cores.length} · toque para ${i < cores.length - 1 ? 'a próxima cor' : 'terminar'}</small>`; };
+    mostrar(); document.body.appendChild(d);
+    d.onclick = () => { i++; detalheAtual = `${i}/${cores.length} telas de cor observadas`; if (i >= cores.length) { d.remove(); sairTelaCheia(); } else mostrar(); };
+  };
+}
+function testeTouch() {
+  $('#area').innerHTML = '<button class="b-main" id="grade">Abrir a grade</button>';
+  $('#grade').onclick = async () => {
+    await telaCheia();
+    const cols = 6, rows = 11;
+    const g = document.createElement('div'); g.className = 'grid';
+    g.style.gridTemplateColumns = `repeat(${cols},1fr)`; g.style.gridTemplateRows = `repeat(${rows},1fr)`;
+    for (let i = 0; i < cols * rows; i++) g.appendChild(document.createElement('div'));
+    const x = document.createElement('div'); x.className = 'grid-x'; x.textContent = 'Fechar';
+    let faltam = cols * rows;
+    const total = cols * rows;
+    const medicao = document.createElement('p'); medicao.className = 'card'; medicao.textContent = 'Nenhuma área registrada.';
+    $('#area').appendChild(medicao);
+    const fechar = () => { g.remove(); x.remove(); sairTelaCheia(); medicao.textContent = detalheAtual || `0/${total} áreas responderam`; };
+    const marcar = e => {
+      for (const t of e.touches || [e]) {
+        const el = document.elementFromPoint(t.clientX, t.clientY);
+        if (el && el.parentNode === g && !el.classList.contains('on')) { el.classList.add('on'); faltam--; }
+      }
+      detalheAtual = `${total - faltam}/${total} áreas responderam`;
+      if (faltam === 0) fechar();
+      e.preventDefault();
+    };
+    g.addEventListener('touchstart', marcar, { passive: false }); g.addEventListener('touchmove', marcar, { passive: false });
+    g.addEventListener('mousemove', e => { if (e.buttons) marcar(e); });
+    x.onclick = fechar;
+    document.body.append(g, x);
+  };
+}
+function testeMulti() {
+  $('#area').innerHTML = '<button class="b-main" id="mt">Abrir o teste</button><div id="mtres" class="card na">Máximo de dedos detectados: 0</div>';
+  let max = 0;
+  $('#mt').onclick = () => {
+    const m = document.createElement('div'); m.className = 'multi'; m.innerHTML = '<div><b id="n">0</b>dedos na tela</div>';
+    const x = document.createElement('div'); x.className = 'grid-x'; x.textContent = 'Fechar';
+    const dots = [];
+    const at = e => {
+      e.preventDefault();
+      const n = e.touches.length; m.querySelector('#n').textContent = n; if (n > max) max = n;
+      dots.forEach(d => d.remove()); dots.length = 0;
+      for (const t of e.touches) { const d = document.createElement('div'); d.className = 'dot'; d.style.left = t.clientX + 'px'; d.style.top = t.clientY + 'px'; m.appendChild(d); dots.push(d); }
+    };
+    ['touchstart', 'touchmove', 'touchend', 'touchcancel'].forEach(ev => m.addEventListener(ev, at, { passive: false }));
+    x.onclick = () => { m.remove(); x.remove(); const r = $('#mtres'); detalheAtual = `Máximo detectado: ${max} dedo(s)`; if (r) { r.textContent = detalheAtual; r.className = 'card ' + (max >= 2 ? 'ok' : 'na'); } };
+    document.body.append(m, x);
+  };
+}
+function testeSom() {
+  $('#area').innerHTML = '<button class="b-main" id="tocar">Tocar o som</button>';
+  $('#tocar').onclick = () => {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) { detalheAtual = 'Som indisponível no navegador'; return; }
+    if (contexto) contexto.close().catch(() => {});
+    const ctx = contexto = new AudioCtx();
+    const notas = [262, 330, 392, 523, 784, 1047, 2093];
+    notas.forEach((f, i) => {
+      const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = f; o.type = 'sine';
+      const t0 = ctx.currentTime + i * 0.35; g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(0.6, t0 + 0.03); g.gain.linearRampToValueAtTime(0, t0 + 0.32);
+      o.connect(g).connect(ctx.destination); o.start(t0); o.stop(t0 + 0.34);
+    });
+    detalheAtual = 'Sequência de tons acionada';
+    setTimeout(() => { if (contexto === ctx) { contexto = null; ctx.close().catch(() => {}); } }, notas.length * 350 + 500);
+  };
+}
+function testeMic() {
+  const a = $('#area');
+  a.innerHTML = '<div class="meter"><i id="lvl"></i></div><button class="b-main" id="grav">Gravar 4 segundos</button><div id="micmsg" class="na"></div><audio id="ouvir" controls hidden></audio>';
+  const botao = a.querySelector('#grav'), msg = a.querySelector('#micmsg'), ouvir = a.querySelector('#ouvir');
+  botao.onclick = async () => {
+    pararMidia();
+    const atual = versao;
+    botao.disabled = true; ouvir.hidden = true;
+    try {
+      const stream = await obterMidia({ audio: { echoCancellation: false, noiseSuppression: false } });
+      if (!stream) return;
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      let pico = null;
+      if (AudioCtx) {
+        const ctx = contexto = new AudioCtx(), an = ctx.createAnalyser(), buf = new Uint8Array(an.fftSize);
+        ctx.createMediaStreamSource(stream).connect(an);
+        const loop = () => {
+          if (atual !== versao || contexto !== ctx) return;
+          an.getByteTimeDomainData(buf);
+          const nivel = buf.reduce((p, v) => Math.max(p, Math.abs(v - 128)), 0);
+          pico = Math.max(pico ?? 0, Math.round(nivel * 100 / 128));
+          a.querySelector('#lvl').style.width = Math.min(100, nivel / 128 * 220) + '%';
+          requestAnimationFrame(loop);
+        };
+        loop();
+      }
+      const rec = window.MediaRecorder ? new MediaRecorder(stream) : null;
+      if (rec) {
+        const partes = [];
+        rec.ondataavailable = e => { if (e.data.size) partes.push(e.data); };
+        rec.onstop = () => {
+          if (atual !== versao || !partes.length) return;
+          audioURL = URL.createObjectURL(new Blob(partes, { type: rec.mimeType }));
+          audioAtual = ouvir; ouvir.src = audioURL; ouvir.hidden = false;
+          msg.textContent = 'Toque para ouvir a gravação local.';
+        };
+        rec.start();
+      }
+      msg.textContent = rec ? 'Gravando… fale alguma coisa.' : 'Fale e observe o medidor.';
+      setTimeout(() => {
+        if (atual !== versao) return;
+        if (rec?.state === 'recording') rec.stop();
+        stream.getTracks().forEach(t => t.stop()); streamAtual = null;
+        if (contexto) { contexto.close().catch(() => {}); contexto = null; }
+        detalheAtual = pico == null ? 'Medição de pico indisponível' : `Pico digital observado: ${pico}%`;
+        if (!rec) msg.textContent = detalheAtual;
+        botao.disabled = false;
+      }, 4000);
+    } catch (e) {
+      if (atual !== versao) return;
+      pararMidia();
+      msg.textContent = 'Microfone indisponível no navegador. Confira a permissão ou teste pelo Android.';
+      detalheAtual = 'Microfone indisponível no navegador';
+      botao.disabled = false;
+    }
+  };
+}
+function testeCamera(lado) {
+  const a = $('#area');
+  a.innerHTML = '<button class="b-main" id="camera">Abrir a câmera</button><video autoplay playsinline muted hidden></video><div class="na" id="cammsg" role="status"></div>';
+  const iniciar = a.querySelector('#camera'), video = a.querySelector('video'), msg = a.querySelector('#cammsg');
+  iniciar.onclick = async () => {
+    const atual = versao;
+    iniciar.disabled = true;
+    msg.textContent = 'Abrindo a câmera…';
+    try {
+      const stream = await obterMidia({ video: { facingMode: { exact: lado }, width: { ideal: 1920 } }, audio: false });
+      if (!stream) return;
+      video.srcObject = stream; video.hidden = false;
+      const st = stream.getVideoTracks()[0]?.getSettings() || {};
+      detalheAtual = st.width && st.height ? `Prévia: ${st.width}×${st.height}` : 'Fluxo de câmera aberto';
+      msg.textContent = detalheAtual;
+    } catch (e) {
+      if (atual !== versao) return;
+      msg.textContent = 'A câmera selecionada não abriu. Confira a permissão ou teste pelo app Câmera do Android.';
+      detalheAtual = 'Prévia indisponível no navegador';
+      iniciar.disabled = false;
+    }
+  };
+}
+function testeVibra() {
+  $('#area').innerHTML = '<button class="b-main" id="vib">Vibrar</button>';
+  $('#vib').onclick = () => {
+    const acionado = navigator.vibrate && navigator.vibrate([400, 200, 400]);
+    detalheAtual = acionado ? 'Comando de vibração aceito pelo navegador' : 'Vibração indisponível no navegador';
+    let mensagem = $('#vibmsg');
+    if (!mensagem) { mensagem = document.createElement('p'); mensagem.id = 'vibmsg'; $('#area').appendChild(mensagem); }
+    mensagem.textContent = acionado ? 'Confirme se o aparelho vibrou.' : 'Teste pelo próprio Android, por exemplo pelo modo vibrar.';
+  };
+}
+function testeSensores() {
+  const a = $('#area'); a.innerHTML = '<div class="card vals" id="sv">Aguardando o movimento…</div>';
+  let contagem = 0;
+  const ligar = () => {
+    window.ondevicemotion = e => {
+      const g = e.accelerationIncludingGravity || {}; const r = e.rotationRate || {};
+      const el = $('#sv'); if (!el) { window.ondevicemotion = null; return; }
+      const eixos = [g.x, g.y, g.z, r.alpha, r.beta, r.gamma];
+      if (eixos.some(Number.isFinite)) contagem++;
+      const fmt = n => Number.isFinite(n) ? n.toFixed(1) : '—';
+      if (contagem) detalheAtual = `${contagem} amostras de movimento recebidas`;
+      el.innerHTML = `Aceleração: ${eixos.slice(0, 3).map(fmt).join(' · ')} m/s²<br>Rotação: ${eixos.slice(3).map(fmt).join(' · ')} °/s<br>${detalheAtual || 'Gire o celular…'}`;
+    };
+  };
+  if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+    a.innerHTML += '<button class="b-main" id="perm">Permitir sensores</button>';
+    $('#perm').onclick = async () => {
+      const atual = versao;
+      try {
+        const resultado = await DeviceMotionEvent.requestPermission();
+        if (atual === versao && resultado === 'granted') ligar();
+        else if (atual === versao) $('#sv').textContent = 'Permissão para sensores negada.';
+      } catch (e) { if (atual === versao) $('#sv').textContent = 'O navegador não liberou os sensores.'; }
+    };
+  } else ligar();
+}
+
+window.addEventListener('pagehide', pararMidia);
+inicio();
+</script>
+</body>
+</html>
