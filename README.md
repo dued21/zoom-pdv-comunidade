@@ -54,6 +54,8 @@ Busque ordens de serviço por cliente, aparelho, IMEI ou número de série. Os f
 2. Instale e abra **Zoom PDV Comunidade** pelo menu Iniciar.
 3. Entre com o PIN inicial `1234` e altere-o em **Configurações → Usuários**.
 
+Escolha **Português** ou **English** na tela de entrada ou no cabeçalho. A escolha fica salva no computador ou navegador em que foi feita.
+
 O catálogo, os clientes e o histórico começam vazios. Os dados ficam em `%LOCALAPPDATA%\Zoom PDV Comunidade\Dados`. Para encerrar o programa, use **Fechar servidor** no ícone perto do relógio.
 
 ## 🧰 Configurações opcionais

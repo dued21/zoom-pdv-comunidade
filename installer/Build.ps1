@@ -13,7 +13,7 @@ $app = (New-Item -ItemType Directory -Path (Join-Path $stage 'zoom-pdv')).FullNa
 $runtime = (New-Item -ItemType Directory -Path (Join-Path $stage 'runtime')).FullName
 $node = (Get-Command node.exe -ErrorAction Stop).Source
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-$files = @('app.css','app.js','banco.js','diagnostico.js','icone.ico','icone.svg','index.html',
+$files = @('app.css','app.js','banco.js','diagnostico.js','icone.ico','icone.svg','index.html','idioma-en.js','idioma.js',
   'iphone-modelos.json','iphone.js','manifest.webmanifest','microscopio-ao-vivo.html',
   'microscopio-ao-vivo.js','microscopio.js','protecao.js','reparos-busca.js','reparos-dados.json',
   'reparos-iphone.js','reparos-iphone.json','reparos.js','restauro.js','server.js','operacoes-loja.js','portal-os.js',

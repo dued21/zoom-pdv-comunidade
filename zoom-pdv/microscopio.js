@@ -16,44 +16,44 @@ const microscopio = (() => {
 
   const render = () => `
     <div class="micro-bancada">
-      <section class="micro-imagem" aria-label="Imagem do microscópio">
-        <header><span>Visor</span><output data-micro="res"></output></header>
-        <canvas data-micro="visor" hidden aria-label="Imagem ao vivo" role="img"></canvas>
-        <div class="micro-vazio" data-micro="vazio">${icon('microscope')}<span>Câmera desligada</span></div>
+      <section class="micro-imagem" aria-label="${traduzirTextoHtml("Imagem do microscópio")}">
+        <header><span>${traduzirTextoHtml("Visor")}</span><output data-micro="res"></output></header>
+        <canvas data-micro="visor" hidden aria-label="${traduzirTextoHtml("Imagem ao vivo")}" role="img"></canvas>
+        <div class="micro-vazio" data-micro="vazio">${icon('microscope')}<span>${traduzirTextoHtml("Câmera desligada")}</span></div>
       </section>
-      <section class="micro-controles" aria-label="Controles do microscópio">
-        <h2>Câmera</h2>
-        <div class="field"><label for="micro-camera">Dispositivo de vídeo</label>
-          <select id="micro-camera" data-micro="camera"><option value="">Automático (prioriza microscópio USB)</option></select></div>
-        <div class="field"><label for="micro-resolucao">Resolução preferida</label>
+      <section class="micro-controles" aria-label="${traduzirTextoHtml("Controles do microscópio")}">
+        <h2>${traduzirTextoHtml("Câmera")}</h2>
+        <div class="field"><label for="micro-camera">${traduzirTextoHtml("Dispositivo de vídeo")}</label>
+          <select id="micro-camera" data-micro="camera"><option value="">${traduzirTextoHtml("Automático (prioriza microscópio USB)")}</option></select></div>
+        <div class="field"><label for="micro-resolucao">${traduzirTextoHtml("Resolução preferida")}</label>
           <select id="micro-resolucao" data-micro="resolucao">
             <option value="640">640 × 480</option><option value="1280">1280 × 720</option>
             <option value="1920">1920 × 1080</option>
           </select></div>
         <div class="micro-botoes">
-          <button class="btn primary" data-micro="ligar">Ligar câmera</button>
-          <button class="btn" data-micro="listar">Atualizar lista</button>
+          <button class="btn primary" data-micro="ligar">${traduzirTextoHtml("Ligar câmera")}</button>
+          <button class="btn" data-micro="listar">${traduzirTextoHtml("Atualizar lista")}</button>
         </div>
         <p data-micro="estado" role="status"></p>
-        <h2>Imagem</h2>
-        <label class="micro-faixa" for="micro-zoom"><span>Zoom digital</span><output data-micro="zoom-valor"></output>
+        <h2>${traduzirTextoHtml("Imagem")}</h2>
+        <label class="micro-faixa" for="micro-zoom"><span>${traduzirTextoHtml("Zoom digital")}</span><output data-micro="zoom-valor"></output>
           <input type="range" id="micro-zoom" data-micro="zoom" min="1" max="5" step="0.1"></label>
-        <label class="micro-faixa" for="micro-brilho"><span>Brilho da imagem</span><output data-micro="brilho-valor"></output>
+        <label class="micro-faixa" for="micro-brilho"><span>${traduzirTextoHtml("Brilho da imagem")}</span><output data-micro="brilho-valor"></output>
           <input type="range" id="micro-brilho" data-micro="brilho" min="40" max="180" step="5"></label>
         <div class="micro-botoes">
-          <button class="btn" data-micro="girar">Girar 90°</button>
-          <button class="btn" data-micro="espelhar" aria-pressed="false">Espelhar</button>
-          <button class="btn" data-micro="repor">Restaurar</button>
+          <button class="btn" data-micro="girar">${traduzirTextoHtml("Girar 90°")}</button>
+          <button class="btn" data-micro="espelhar" aria-pressed="false">${traduzirTextoHtml("Espelhar")}</button>
+          <button class="btn" data-micro="repor">${traduzirTextoHtml("Restaurar")}</button>
         </div>
         <div data-micro="nativos" class="micro-nativos" hidden></div>
         <div class="micro-botoes micro-saida">
-          <button class="btn primary" data-micro="foto" disabled>Capturar foto</button>
-          <button class="btn" data-micro="tela" disabled>Tela cheia</button>
-          <button class="btn" data-micro="compartilhar" disabled>Ver no celular</button>
+          <button class="btn primary" data-micro="foto" disabled>${traduzirTextoHtml("Capturar foto")}</button>
+          <button class="btn" data-micro="tela" disabled>${traduzirTextoHtml("Tela cheia")}</button>
+          <button class="btn" data-micro="compartilhar" disabled>${traduzirTextoHtml("Ver no celular")}</button>
         </div>
         <div class="micro-compartilhar" data-micro="compartilhamento" hidden>
           <p data-micro="aviso-celular" role="status"></p>
-          <label data-micro="escolher-rede" hidden for="micro-rede">Rede do notebook</label>
+          <label data-micro="escolher-rede" hidden for="micro-rede">${traduzirTextoHtml("Rede do notebook")}</label>
           <select id="micro-rede" data-micro="rede" hidden></select>
           <div data-micro="qr-celular"></div>
         </div>

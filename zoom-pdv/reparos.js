@@ -58,28 +58,28 @@ const reparos = (() => {
       localStorage.setItem(chaveSalvos, JSON.stringify(lista));
       return true;
     } catch {
-      toast('O navegador não conseguiu guardar o material.', 'warn');
+      toast(traduzirTexto("O navegador não conseguiu guardar o material."), 'warn');
       return false;
     }
   }
 
   function render() {
     return '<div class="reparos-wrap"><section class="reparos-pesquisa" aria-labelledby="reparos-titulo">' +
-      '<div class="reparos-cabecalho"><h2 id="reparos-titulo">Encontre o material do aparelho</h2>' +
+      ("<div class=\"reparos-cabecalho\"><h2 id=\"reparos-titulo\">" + traduzirTextoHtml("Encontre o material do aparelho") + "</h2>") +
       '<button class="btn" data-act="nav" data-v="reparos-iphone">' + icon('phone') + ' Acervo iPhone</button></div>' +
-      '<form class="reparos-form" id="reparos-form"><label>Marca<select id="reparos-marca">' +
+      ("<form class=\"reparos-form\" id=\"reparos-form\"><label>" + traduzirTextoHtml("Marca") + "<select id=\"reparos-marca\">") +
       opcoes([['', 'Todas as marcas'], ...marcas.map(m => [m, m])], marca) + '</select></label>' +
-      '<label>Modelo ou código<input id="reparos-modelo" list="reparos-modelos" autocomplete="off" maxlength="65" placeholder="Galaxy A15, iPhone 13 ou SM-S918B" value="' + esc(modelo) + '"></label>' +
-      '<label>Assunto<select id="reparos-tema">' + opcoes(TEMAS, tema) + '</select></label>' +
+      ("<label>" + traduzirTextoHtml("Modelo ou código") + "<input id=\"reparos-modelo\" list=\"reparos-modelos\" autocomplete=\"off\" maxlength=\"65\" placeholder=\"" + traduzirTextoHtml("Galaxy A15, iPhone 13 ou SM-S918B") + "\" value=\"") + esc(modelo) + '"></label>' +
+      ("<label>" + traduzirTextoHtml("Assunto") + "<select id=\"reparos-tema\">") + opcoes(TEMAS, tema) + '</select></label>' +
       '<button class="btn primary" type="submit">' + icon('search') + ' Pesquisar</button><datalist id="reparos-modelos"></datalist></form></section>' +
-      '<div class="reparos-grid"><section class="reparos-resultados" aria-label="Resultados de reparo">' +
-      '<nav class="reparos-filtros" aria-label="Filtrar resultados">' + FILTROS.map(([id, titulo]) =>
+      ("<div class=\"reparos-grid\"><section class=\"reparos-resultados\" aria-label=\"" + traduzirTextoHtml("Resultados de reparo") + "\">") +
+      ("<nav class=\"reparos-filtros\" aria-label=\"" + traduzirTextoHtml("Filtrar resultados") + "\">") + FILTROS.map(([id, titulo]) =>
         '<button type="button" class="btn" data-reparo-filtro="' + id + '">' + titulo + '</button>').join('') +
       '</nav><div id="reparos-resultados"></div></section>' +
-      '<aside class="reparos-fontes" aria-label="Fontes de reparo"><section><h2>Fontes por marca</h2><div id="reparos-fontes"></div></section>' +
-      '<section><h2>Reparo de placa</h2><div>' + PLACA.map(([nome, url, desc]) =>
+      ("<aside class=\"reparos-fontes\" aria-label=\"" + traduzirTextoHtml("Fontes de reparo") + "\"><section><h2>" + traduzirTextoHtml("Fontes por marca") + "</h2><div id=\"reparos-fontes\"></div></section>") +
+      ("<section><h2>" + traduzirTextoHtml("Reparo de placa") + "</h2><div>") + PLACA.map(([nome, url, desc]) =>
         '<div class="reparos-fonte">' + externos(url, nome) + '<small>' + esc(desc) + '</small></div>').join('') + '</div>' +
-      '<p class="muted small">Confira o código e a revisão da placa antes de usar um esquema.</p></section></aside></div></div>';
+      ("<p class=\"muted small\">" + traduzirTextoHtml("Confira o código e a revisão da placa antes de usar um esquema.") + "</p></section></aside></div></div>");
   }
 
   function modelos() {
@@ -119,7 +119,7 @@ const reparos = (() => {
     const q = dispositivo(busca.marca, busca.modelo).trim();
     const assunto = TEMAS.find(t => t[0] === busca.tema)[1];
     const complemento = busca.tema ? ' ' + assunto : '';
-    return '<div class="reparos-externos" aria-label="Pesquisar fora do Zoom PDV">' +
+    return ("<div class=\"reparos-externos\" aria-label=\"" + traduzirTextoHtml("Pesquisar fora do Zoom PDV") + "\">") +
       externos(buscaGoogle(q + ' manual reparo service manual filetype:pdf' + complemento), 'Buscar PDFs na web', 'btn sm') +
       externos(buscaGoogle(q + ' schematic boardview esquema elétrico'), 'Buscar esquemas na web', 'btn sm') +
       externos('https://www.youtube.com/results?' + new URLSearchParams({ search_query: q + ' reparo' + complemento }), 'Buscar vídeos', 'btn sm') + '</div>';

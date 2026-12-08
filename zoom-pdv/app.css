@@ -790,3 +790,6 @@ img.foto.cart { width: 40px; height: 40px; border-radius: 9px; flex: none; }
 @media print {
   [data-finance-value], [data-finance-input], [data-act="toggleFinanceiro"] { display: none !important; }
 }
+
+.pdv-idioma { width: auto; max-width: 120px; height: 32px; padding: 3px 7px; font-size: 13px; }
+.login-idioma { display: flex; justify-content: center; margin-top: 16px; }

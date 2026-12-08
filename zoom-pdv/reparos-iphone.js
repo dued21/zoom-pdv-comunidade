@@ -37,8 +37,8 @@ const reparosIphone = (() => {
   function seletorAssunto(itens) {
     const lista = [...new Set(itens.map(d => d.assunto).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
     const opcoes = lista.map(t => `<option value="${esc(t)}"${t === assunto ? ' selected' : ''}>${esc(t)}</option>`).join('');
-    return lista.length ? `<label class="iphone-assunto">Filtrar por assunto<select id="iphone-assunto">
-      <option value="">Todos</option>${opcoes}</select></label>` : '';
+    return lista.length ? `<label class="iphone-assunto">${traduzirTextoHtml("Filtrar por assunto")}<select id="iphone-assunto">
+      <option value="">${traduzirTextoHtml("Todos")}</option>${opcoes}</select></label>` : '';
   }
 
   const doAssunto = itens => itens.filter(d => !assunto || d.assunto === assunto);
@@ -47,19 +47,19 @@ const reparosIphone = (() => {
     return `
       <div class="reparos-wrap iphone-acervo">
         <header class="iphone-cabecalho">
-          <div><h2>Reparo de iPhone</h2><p class="muted">Do iPhone 5 ao 18 Pro Max</p></div>
-          <button class="btn" data-act="nav" data-v="reparos">Voltar à Central</button>
+          <div><h2>${traduzirTextoHtml("Reparo de iPhone")}</h2><p class="muted">${traduzirTextoHtml("Do iPhone 5 ao 18 Pro Max")}</p></div>
+          <button class="btn" data-act="nav" data-v="reparos">${traduzirTextoHtml("Voltar à Central")}</button>
         </header>
         <div class="iphone-layout">
-          <section class="iphone-indice" aria-label="Índice de modelos">
-            <label for="iphone-procurar">Modelo ou código Apple</label>
-            <input id="iphone-procurar" value="${esc(consulta)}" maxlength="45" autocomplete="off" placeholder="Ex.: 13 mini ou A3717">
+          <section class="iphone-indice" aria-label="${traduzirTextoHtml("Índice de modelos")}">
+            <label for="iphone-procurar">${traduzirTextoHtml("Modelo ou código Apple")}</label>
+            <input id="iphone-procurar" value="${esc(consulta)}" maxlength="45" autocomplete="off" placeholder="${traduzirTextoHtml("Ex.: 13 mini ou A3717")}">
             <p id="iphone-contagem" class="muted small" role="status"></p>
             <div id="iphone-modelos" class="iphone-modelos"></div>
           </section>
-          <section class="iphone-conteudo" aria-label="Materiais do modelo">
+          <section class="iphone-conteudo" aria-label="${traduzirTextoHtml("Materiais do modelo")}">
             <div id="iphone-titulo"></div>
-            <nav id="iphone-filtros" class="reparos-filtros" aria-label="Tipos de material"></nav>
+            <nav id="iphone-filtros" class="reparos-filtros" aria-label="${traduzirTextoHtml("Tipos de material")}"></nav>
             <div id="iphone-recursos" class="iphone-recursos"></div>
           </section>
         </div>
@@ -141,7 +141,7 @@ const reparosIphone = (() => {
       (filtro === 'manuais' && d.pdf) || (filtro === 'placa' && d.assunto === 'Placa' && (d.pdf || d.tipo === 'manual')));
     if (filtro === 'placa') {
       painel.innerHTML = secao('Documentação do modelo', fontes, 'Nenhuma referência de placa confirmada para este modelo.') +
-        '<p class="iphone-nota small muted">Interconexão mostra a ligação entre módulos. Boardview localiza componentes. Confira o código e a revisão antes de usar qualquer esquema elétrico.</p>' +
+        ("<p class=\"iphone-nota small muted\">" + traduzirTextoHtml("Interconexão mostra a ligação entre módulos. Boardview localiza componentes. Confira o código e a revisão antes de usar qualquer esquema elétrico.") + "</p>") +
         secao('Consultar na fonte', catalogo.fontesPlaca);
     } else if (filtro === 'tutoriais') {
       painel.innerHTML = seletorAssunto(fontes) + secao('Guias de reparo', doAssunto(fontes),
