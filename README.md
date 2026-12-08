@@ -1,31 +1,67 @@
-# Zoom PDV Comunidade
+# 🧾 Zoom PDV Comunidade
 
-Ponto de venda gratuito em português para pequenas lojas e oficinas. O programa guarda dados em SQLite no computador e funciona sem internet para as tarefas do caixa.
+**Caixa, estoque e assistência técnica em um só aplicativo.**
 
-## Instalar no Windows
+O Zoom PDV Comunidade é gratuito, em português e de código aberto. Foi feito para pequenas lojas e oficinas que precisam registrar vendas, acompanhar o estoque e organizar reparos. As tarefas do caixa funcionam sem internet, com os dados salvos no computador em SQLite.
 
-1. Baixe o instalador x64 em **Releases** no GitHub.
+[![Baixar para Windows x64](https://img.shields.io/badge/Baixar_para_Windows-x64-0677E8?style=for-the-badge)](https://github.com/dued21/zoom-pdv-comunidade/releases/download/v1.0.0/Zoom-PDV-Comunidade-1.0.0-Windows-x64.exe)
+[![Licença MIT](https://img.shields.io/badge/Licen%C3%A7a-MIT-278650?style=for-the-badge)](LICENSE)
+
+[📦 Ver todas as versões](https://github.com/dued21/zoom-pdv-comunidade/releases) · [📸 Conhecer as telas](#telas) · [🛠️ Executar pelo código](#executar-pelo-codigo)
+
+![Painel inicial do Zoom PDV com faturamento, gráfico de vendas e atalhos para caixa e assistência](docs/imagens/painel.png)
+
+*As capturas foram feitas no aplicativo com dados fictícios.*
+
+## ✨ Recursos
+
+- 🛒 **Frente de caixa** com busca por nome ou código de barras, atalhos de teclado e vendas com Pix, dinheiro, cartão ou crediário.
+- 📦 **Gestão da loja** com estoque, alertas de estoque baixo, clientes, orçamentos, caixa e relatórios.
+- 🔧 **Assistência técnica** com ordens de serviço, fotos de entrada e saída, registro de padrão de desbloqueio desenhado na tela e acompanhamento até a retirada.
+- 🩺 **Bancada de reparo** com diagnóstico, identificação por USB com ferramentas opcionais e uma central de referências de reparo.
+- 🔬 **Microscópio USB** com zoom digital, rotação, captura de imagem e visor no celular por QR Code na rede local.
+
+<a id="telas"></a>
+
+## 📸 Por dentro do aplicativo
+
+### 🛒 Frente de caixa
+
+Selecione produtos do catálogo, ajuste as quantidades e confira o total antes de finalizar a venda ou salvar o orçamento.
+
+![Frente de caixa com catálogo de produtos, carrinho e botão de finalizar venda](docs/imagens/vendas.png)
+
+### 🔧 Assistência técnica
+
+Busque ordens de serviço por cliente, aparelho, IMEI ou número de série. Os filtros mostram quais estão aguardando aprovação, peça, teste ou retirada.
+
+![Lista de ordens de serviço com aparelho, defeito, status e previsão de entrega](docs/imagens/assistencia.png)
+
+## 🚀 Instalação no Windows
+
+1. [Baixe o instalador para Windows x64](https://github.com/dued21/zoom-pdv-comunidade/releases/download/v1.0.0/Zoom-PDV-Comunidade-1.0.0-Windows-x64.exe).
 2. Instale e abra **Zoom PDV Comunidade** pelo menu Iniciar.
 3. Entre com o PIN inicial `1234` e altere-o em **Configurações → Usuários**.
 
-O catálogo, os clientes e o histórico começam vazios. O Windows guarda os dados em `%LOCALAPPDATA%\Zoom PDV Comunidade\Dados`. O programa continua rodando perto do relógio. Use **Fechar servidor** no ícone para encerrar.
+O catálogo, os clientes e o histórico começam vazios. Os dados ficam em `%LOCALAPPDATA%\Zoom PDV Comunidade\Dados`. Para encerrar o programa, use **Fechar servidor** no ícone perto do relógio.
 
-## O que inclui
+## 🧰 Configurações opcionais
 
-- Vendas com Pix, dinheiro, cartão e crediário.
-- Estoque, clientes, caixa, orçamento e ordem de serviço.
-- Fotos de entrada e saída, padrão de desbloqueio desenhado na OS, modo de diagnóstico e referências de reparo.
-- Visor USB para microscópio, com zoom digital, rotação, captura de imagem e transmissão na rede local.
+### 🔬 Microscópio no celular
 
-### Microscópio no celular
+Feche a instância aberta e inicie pelo atalho **Microscópio em rede** no menu Iniciar. No aplicativo, abra **Microscópio → Ligar câmera → Ver no celular**. Com o celular na mesma rede do computador, escaneie o QR Code para abrir o visor durante a sessão.
 
-Feche a instância que estiver aberta e inicie pelo atalho **Microscópio em rede** no menu Iniciar. No aplicativo, abra **Microscópio → Ligar câmera → Ver no celular**. Escaneie o QR Code com o celular na rede do computador. O painel do caixa fica no computador. O QR compartilha apenas o visor durante a sessão.
+### 🔌 Diagnóstico USB
 
 O diagnóstico USB usa ferramentas opcionais. Para Android, instale [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) e disponibilize o ADB no PATH. Para iPhone no Windows, instale [libimobiledevice](https://libimobiledevice.org/) e defina `ZOOM_IPHONE_TOOLS` com a pasta que contém `idevice_id.exe`, `ideviceinfo.exe` e suas bibliotecas.
 
+### 💬 Atende IA
+
 O código do Atende IA está em `atende-ia/`. Ele é um módulo separado e os serviços de WhatsApp e IA dependem da configuração e dos provedores escolhidos. Para rodar o módulo, use `npm ci` dentro da pasta, configure `PDV_URL=http://127.0.0.1:5270` em um arquivo `.env` local e execute `npm start`.
 
-## Executar a partir do código
+<a id="executar-pelo-codigo"></a>
+
+## 🛠️ Executar a partir do código
 
 Use Node.js 22.13 ou mais recente com o módulo `node:sqlite`.
 
@@ -35,7 +71,7 @@ npm start
 
 Abra [o PDV no navegador](http://127.0.0.1:5270/). Use `ZOOM_DADOS` para escolher outra pasta de dados. Para testar o visor do microscópio pelo celular ao rodar pelo código, defina `$env:ZOOM_MICRO_LAN = '1'` antes de iniciar.
 
-## Verificar e gerar o instalador
+## 📦 Verificar e gerar o instalador
 
 ```powershell
 npm test
@@ -44,6 +80,6 @@ npm test
 
 O build Windows usa o Node.js x64 ativo, o compilador C# do .NET Framework e o Inno Setup 6. O instalador inclui o Node.js. Novas versões públicas ficam no GitHub Releases.
 
-## Licença e créditos
+## 📄 Licença e créditos
 
 O código do Zoom PDV Comunidade segue a [licença MIT](LICENSE). O mapa de identificadores de iPhone usa o [DeviceKit](https://github.com/devicekit/DeviceKit) sob a [licença MIT do DeviceKit](licenses/DeviceKit.txt). O runtime incluído no instalador segue as [licenças do Node.js](licenses/Node.txt). Os links de reparo apontam para seus fornecedores e mantenedores.
