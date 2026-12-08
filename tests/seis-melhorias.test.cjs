@@ -64,7 +64,8 @@ test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeo
     assert.equal(ping?.app, 'zoom-pdv');
     const fixture = { config: { loja: { nome: 'Teste' } }, seq: {},
       users: [{ id: 1, nome: 'Admin teste', papel: 'admin', pin: '3875' },
-        { id: 2, nome: 'Balcão teste', papel: 'vendedor', pin: '5832' }],
+        { id: 2, nome: 'Balcão teste', papel: 'vendedor', pin: '5832' },
+        { id: 3, nome: 'Estoque teste', papel: 'estoque', pin: '6724' }],
       produtos: [{ id: 1, nome: 'Cabo fictício', custo: 1000, preco: 4000, estoque: 10, barras: '7891234512344' }],
       vendas: [], mov: [], caixas: [{ id: 1, status: 'aberto', abertura: new Date().toISOString(), movs: [] }] };
     assert.equal((await api('/api/migrar', fixture)).status, 200);
@@ -113,6 +114,11 @@ test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeo
     assert.ok(snap.state.users.every(u => !Object.hasOwn(u, 'pin')));
     const vendedor = (await entrar(2, '5832')).sessao;
     assert.ok(vendedor);
+    const estoque = (await entrar(3, '6724')).sessao;
+    const fotoOS = '/api/os-foto/' + 'b'.repeat(24) + '.jpg';
+    assert.equal((await api(fotoOS, undefined, undefined, 'GET')).status, 401);
+    assert.equal((await api(fotoOS, undefined, estoque, 'GET')).status, 403);
+    assert.equal((await api(fotoOS, undefined, vendedor, 'GET')).status, 404);
     const id = '06'.repeat(16), checkoutId = '07'.repeat(16);
     const itens = [{ prodId: 1, nome: 'Cabo fictício', qtd: 1, preco: 4000, custo: 1600, desc: 0 }];
     const cobranca = await loja('pix/criar', { id, checkoutId, itens, total: 3500, valor: 3500,

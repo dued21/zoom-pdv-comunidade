@@ -518,3 +518,87 @@ FORMS.diagnosticoLeitor = f => {
 };
 ACT.diagnosticoImprimir = () => printHTML('<div class="c b">Zoom PDV · Cupom de teste</div><div class="hr"></div>' +
   '<div class="c">' + esc(fmtDT(nowISO())) + '</div><div class="c">0123456789 | ÀÉÍÓÚ Ç ã</div>');
+
+ACT.osResultado = () => {
+  if (!isAdmin() || !verFinanceiro()) return toast('Ative a visualização de custos e lucro para abrir o resultado.', 'warn');
+  osSync();
+  const o = osDraft;
+  const venda = state.vendas.find(v => v.osId === o.id && v.status === 'ok');
+  const devolucoes = venda ? devolucoesDaVenda(venda.id) : [];
+  const receita = venda ? venda.total - sum(devolucoes, d => d.total) : osTotais(o).total;
+  const custoPecas = venda ? custoVenda(venda) - sum(devolucoes, custoDevolvido) : sum(o.pecas, p => (p.custo || 0) * p.qtd);
+  const custoTrabalho = venda ? venda.custoTrabalhoOS : o.custoTrabalho;
+  const semCusto = venda ? venda.itens.some(i => i.prodId && !temCustoRegistrado(i)) :
+    o.pecas.some(p => !temCustoRegistrado(p));
+  const temTotal = !semCusto && Number.isSafeInteger(custoTrabalho);
+  const margem = receita - custoPecas - (custoTrabalho || 0);
+  openModal({ title: venda ? 'Resultado da OS entregue' : 'Estimativa da OS', size: 'md', html: `<div class="modal-b" data-finance-value ${financeiroOculto()}>
+    <div class="grid g2">${kpi('Receita líquida dos estornos', brl(receita))}${kpi('Custo das peças', semCusto ? 'Parcial · ' + brl(custoPecas) : brl(custoPecas))}
+    ${kpi('Custo do trabalho', Number.isSafeInteger(custoTrabalho) ? brl(custoTrabalho) : 'A confirmar')}
+    ${kpi('Margem após peças e trabalho', temTotal ? brl(margem) : 'A confirmar', temTotal && receita ? fmtPct(pct(margem, receita)) : '')}</div>
+  </div><div class="modal-f"><button class="btn" data-act="closeModal">Fechar</button></div>` });
+};
+
+ACT.relComparar = () => {
+  const [inicio, fim] = periodoRange(relUI.periodo);
+  const atual = relatorio(inicio, fim);
+  if (atual.nd < 1) return toast('Confira as datas do relatório.', 'warn');
+  const inicioAnterior = addDays(inicio, -atual.nd), fimAnterior = addDays(inicio, -1);
+  const anterior = relatorio(inicioAnterior, fimAnterior);
+  function tabela(titulo, a, b) {
+    const chaves = [...new Set([...Object.keys(a), ...Object.keys(b)])]
+      .sort((x, y) => (a[y]?.v || 0) - (a[x]?.v || 0) || x.localeCompare(y, 'pt-BR'));
+    return `<div class="sect"><h3>${titulo}</h3>${chaves.length ? `<table class="t"><thead><tr><th>${titulo}</th><th class="right">Anterior</th><th class="right">Atual</th><th class="right">Diferença</th></tr></thead>
+      <tbody>${chaves.map(k => {
+        const antes = b[k]?.v || 0, agora = a[k]?.v || 0;
+        return `<tr><td>${esc(k)}</td><td class="right num">${brl(antes)}</td><td class="right num">${brl(agora)}</td><td class="right num">${brl(agora - antes)}</td></tr>`;
+      }).join('')}</tbody></table>` : '<p class="muted">Sem registros nos períodos selecionados.</p>'}</div>`;
+  }
+  openModal({ title: 'Comparar vendas por período', size: 'lg', html: `<div class="modal-b">
+    <p class="muted">De ${fmtKey(inicio)} a ${fmtKey(fim)}, comparado com ${fmtKey(inicioAnterior)} a ${fmtKey(fimAnterior)}.</p>
+    <div class="grid g3">${kpi('Receita anterior', brl(anterior.m.fat))}${kpi('Receita atual', brl(atual.m.fat))}${kpi('Diferença', brl(atual.m.fat - anterior.m.fat))}</div>
+    ${tabela('Categoria', atual.cat, anterior.cat)}
+    ${tabela('Atendente · vendas antes dos estornos', atual.vend, anterior.vend)}
+    </div><div class="modal-f"><button class="btn" data-act="closeModal">Fechar</button></div>` });
+};
+
+ACT.relIdadeEstoque = () => {
+  const hoje = dayKey();
+  const entradas = new Map();
+  const diaCivil = dia => Date.parse(dia + 'T00:00:00Z');
+  for (const m of state.mov) {
+    if (!Number.isSafeInteger(m.qtd) || m.qtd <= 0 || !Number.isFinite(Date.parse(m.data))) continue;
+    const lista = entradas.get(m.prodId) || [];
+    lista.push(m); entradas.set(m.prodId, lista);
+  }
+  const mostra = state.produtos.filter(p => p.estoque > 0).map(p => {
+    const recentes = (entradas.get(p.id) || []).sort((a, b) => Date.parse(b.data) - Date.parse(a.data) || b.id - a.id);
+    let faltam = p.estoque, maisAntiga = null, acima90 = 0;
+    for (const m of recentes) {
+      if (!faltam) break;
+      const unidades = Math.min(faltam, m.qtd);
+      const idade = Math.max(0, Math.floor((diaCivil(hoje) - diaCivil(dayKey(m.data))) / 86400000));
+      faltam -= unidades;
+      maisAntiga = idade;
+      if (idade >= 90) acima90 += unidades;
+    }
+    return { p, faltam, maisAntiga, acima90 };
+  }).sort((a, b) => b.acima90 - a.acima90 || (b.maisAntiga ?? -1) - (a.maisAntiga ?? -1) || a.p.nome.localeCompare(b.p.nome));
+  openModal({ title: 'Idade estimada do estoque', size: 'lg', html: `<div class="modal-b">
+    <p class="muted">Estimativa pelas entradas registradas, considerando que as unidades mais antigas saem primeiro.</p>
+    ${mostra.length ? `<table class="t"><thead><tr><th>Produto</th><th class="right">Em estoque</th><th class="right">Mais antiga</th><th class="right">90 dias ou mais</th><th class="right">Sem data</th></tr></thead>
+    <tbody>${mostra.map(({ p, faltam, maisAntiga, acima90 }) => `<tr><td>${esc(nomeProduto(p))}</td><td class="right">${p.estoque}</td><td class="right">${maisAntiga == null ? '—' : maisAntiga + ' dias'}</td><td class="right">${acima90}</td><td class="right">${faltam}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Sem produtos em estoque.</p>'}
+    </div><div class="modal-f"><button class="btn" data-act="closeModal">Fechar</button></div>` });
+};
+
+ACT.relCSV = () => {
+  const [inicio, fim] = periodoRange(relUI.periodo);
+  const r = relatorio(inicio, fim);
+  const lista = [['Produto', 'Quantidade líquida', 'Receita líquida (R$)']];
+  const seguro = texto => /^[\s\u0000-\u001f]*[=+@-]/.test(texto) ? "'" + texto : texto;
+  for (const produto of Object.values(r.prod).filter(p => p.prodId)) {
+    lista.push([seguro(produto.nome), produto.q, (produto.v / 100).toFixed(2).replace('.', ',')]);
+  }
+  const conteudo = lista.map(l => l.map(v => '"' + String(v).replaceAll('"', '""') + '"').join(';')).join('\r\n');
+  download(`relatorio-${inicio}-${fim}.csv`, '\uFEFF' + conteudo);
+};

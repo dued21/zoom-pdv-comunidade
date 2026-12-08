@@ -70,8 +70,10 @@ const fiscalLoja = require('./fiscal-loja').criar({
 // fotos dos produtos: arquivos em dados\fotos, com nome aleatório; o produto guarda só o nome do arquivo
 const FOTOS = path.join(DADOS, 'fotos');
 const FOTOS_OS = path.join(DADOS, 'os-fotos');
+const COMPROVANTES = path.join(DADOS, 'comprovantes');
 fs.mkdirSync(FOTOS, { recursive: true });
 fs.mkdirSync(FOTOS_OS, { recursive: true });
+fs.mkdirSync(COMPROVANTES, { recursive: true });
 const FOTO_NOME = /^[a-f0-9]{24}\.(webp|jpg|png)$/;
 function tipoFoto(buf) {
   if (buf.length > 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'webp';
@@ -100,7 +102,7 @@ function fotosOsUsadas() {
   return nomes;
 }
 const protecao = require('./protecao').criar({ raiz: RAIZ, db, cfg, fotos: FOTOS, fotosOs: FOTOS_OS, fotosOsUsadas, salvarCfg: () => gravar(ARQ_CFG, JSON.stringify(cfg, null, 2)) });
-const restauro = require('./restauro').criar({ backups: BACKUPS, db, cfg, fotos: FOTOS, fotosOs: FOTOS_OS,
+const restauro = require('./restauro').criar({ backups: BACKUPS, db, cfg, fotos: FOTOS, fotosOs: FOTOS_OS, comprovantes: COMPROVANTES,
   salvarCfg: () => gravar(ARQ_CFG, JSON.stringify(cfg, null, 2)) });
 
 // ---------- quem está pedindo ----------
@@ -247,7 +249,8 @@ const PORTAL_URL = (() => {
 async function apiOperacoesLoja(req, res, rota) {
   if (req.method !== 'POST') return enviar(res, 405, { erro: 'Método inválido.' });
   let corpo;
-  try { corpo = JSON.parse(await lerCorpo(req, 32768)); } catch { return enviar(res, 400, { erro: 'Pedido inválido.' }); }
+  const limite = rota === '/api/loja/despesas/comprovante' ? 6 * 1024 * 1024 : 32768;
+  try { corpo = JSON.parse(await lerCorpo(req, limite)); } catch { return enviar(res, 400, { erro: 'Pedido inválido.' }); }
   try {
     if (corpo?.bancoId !== cfg.bancoId) return enviar(res, 412, { erro: 'O banco mudou. Reabra o aplicativo.' });
     const sessao = req.headers['x-zoom-sessao'], aparelho = req.headers['x-aparelho'];
@@ -281,6 +284,39 @@ async function apiOperacoesLoja(req, res, rota) {
     const eDevolucao = /^\/api\/loja\/devolucao(?:\/(?:itens|previa))?$/.test(rota);
     if (operador.papel !== 'admin' && !(gerenciado && eDevolucao)) {
       return enviar(res, 403, { erro: 'Esta operação precisa de um administrador.' });
+    }
+    if (rota === '/api/loja/despesas/comprovante') {
+      const despesa = db.state?.despesas?.find(d => d.id === corpo.despesaId);
+      if (!despesa?.pago) return enviar(res, 422, { erro: 'Marque a conta como paga antes de anexar o comprovante.' });
+      if (typeof corpo.arquivo !== 'string') return enviar(res, 400, { erro: 'Escolha um arquivo.' });
+      const arquivo = Buffer.from(corpo.arquivo, 'base64');
+      if (!arquivo.length || arquivo.length > 4 * 1024 * 1024) return enviar(res, 413, { erro: 'O comprovante pode ter até 4 MB.' });
+      const pdf = arquivo.subarray(0, 5).toString('ascii') === '%PDF-' && arquivo.subarray(-2048).includes(Buffer.from('%%EOF'));
+      const ext = pdf ? 'pdf' : tipoFoto(arquivo);
+      if (!ext) return enviar(res, 422, { erro: 'Escolha um PDF, PNG, JPG ou WebP.' });
+      const nome = crypto.randomBytes(12).toString('hex') + '.' + ext;
+      const novo = structuredClone(db.state);
+      const d = novo.despesas.find(d => d.id === despesa.id);
+      d.comprovante = { nome, data: new Date().toISOString() };
+      fs.writeFileSync(path.join(COMPROVANTES, nome), arquivo, { flag: 'wx' });
+      try {
+        operacoesLoja.registrarAuditoria(novo, 'Comprovante de despesa', d.desc, operador, d.comprovante.data,
+          { anexado: !!despesa.comprovante }, { anexado: true });
+        salvarEstado(novo);
+      } catch (e) {
+        fs.unlinkSync(path.join(COMPROVANTES, nome));
+        throw e;
+      }
+      return enviar(res, 200, { rev: db.rev, comprovante: d.comprovante });
+    }
+    if (rota === '/api/loja/despesas/baixar-comprovante') {
+      const comprovante = db.state?.despesas?.find(d => d.id === corpo.despesaId)?.comprovante;
+      if (!/^[a-f0-9]{24}\.(pdf|jpg|png|webp)$/.test(comprovante?.nome || '')) return enviar(res, 404, { erro: 'Comprovante não encontrado.' });
+      const arquivo = await fs.promises.readFile(path.join(COMPROVANTES, comprovante.nome)).catch(() => null);
+      if (!arquivo) return enviar(res, 404, { erro: 'Arquivo do comprovante não encontrado.' });
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'attachment; filename="comprovante.' + comprovante.nome.split('.').at(-1) + '"' });
+      return res.end(arquivo);
     }
     if (rota.startsWith('/api/loja/fiscal/')) {
       const acao = rota.split('/').pop();
@@ -454,6 +490,10 @@ async function api(req, res, rota) {
         throw e;
       }
       pixIntegrado.vincularPix(db.state, corpo.state);
+      if (!corpo.forcar && Array.isArray(corpo.state.despesas)) {
+        const anexos = new Map((db.state?.despesas || []).map(d => [d.id, d.comprovante]));
+        for (const d of corpo.state.despesas) d.comprovante = anexos.get(d.id);
+      }
       if (!corpo.forcar) corpo.state.documentosFiscais = db.state?.documentosFiscais;
       for (const a of aprovacoes) operacoesLoja.registrarAuditoria(corpo.state, 'Autorização de ' + a.acao.tipo,
         a.acao.ref, a.responsavel, data, { operador: operador.nome }, { total: a.acao.valor });
@@ -466,6 +506,13 @@ async function api(req, res, rota) {
       return enviar(res, 500, { erro: 'gravar' });
     }
     return enviar(res, 200, { rev: db.rev, estoqueConfirmado: estoqueConfirmado() });
+  }
+  if ((rota === '/api/os-foto' || rota.startsWith('/api/os-foto/')) && permissoes.ativa(db.state)) {
+    const operador = controle.sessao(db.state, req.headers['x-zoom-sessao'], req.headers['x-aparelho'], false);
+    if (!operador) return enviar(res, 401, { erro: 'Entre como operador para acessar as fotos da assistência.' });
+    if (!['admin', 'vendedor', 'tecnico'].includes(operador.papel)) {
+      return enviar(res, 403, { erro: 'Seu perfil não tem acesso às fotos da assistência.' });
+    }
   }
   // foto de produto (vale também pelo celular): o app já manda a imagem reduzida
   if (rota === '/api/foto' && req.method === 'POST') {

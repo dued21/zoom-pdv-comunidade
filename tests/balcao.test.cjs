@@ -32,12 +32,13 @@ test('carrinho em espera, reserva de peças e série passam por transações do 
     }
     assert.equal(online, true);
     const data = new Date().toISOString();
-    const fixture = { config: {}, seq: {}, produtos: [
+    const fixture = { config: { loja: { nome: 'Loja fictícia' } }, seq: {}, produtos: [
       { id: 1, nome: 'Cabo', variacao: { cor: 'Azul' }, estoque: 3, preco: 2500, custo: 1000 },
       { id: 2, nome: 'Celular', imei: true, estoque: 2, preco: 2500, custo: 1000 },
     ], usuarios: [], users: [{ id: 1, papel: 'admin', nome: 'Teste', pin: '5847' }],
     clientes: [{ id: 1, nome: 'Cliente de teste', limiteCrediario: 2400 }],
     fiado: [],
+    despesas: [{ id: 1, desc: 'Conta fictícia', pago: true }],
     os: [{ id: 1, status: 'Em reparo', pecas: [{ prodId: 1, qtd: 1 }] }],
     caixas: [{ id: 1, status: 'aberto', abertura: data, movs: [] }], vendas: [], mov: [] };
     assert.equal((await requisicao('/api/migrar', fixture)).status, 200);
@@ -92,7 +93,7 @@ test('carrinho em espera, reserva de peças e série passam por transações do 
     const aPrazo = await snap();
     aPrazo.state.produtos[1].estoque--;
     aPrazo.state.vendas.push({ id: 4, num: 4, userId: 1, clienteId: 1, checkoutId: '28'.repeat(16), status: 'ok', caixaId: 1, data,
-      itens: [linha(2, 1, 'serie-002')], total: 2500, subtotal: 2500, desconto: 0, descItens: 0,
+      itens: [{ ...linha(2, 1, 'serie-002'), garantiaDias: 30 }], total: 2500, subtotal: 2500, desconto: 0, descItens: 0,
       pagamentos: [{ forma: 'crediario', valor: 2500 }] });
     aPrazo.state.fiado.push({ id: 1, clienteId: 1, vendaId: 4, tipo: 'debito', valor: 2500, parcelas: plano, data });
     const bloqueado = await salvar(aPrazo);
@@ -107,6 +108,32 @@ test('carrinho em espera, reserva de peças e série passam por transações do 
     assert.deepEqual(crediario.pendencias(segunda.state.fiado, 1).map(p => p.saldo), [834, 33, 833]);
     segunda.state.fiado.push({ id: 3, clienteId: 1, fiadoId: 1, parcela: 2, tipo: 'pagamento', valor: 34, data });
     assert.equal((await salvar(segunda)).status, 422);
+
+    const garantia = await snap();
+    const ordem = { id: 2, num: 2, clienteId: 1, data, status: 'Aberta',
+      garantiaOrigem: { vendaId: 4, indice: 0, numero: 4 } };
+    garantia.state.os.push(ordem);
+    assert.equal((await salvar(garantia)).status, 200);
+    const outra = await snap();
+    outra.state.os.push({ ...ordem, id: 3, num: 3 });
+    assert.match((await (await salvar(outra)).json()).erro, /em andamento/);
+    const alterada = await snap();
+    alterada.state.os[1].garantiaOrigem.vendaId = 3;
+    assert.match((await (await salvar(alterada)).json()).erro, /não pode ser alterada/);
+
+    const pdf = Buffer.from('%PDF-1.4\n%%EOF\n');
+    const anexado = await loja('despesas/comprovante', { despesaId: 1, arquivo: pdf.toString('base64') });
+    assert.equal(anexado.status, 200);
+    const download = await loja('despesas/baixar-comprovante', { despesaId: 1 });
+    assert.equal(download.status, 200);
+    assert.match(download.headers.get('content-disposition'), /^attachment/);
+    assert.deepEqual(Buffer.from(await download.arrayBuffer()), pdf);
+    const copia = await requisicao('/api/protecao/restauro', {}).then(r => r.json());
+    assert.equal(copia.ok, true, copia.erro);
+    assert.equal(copia.comprovantes, 1);
+    const testeCopia = await requisicao('/api/protecao/restauro', { testar: true }).then(r => r.json());
+    assert.equal(testeCopia.ok, true, testeCopia.erro);
+    assert.equal(testeCopia.comprovantes, 1);
   } finally {
     if (proc.exitCode == null && !proc.signalCode) proc.kill();
     await fim;

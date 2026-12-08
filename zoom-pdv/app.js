@@ -1009,6 +1009,24 @@ ACT.abrirWhatsIA = () => {
   });
 };
 ACT.toggleFinanceiro = () => definirFinanceiroVisivel(!verFinanceiro());
+const INATIVIDADE_MS = 15 * 60 * 1000;
+let atividadeOperador = Date.now();
+function verificarInatividade() {
+  if (!user || Date.now() - atividadeOperador < INATIVIDADE_MS) return false;
+  loginSel = user.id;
+  ACT.logout();
+  toast('Caixa bloqueado por inatividade. Digite o PIN para continuar.');
+  return true;
+}
+for (const evento of ['pointerdown', 'keydown', 'wheel']) document.addEventListener(evento, e => {
+  if (verificarInatividade()) {
+    e.stopImmediatePropagation();
+    if (e.cancelable) e.preventDefault();
+  }
+  atividadeOperador = Date.now();
+}, { capture: true, passive: false });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) verificarInatividade(); });
+setInterval(verificarInatividade, 5000);
 ACT.logout = () => {
   definirFinanceiroVisivel(false);
   if (srv.on && sessaoOperador && !srv.pendente) api('/api/loja/sessao/sair', { method: 'POST',
@@ -1058,7 +1076,8 @@ FORMS.login = async () => {
     const c = $('.login-card'); if (c) { c.classList.remove('erro'); void c.offsetWidth; c.classList.add('erro'); }
     return;
   }
-  user = u; try { sessionStorage.setItem('zoom-pdv-user', String(u.id)); } catch (e) { }
+  user = u; atividadeOperador = Date.now();
+  try { sessionStorage.setItem('zoom-pdv-user', String(u.id)); } catch (e) { }
   if (srv.status === 'negado') {
     srv.status = 'ok';
     if (srv.pendente && (srv.operadorId == null || srv.operadorId === user.id)) srvReagendar(0);
@@ -1558,6 +1577,7 @@ function concluirVenda() {
     clienteId: pdv.clienteId, userId: user.id, caixaId: cx.id, status: 'ok', osId: pdv.osId, orcId: pdv.orcId, trocaId: pdv.trocaId,
     checkoutId: pdv.checkoutId,
     garantiaDias: os ? os.garantiaDias : state.config.garantiaVenda,
+    ...(os && Number.isSafeInteger(os.custoTrabalho) ? { custoTrabalhoOS: os.custoTrabalho } : {}),
   };
   v.itens.forEach(i => { if (i.prodId) { const p = prodById(i.prodId); if (p) addMov(p, 'venda', -i.qtd, i.imei ? 'IMEI ' + i.imei : '', 'Venda nº ' + pad(v.num, 6)); } });
   if (cred) state.fiado.push({ id: nextId('fiado'), clienteId: v.clienteId, data: v.data, tipo: 'debito', valor: cred,
@@ -2453,6 +2473,11 @@ function osNovo(clienteId = null) {
   osDraft = { id: null, clienteId, aparelho: { tipo: 'Celular', marca: '', modelo: '', cor: '', imei: '', senha: '' }, defeito: '', checklist: {}, danos: [], acessorios: '', obsEntrada: '', laudo: '', servicos: [{ desc: '', valor: 0 }], pecas: [], desconto: 0, status: 'Aberta', tecnico: '', previsao: '', garantiaDias: state.config.garantiaOS, historico: [] };
   osModal();
 }
+function garantiaOrigemOS(o) {
+  const origem = o.garantiaOrigem;
+  if (!origem) return '';
+  return origem.osId ? 'OS ' + pad(origem.numero, 4) : 'Venda ' + pad(origem.numero, 6) + ' · item ' + (origem.indice + 1);
+}
 ACT.osAbrir = el => { const o = state.os.find(x => x.id === +el.dataset.id); if (!o) return; osDraft = clone(o); osModal(); };
 function osModal() {
   [ph3d.rx, ph3d.ry] = PH_VIEWS.front;
@@ -2743,6 +2768,7 @@ function osSenhaMontar() {
 function osBody() {
   const o = osDraft; const c = o.clienteId ? cliById(o.clienteId) : null; const t = osTotais(o);
   return `<div class="os-grid"><div>
+    ${o.garantiaOrigem ? `<p class="alert">Atendimento em garantia · ${esc(garantiaOrigemOS(o))}</p>` : ''}
     <div class="sect"><h3>Cliente</h3><div class="pick-cli"><div id="os-cli">${c ? `<b>${esc(c.nome)}</b><small>${esc(c.telefone || 'sem telefone')}</small>` : '<span class="muted">Nenhum cliente selecionado</span>'}</div><button class="btn sm" data-act="osCli">${c ? 'Trocar' : 'Selecionar cliente'}</button></div></div>
     <div class="sect"><div class="os-foto-bar"><h3>Aparelho</h3>${srv.on && srv.local ? `<button class="btn sm primary" data-act="osLerUSB" ${osSessao?.ocupado ? 'disabled' : ''}>Ler aparelho pelo USB</button>` : ''}</div><div class="form-grid">
       ${sel('Tipo', 'ap_tipo', ['Celular', 'Tablet', 'Smartwatch', 'Notebook', 'Fone', 'Outro'], o.aparelho.tipo, 'c4')}${osCampoCatalogo('marca', o.aparelho.marca)}${osCampoCatalogo('modelo', o.aparelho.modelo)}
@@ -2762,6 +2788,7 @@ function osBody() {
       <div class="sub">Serviços / mão de obra</div>
       ${o.servicos.map((s, i) => `<div class="os-serv"><input name="s_desc" value="${esc(s.desc)}" placeholder="Ex.: Troca de tela" data-in="osCalc"><input name="s_valor" class="money" inputmode="decimal" value="${s.valor ? moneyIn(s.valor) : ''}" placeholder="0,00" data-in="osCalc"><button class="icon-btn" data-act="osDelServ" data-i="${i}" title="Remover">×</button></div>`).join('')}
       <button class="btn sm ghost" data-act="osAddServ">+ Serviço</button>
+      ${isAdmin() && verFinanceiro() ? `<div class="form-grid" data-finance-value ${financeiroOculto()}>${moneyFld('Custo interno da mão de obra', 'custoTrabalho', o.custoTrabalho, 'c12')}</div>` : ''}
       <div class="sub">Peças</div>
       ${o.pecas.map((p, i) => `<div class="os-peca"><select name="p_prod" data-ch="osPecaProd" data-i="${i}"><option value="">Peça avulsa (sem estoque)</option>${prodOptions(p.prodId)}</select><input name="p_desc" value="${esc(p.desc)}" placeholder="Descrição da peça"><input name="p_qtd" type="number" min="1" value="${p.qtd || 1}" data-in="osCalc" title="Quantidade"><input name="p_valor" class="money" inputmode="decimal" value="${p.valor ? moneyIn(p.valor) : ''}" placeholder="Valor" data-in="osCalc"><button class="icon-btn" data-act="osDelPeca" data-i="${i}" title="Remover">×</button>${p.prodId ? '' : `<input type="hidden" name="p_custo" value="${p.custo || 0}">`}</div>`).join('')}
       <button class="btn sm ghost" data-act="osAddPeca">+ Peça</button>
@@ -2769,6 +2796,7 @@ function osBody() {
         ${state.reservasEstoque.some(r => r.tipo === 'os' && r.origemId === o.id && r.status === 'reservada' && r.expira > nowISO())
           ? '<button class="btn sm" data-act="reservarPecasOS" data-liberar="1">Liberar reserva</button>' : ''}` : ''}
       <div class="os-tot"><span class="muted small">Desconto</span><input name="desconto" class="money" inputmode="decimal" value="${o.desconto ? moneyIn(o.desconto) : ''}" placeholder="0,00" data-in="osCalc"><b id="os-total">${brl(t.total)}</b></div>
+      ${isAdmin() && o.id ? `<button class="btn sm ghost" data-act="osResultado">Resultado da OS</button>` : ''}
       <div class="form-grid">${area('Laudo técnico / serviço executado', 'laudo', o.laudo, 'c12', 'rows="2"')}</div>
     </div>
     <div class="sect"><h3>Andamento</h3><div class="form-grid">${sel('Status', 'status', OS_STATUS, o.status, 'c6')}${fld('Técnico', 'tecnico', o.tecnico, 'c6')}${fld('Previsão de entrega', 'previsao', o.previsao, 'c6', 'type="date"')}${fld('Garantia (dias)', 'garantiaDias', o.garantiaDias, 'c6', 'type="number" min="0"')}</div></div>
@@ -2798,6 +2826,8 @@ function osSync() {
     return { prodId: p ? p.id : null, desc: r.querySelector('[name=p_desc]').value, qtd: Math.max(1, parseInt(r.querySelector('[name=p_qtd]').value, 10) || 1), valor: parseMoney(r.querySelector('[name=p_valor]').value), custo: p ? p.custo : (hc ? +hc.value || 0 : 0), custoInformado: p?.custoInformado === true };
   });
   o.desconto = parseMoney(v('desconto')); o.status = v('status'); o.tecnico = v('tecnico'); o.previsao = v('previsao'); o.garantiaDias = parseInt(v('garantiaDias'), 10) || 0;
+  const custoTrabalho = b.querySelector('[name=custoTrabalho]');
+  if (custoTrabalho && verFinanceiro()) o.custoTrabalho = custoTrabalho.value.trim() ? Math.max(0, parseMoney(custoTrabalho.value)) : null;
 }
 function osRerender() { const b = $('#os-body'); if (!b) return; const st = b.scrollTop; b.innerHTML = osBody(); b.scrollTop = st; $('#os-foot').innerHTML = osFooter(); osFotosMontar(); osSenhaMontar(); }
 function osFotosHTML(o, fase, titulo) {
@@ -2983,7 +3013,9 @@ function osPersist() {
   let saved;
   if (!o.id) {
     o.id = nextId('os'); o.num = o.id; o.data = nowISO(); o.userId = user.id;
-    o.historico = [{ data: o.data, status: o.status, userId: user.id, obs: 'OS aberta' }];
+    const origem = garantiaOrigemOS(o);
+    o.historico = [{ data: o.data, status: o.status, userId: user.id,
+      obs: origem ? 'Retorno de garantia de ' + origem : 'OS aberta' }];
     saved = clone(o); state.os.push(saved);
   } else {
     const idx = state.os.findIndex(x => x.id === o.id); const old = state.os[idx];
@@ -3183,10 +3215,22 @@ const avariasTxt = o => (o.danos || []).map((d, i) => `${i + 1}. ${d.tipo} (${FA
 ACT.osCobrar = async () => {
   const o = osPersist(); if (!o) return;
   if (!caixaAberto()) return toast('Abra o caixa antes de cobrar a OS', 'warn');
+  const indisponivel = o.pecas.find(p => {
+    const produto = prodById(p.prodId);
+    return produto?.imei && (p.qtd > produto.estoque || p.qtd > 1000);
+  });
+  if (indisponivel) return toast('Confira o estoque das peças que exigem IMEI ou número de série.', 'warn');
   if (pdv.itens.length && pdv.osId !== o.id && !(await confirmDialog('O carrinho da tela de venda tem itens. Substituir pelos itens desta OS?', { ok: 'Substituir' }))) return;
   pdv = newCart(); pdv.clienteId = o.clienteId; pdv.osId = o.id;
   o.servicos.forEach(s => pdv.itens.push({ key: uid(), prodId: null, nome: `Serviço: ${s.desc || 'reparo'}`, qtd: 1, preco: s.valor, custo: 0, desc: 0, imei: '' }));
-  o.pecas.forEach(p => pdv.itens.push({ key: uid(), prodId: p.prodId, nome: p.desc || ((prodById(p.prodId) || {}).nome) || 'Peça', qtd: p.qtd, preco: p.valor, custo: p.custo || 0, custoInformado: p.custoInformado === true, desc: 0, imei: '' }));
+  for (const p of o.pecas) {
+    const produto = prodById(p.prodId);
+    const linha = { prodId: p.prodId, nome: p.desc || produto?.nome || 'Peça', qtd: p.qtd, preco: p.valor,
+      custo: p.custo || 0, custoInformado: p.custoInformado === true, desc: 0, imei: '' };
+    if (produto?.imei) {
+      for (let i = 0; i < p.qtd; i++) pdv.itens.push({ ...linha, key: uid(), qtd: 1, imeiReq: true });
+    } else pdv.itens.push({ ...linha, key: uid() });
+  }
   if (!pdv.itens.length) pdv.itens.push({ key: uid(), prodId: null, nome: `Serviço OS nº ${pad(o.num, 4)}`, qtd: 1, preco: 0, custo: 0, desc: 0, imei: '' });
   pdv.desconto = o.desconto || 0;
   closeAllModals(); view = 'pdv'; render(); toast(`OS nº ${pad(o.num, 4)} enviada para a tela de venda`, 'ok');
@@ -3402,6 +3446,8 @@ ACT.despesaModal = el => {
     ${fld('Descrição *', 'desc', d.desc, 'c12', 'required autofocus placeholder="Ex.: Aluguel da loja"')}${sel('Categoria', 'categoria', DESP_CAT, d.categoria, 'c6')}${moneyFld('Valor *', 'valor', d.valor, 'c6')}
     ${fld('Vencimento', 'vencimento', d.vencimento, 'c6', 'type="date"')}${id ? '' : fld('Repetir por (meses)', 'repetir', 1, 'c6', 'type="number" min="1" max="24" title="Para contas fixas como aluguel"')}
     ${chk('Já está paga', 'pago', d.pago, 'c6')}${!id && cx ? chk('Pagar com dinheiro do caixa (registra sangria)', 'doCaixa', false, 'c12') : ''}${area('Observação', 'obs', d.obs, 'c12', 'rows="2"')}
+    ${id && d.pago && srv.on ? `<div class="c12 row-flex"><button type="button" class="btn" data-act="despesaComprovante" data-id="${id}">${d.comprovante ? 'Substituir comprovante' : 'Anexar comprovante'}</button>
+      ${d.comprovante ? `<button type="button" class="btn" data-act="despesaBaixarComprovante" data-id="${id}">Baixar comprovante</button>` : ''}</div>` : ''}
   </div></div>${foot('Salvar', id ? `<button type="button" class="btn link-danger" data-act="despDel" data-id="${id}">Excluir</button>` : '')}</form>` });
 };
 FORMS.despesa = f => {
@@ -3421,6 +3467,50 @@ FORMS.despesa = f => {
   save(); closeModal(); render(); toast('Conta salva', 'ok');
 };
 ACT.despPagar = el => { const d = state.despesas.find(x => x.id === +el.dataset.id); d.pago = true; d.pagoEm = nowISO(); save(); render(); toast('Conta marcada como paga', 'ok'); };
+ACT.despesaComprovante = el => openModal({
+  title: 'Comprovante da conta', size: 'sm', html: `<form data-form="despesaComprovante" data-id="${+el.dataset.id}">
+    <div class="modal-b"><label class="field">PDF ou imagem de até 4 MB
+      <input type="file" name="arquivo" accept=".pdf,.png,.jpg,.jpeg,.webp" required></label></div>
+    ${foot('Guardar comprovante')}</form>`,
+});
+FORMS.despesaComprovante = async f => {
+  const arquivo = f.arquivo.files[0];
+  if (!arquivo || arquivo.size > 4 * 1024 * 1024) return toast('Escolha um arquivo de até 4 MB.', 'warn');
+  const botao = $('.btn.primary', f);
+  botao.disabled = true;
+  try {
+    const base64 = await new Promise((resolve, reject) => {
+      const leitor = new FileReader();
+      leitor.onload = () => resolve(String(leitor.result).split(',')[1]);
+      leitor.onerror = () => reject(new Error('Não foi possível ler o arquivo.'));
+      leitor.readAsDataURL(arquivo);
+    });
+    const id = +f.dataset.id;
+    const { comprovante } = await operarLoja('despesas/comprovante', { despesaId: id, arquivo: base64 }, true);
+    const despesa = state.despesas.find(d => d.id === id);
+    if (despesa) despesa.comprovante = comprovante;
+    if (f.isConnected) {
+      closeModal(); closeModal();
+      ACT.despesaModal({ dataset: { id } });
+    }
+    toast('Comprovante guardado.', 'ok');
+  } catch (e) { toast(e.message, 'warn'); }
+  finally { botao.disabled = false; }
+};
+ACT.despesaBaixarComprovante = async el => {
+  try {
+    const despesa = state.despesas.find(d => d.id === +el.dataset.id);
+    const r = await api('/api/loja/despesas/baixar-comprovante', { method: 'POST', body: JSON.stringify({
+      bancoId: srv.bancoId, despesaId: despesa.id, operadorId: user.id, pin: controleAtivo() ? undefined : String(user.pin),
+    }), signal: AbortSignal.timeout(15000) });
+    if (!r.ok) throw new Error((await r.json()).erro || 'Não foi possível baixar o comprovante.');
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement('a');
+    a.href = url; a.download = 'comprovante-' + despesa.id + '.' + despesa.comprovante.nome.split('.').at(-1);
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (e) { toast(e.message, 'warn'); }
+};
 ACT.despDel = async el => { const id = +el.dataset.id; if (await confirmDialog('Excluir esta conta?', { ok: 'Excluir', danger: true })) { state.despesas = state.despesas.filter(x => x.id !== id); save(); closeAllModals(); render(); } };
 
 // ===================== RELATÓRIOS =====================
@@ -3442,7 +3532,7 @@ function relatorio(de, ate) {
   const vs = vendasNoPeriodo(de, ate), devolucoes = devolucoesNoPeriodo(de, ate);
   const m = metricas(vs, devolucoes);
   const forma = { dinheiro: 0, pix: 0, debito: 0, credito: 0, crediario: 0 };
-  const cat = {}, prod = {}, vend = {}; let servicos = 0, descontos = 0;
+  const cat = Object.create(null), prod = Object.create(null), vend = Object.create(null); let servicos = 0, descontos = 0;
   vs.forEach(v => {
     v.pagamentos.forEach(p => { forma[p.forma] += p.valor; }); forma.dinheiro -= v.troco || 0;
     descontos += v.descItens + v.desconto;
@@ -3549,7 +3639,7 @@ VIEWS.relatorios = {
     const topL = Object.values(r.prod).filter(p => !p.semCusto).sort((a, b) => (b.v - b.c) - (a.v - a.c)).slice(0, 10);
     return `<div class="toolbar"><div class="tabs">${P.map(([k, l]) => `<button class="tab ${relUI.periodo === k ? 'on' : ''}" data-act="relPer" data-p="${k}">${l}</button>`).join('')}</div>
       ${relUI.periodo === 'custom' ? `<input type="date" value="${de}" data-ch="relDe"><span class="muted">até</span><input type="date" value="${ate}" data-ch="relAte">` : `<span class="muted">${fmtKey(de)}${de !== ate ? ' a ' + fmtKey(ate) : ''}</span>`}
-      <div class="sp"></div><button class="btn" data-act="auditoriaLoja">Histórico de alterações</button><button class="btn" data-act="relPrint">Imprimir relatório</button></div>
+      <div class="sp"></div><button class="btn" data-act="relComparar">Comparar períodos</button><button class="btn" data-act="relIdadeEstoque">Idade do estoque</button><button class="btn" data-act="auditoriaLoja">Histórico de alterações</button><button class="btn" data-act="relCSV">Exportar CSV</button><button class="btn" data-act="relPrint">Imprimir relatório</button></div>
     <div class="grid g4">${kpi('Faturamento', brl(r.m.fat), `${r.m.n} vendas · ticket ${brl(r.m.ticket)}`, 'dark')}${kpi('Lucro bruto', valorPrivado(brl(r.m.lucro)), valorPrivado('Margem ' + fmtPct(r.m.margem)))}${kpi('Despesas pagas', brl(r.despTot))}${kpi('Lucro líquido', valorPrivado(brl(r.lucroLiq)), 'Lucro bruto − despesas')}</div>
     <div class="grid g4 mt">${kpi('Custo das mercadorias', valorPrivado(brl(r.m.custo)))}${kpi('Descontos concedidos', brl(r.descontos))}${kpi('Receita de serviços', brl(r.servicos), `${r.osAb} OS abertas · ${r.osEnt} entregues`)}${kpi('Vendas canceladas', r.canc.length, brl(sum(r.canc, v => v.total)))}</div>
     <section class="card mt"><div class="card-h"><h3>Resultado por produto</h3></div>${relProdutosTabela(r.prod)}</section>
@@ -3969,12 +4059,20 @@ function garantiasLista() {
   const L = [];
   state.vendas.forEach(v => {
     if (v.status !== 'ok' || v.osId) return;
-    v.itens.forEach(i => { const g = itemGar(v, i); if (g > 0) { const ini = dayKey(v.data); L.push({ tipo: 'Produto', ref: 'Venda ' + pad(v.num, 6), act: `data-act="vendaDet" data-id="${v.id}"`, print: `data-act="printGarantia" data-id="${v.id}"`, clienteId: v.clienteId, desc: i.nome, imei: i.imei, ini, ate: addDays(ini, g) }); } });
+    v.itens.forEach((i, indice) => {
+      const g = itemGar(v, i);
+      const devolvidas = sum(devolucoesDaVenda(v.id).flatMap(d => d.itens).filter(l => l.indice === indice), l => l.qtd);
+      if (g <= 0 || devolvidas >= i.qtd) return;
+      const ini = dayKey(v.data);
+      L.push({ tipo: 'Produto', ref: 'Venda ' + pad(v.num, 6), vendaId: v.id, indice,
+        act: `data-act="vendaDet" data-id="${v.id}"`, print: `data-act="printGarantia" data-id="${v.id}"`,
+        clienteId: v.clienteId, desc: i.nome, imei: i.imei, ini, ate: addDays(ini, g) });
+    });
   });
   state.os.forEach(o => {
     if (o.status !== 'Entregue' || !o.garantiaDias) return;
     const ini = dayKey(o.entregueEm || o.data);
-    L.push({ tipo: 'Reparo', ref: 'OS ' + pad(o.num, 4), act: `data-act="osAbrir" data-id="${o.id}"`, print: `data-act="osReparoId" data-id="${o.id}"`, clienteId: o.clienteId, desc: aparelhoTxt(o) + ': ' + (o.servicos.map(s => s.desc).join(', ') || o.laudo || 'reparo'), imei: o.aparelho.imei, ini, ate: addDays(ini, o.garantiaDias) });
+    L.push({ tipo: 'Reparo', ref: 'OS ' + pad(o.num, 4), osId: o.id, act: `data-act="osAbrir" data-id="${o.id}"`, print: `data-act="osReparoId" data-id="${o.id}"`, clienteId: o.clienteId, desc: aparelhoTxt(o) + ': ' + (o.servicos.map(s => s.desc).join(', ') || o.laudo || 'reparo'), imei: o.aparelho.imei, imei2: o.aparelho.imei2, serial: o.aparelho.serial, ini, ate: addDays(ini, o.garantiaDias) });
   });
   return L.sort((a, b) => b.ini.localeCompare(a.ini));
 }
@@ -3985,11 +4083,11 @@ function garTable() {
     if (garUI.tab === 'vencidas' && g.ate >= hoje) return false;
     if (!t) return true;
     const c = cliById(g.clienteId) || {};
-    return norm(`${g.ref} ${g.desc} ${g.imei} ${c.nome || ''} ${digits(c.telefone)}`).includes(t);
+    return norm(`${g.ref} ${g.desc} ${g.imei || ''} ${g.imei2 || ''} ${g.serial || ''} ${c.nome || ''} ${digits(c.telefone)}`).includes(t);
   });
   if (!list.length) return `<div class="empty">${garUI.busca ? 'Nada encontrado para essa busca.' : 'Nenhuma garantia aqui.'}</div>`;
   return `<div class="tbl-wrap"><table class="t"><thead><tr><th>Tipo</th><th>Referência</th><th>Cliente</th><th>Item</th><th>IMEI / série</th><th>Início</th><th>Válida até</th><th>Situação</th><th></th></tr></thead><tbody>
-  ${list.map(g => { const c = cliById(g.clienteId); const dias = Math.round((keyDate(g.ate) - keyDate(hoje)) / 864e5); return `<tr class="click" ${g.act}><td>${badge(g.tipo, g.tipo === 'Reparo' ? 'purple' : 'blue')}</td><td class="b">${g.ref}</td><td>${esc(c ? c.nome : 'Consumidor final')}<small>${esc(c ? c.telefone || '' : '')}</small></td><td>${esc(g.desc)}</td><td class="num">${esc(g.imei || '—')}</td><td>${fmtKey(g.ini)}</td><td>${fmtKey(g.ate)}</td><td>${dias >= 0 ? badge(dias === 0 ? 'Vence hoje' : `Em garantia · ${dias} dia${dias > 1 ? 's' : ''}`, dias <= 7 ? 'orange' : 'green') : badge('Vencida', 'gray')}</td><td><button class="btn sm" ${g.print}>Imprimir</button></td></tr>`; }).join('')}
+  ${list.map(g => { const c = cliById(g.clienteId); const dias = Math.round((keyDate(g.ate) - keyDate(hoje)) / 864e5); return `<tr class="click" ${g.act}><td>${badge(g.tipo, g.tipo === 'Reparo' ? 'purple' : 'blue')}</td><td class="b">${g.ref}</td><td>${esc(c ? c.nome : 'Consumidor final')}<small>${esc(c ? c.telefone || '' : '')}</small></td><td>${esc(g.desc)}</td><td class="num">${esc([g.imei, g.imei2, g.serial].filter(Boolean).join(' · ') || '—')}</td><td>${fmtKey(g.ini)}</td><td>${fmtKey(g.ate)}</td><td>${dias >= 0 ? badge(dias === 0 ? 'Vence hoje' : `Em garantia · ${dias} dia${dias > 1 ? 's' : ''}`, dias <= 7 ? 'orange' : 'green') : badge('Vencida', 'gray')}</td><td><button class="btn sm" ${g.print}>Imprimir</button>${dias >= 0 ? `<button class="btn sm" data-act="garAtender" data-os="${g.osId ?? ''}" data-venda="${g.vendaId ?? ''}" data-indice="${g.indice ?? ''}">Acionar garantia</button>` : ''}</td></tr>`; }).join('')}
   </tbody></table></div>`;
 }
 VIEWS.garantias = {
@@ -4005,6 +4103,30 @@ VIEWS.garantias = {
 };
 IN.garBusca = el => { garUI.busca = el.value; $('#gar-table').innerHTML = garTable(); };
 ACT.garTab = el => { garUI.tab = el.dataset.t; render(); };
+ACT.garAtender = el => {
+  const osId = +el.dataset.os, vendaId = +el.dataset.venda, indice = +el.dataset.indice;
+  const g = garantiasLista().find(g => osId ? g.osId === osId : g.vendaId === vendaId && g.indice === indice);
+  if (!g || g.ate < dayKey()) return toast('A garantia não está disponível. Atualize a lista.', 'warn');
+  const anteriores = state.os.filter(o => {
+    const origem = o.garantiaOrigem;
+    return origem && (osId ? origem.osId === osId : origem.vendaId === vendaId && origem.indice === indice);
+  });
+  const andamento = anteriores.find(o => !['Entregue', 'Cancelada'].includes(o.status));
+  if (andamento) return ACT.osAbrir({ dataset: { id: andamento.id } });
+  osNovo(g.clienteId || null);
+  if (osId) {
+    const o = osById(osId), { tipo, marca, modelo, cor, imei, imei2, serial } = o.aparelho;
+    Object.assign(osDraft.aparelho, { tipo, marca, modelo, cor, imei, imei2, serial });
+    osDraft.garantiaOrigem = { osId, numero: o.num };
+  } else {
+    const v = state.vendas.find(v => v.id === vendaId), item = v.itens[indice], p = prodById(item.prodId);
+    const codigo = item.imei || '';
+    Object.assign(osDraft.aparelho, { tipo: 'Outro', modelo: item.nome, marca: p?.marca || '',
+      imei: dgImeiValido(codigo) ? codigo : '', serial: dgImeiValido(codigo) ? '' : codigo });
+    osDraft.garantiaOrigem = { vendaId, indice, numero: v.num };
+  }
+  osRerender();
+};
 function garantiaVendaHTML(v) {
   const c = v.clienteId ? cliById(v.clienteId) : null;
   const itens = v.itens.filter(i => itemGar(v, i) > 0);

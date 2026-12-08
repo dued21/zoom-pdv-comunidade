@@ -5,6 +5,7 @@ const os = require('node:os');
 const { createHash, randomUUID } = require('node:crypto');
 
 const FOTO = /^[a-f0-9]{24}\.(jpg|png|webp)$/;
+const COMPROVANTE = /^[a-f0-9]{24}\.(jpg|png|webp|pdf)$/;
 const PASTA = /^copia-\d{17}-[a-f0-9-]{36}$/;
 function digest(f) {
   const fd = fs.openSync(f, 'r');
@@ -19,12 +20,13 @@ function arquivosDoEstado(state) {
   const files = new Set();
   const add = (dir, nome) => {
     if (!nome) return;
-    if (!FOTO.test(nome)) throw new Error('O banco contém uma referência de foto inválida.');
+    if (!(dir === 'comprovantes' ? COMPROVANTE : FOTO).test(nome)) throw new Error('O banco contém uma referência de anexo inválida.');
     files.add(dir + '/' + nome);
   };
   for (const p of state.produtos || []) add('fotos', p.foto);
   for (const o of state.os || []) for (const fase of ['entrada','saida'])
     for (const f of o.fotos?.[fase] || []) add('os-fotos', f.nome);
+  for (const d of state.despesas || []) add('comprovantes', d.comprovante?.nome);
   return [...files].sort();
 }
 function lerBanco(f, ext) {
@@ -52,7 +54,8 @@ function verificar(origem) {
     const copiados = new Set(), banco = 'zoom-pdv' + m.ext;
     for (const a of m.arquivos) {
       if (a.nome !== banco && a.nome !== 'preferencias-servidor.json' &&
-          !/^(fotos|os-fotos)\/[a-f0-9]{24}\.(jpg|png|webp)$/.test(a.nome)) throw new Error('Caminho inválido na cópia.');
+          !/^(fotos|os-fotos)\/[a-f0-9]{24}\.(jpg|png|webp)$/.test(a.nome) &&
+          !/^comprovantes\/[a-f0-9]{24}\.(jpg|png|webp|pdf)$/.test(a.nome)) throw new Error('Caminho inválido na cópia.');
       if (copiados.has(a.nome)) throw new Error('Arquivo repetido na cópia.');
       const fonte = path.join(origem, a.nome), destino = path.join(pasta, a.nome);
       fs.mkdirSync(path.dirname(destino), {recursive:true});
@@ -66,11 +69,13 @@ function verificar(origem) {
     if (!s?.config?.loja || !Array.isArray(s.os) || !Array.isArray(s.produtos) || typeof prefs.pastaBackup !== 'string')
       throw new Error('O banco ou as configurações estão incompletos.');
     const fotos = arquivosDoEstado(s);
-    if (fotos.some(n => !copiados.has(n))) throw new Error('Uma foto usada pelo banco está ausente da cópia.');
-    return { criada:m.criada, testada:new Date().toISOString(), fotos:fotos.length, ordens:s.os.length };
+    if (fotos.some(n => !copiados.has(n))) throw new Error('Um anexo usado pelo banco está ausente da cópia.');
+    return { criada:m.criada, testada:new Date().toISOString(), fotos:fotos.filter(n=>!n.startsWith('comprovantes/')).length,
+      comprovantes:fotos.filter(n=>n.startsWith('comprovantes/')).length, ordens:s.os.length };
   } finally { fs.rmSync(pasta,{recursive:true,force:true}); }
 }
-function criar({ backups, db, fotos, fotosOs, cfg, salvarCfg }) {
+function criar({ backups, db, fotos, fotosOs, comprovantes, cfg, salvarCfg }) {
+  const origens = { fotos, 'os-fotos': fotosOs, comprovantes };
   const raiz = externa => externa ? path.join(externa,'Zoom PDV - backups','restauraveis') : path.join(backups,'restauraveis');
   function testar() {
     const ultima = cfg.restauro?.pasta;
@@ -101,7 +106,7 @@ function criar({ backups, db, fotos, fotosOs, cfg, salvarCfg }) {
       for (const nome of lista) {
         const [dir,base] = nome.split('/');
         fs.mkdirSync(path.join(tmp,dir),{recursive:true});
-        fs.copyFileSync(path.join(dir === 'fotos' ? fotos : fotosOs,base), path.join(tmp,nome));
+        fs.copyFileSync(path.join(origens[dir],base), path.join(tmp,nome));
       }
       fs.writeFileSync(path.join(tmp,'preferencias-servidor.json'),JSON.stringify({pastaBackup:cfg.nuvem?.pasta || ''}));
       const arquivos = [banco,'preferencias-servidor.json',...lista].map(nome => ({nome,sha256:digest(path.join(tmp,nome))}));

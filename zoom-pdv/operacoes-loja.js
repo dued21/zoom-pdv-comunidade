@@ -155,6 +155,7 @@ function aplicarAuditoria(anterior, novo, operadorId, data) {
   }
   if (!anterior) return;
   const operador = (anterior.users || []).find(u => u.id === operadorId && u.ativo !== false);
+  conferirGarantias(anterior, novo, operador, data);
   const produtos = new Map((anterior.produtos || []).map(p => [p.id, p]));
   const movimentosAntigos = new Set((anterior.mov || []).map(m => m.id));
   const ajustados = new Set((novo.mov || []).filter(m => !movimentosAntigos.has(m.id)
@@ -194,6 +195,49 @@ function aplicarAuditoria(anterior, novo, operadorId, data) {
       registrarAuditoria(novo, 'Desconto em venda', 'Venda nº ' + venda.num, operador, data,
         { desconto: anteriorDesconto, total: a?.total ?? venda.subtotal }, { desconto, total: venda.total });
     }
+  }
+}
+
+function conferirGarantias(anterior, novo, operador, data) {
+  const antigos = new Map((anterior.os || []).map(o => [o.id, o]));
+  const abertos = new Set();
+  const dia = d => Intl.DateTimeFormat('en-CA', {
+    year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'America/Sao_Paulo',
+  }).format(d);
+  for (const os of novo.os || []) {
+    const origem = os.garantiaOrigem;
+    const anteriorOS = antigos.get(os.id);
+    if (anteriorOS && ['osId', 'vendaId', 'indice', 'numero'].some(k => origem?.[k] !== anteriorOS.garantiaOrigem?.[k])) {
+      throw new ErroOperacao(422, 'A origem de uma garantia já registrada não pode ser alterada.');
+    }
+    if (!origem) continue;
+    const chave = origem.osId ? 'os:' + origem.osId : 'venda:' + origem.vendaId + ':' + origem.indice;
+    if (!['Entregue', 'Cancelada'].includes(os.status)) {
+      if (abertos.has(chave)) throw new ErroOperacao(422, 'Já existe um atendimento em andamento para esta garantia.');
+      abertos.add(chave);
+    }
+    if (anteriorOS) continue;
+    const original = origem.osId ? antigos.get(origem.osId) : (anterior.vendas || []).find(v => v.id === origem.vendaId);
+    const item = origem.osId ? null : original?.itens?.[origem.indice];
+    const devolvido = origem.osId ? 0 : (anterior.devolucoes || []).filter(d => d.vendaId === origem.vendaId)
+      .flatMap(d => d.itens).filter(i => i.indice === origem.indice).reduce((s, i) => s + i.qtd, 0);
+    const valido = origem.osId
+      ? !origem.vendaId && original?.status === 'Entregue'
+      : Number.isSafeInteger(origem.indice) && original?.status === 'ok' && !original.osId && item?.qtd > devolvido;
+    const dias = item?.garantiaDias ?? original?.garantiaDias;
+    const inicio = new Date(original?.entregueEm || original?.data);
+    if (!valido || !Number.isSafeInteger(dias) || dias < 1 || !Number.isFinite(inicio.valueOf()) ||
+        (original.clienteId && original.clienteId !== os.clienteId)) {
+      throw new ErroOperacao(422, 'Vínculo de garantia inválido. Confira o cliente e o registro original.');
+    }
+    const vencimento = new Date(dia(inicio) + 'T12:00:00Z');
+    vencimento.setUTCDate(vencimento.getUTCDate() + dias);
+    if (!Number.isFinite(vencimento.valueOf()) || dia(vencimento) < dia(new Date(data))) {
+      throw new ErroOperacao(422, 'A garantia da origem está vencida.');
+    }
+    origem.numero = original.num;
+    registrarAuditoria(novo, 'Atendimento em garantia', 'OS nº ' + os.num, operador, data, null,
+      { numeroOrigem: origem.numero, osId: origem.osId, vendaId: origem.vendaId, indice: origem.indice });
   }
 }
 
