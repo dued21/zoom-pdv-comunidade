@@ -3956,8 +3956,8 @@ function protHTML() {
   const R = prot.restauro;
   const verificacao = srv.local ? `<div class="list-item mt"><div class="grow"><b>Cópia verificável</b>
     <small>${R?.valido ? 'Última cópia válida: ' + fmtDT(R.criada) + ' · Testada em ' + fmtDT(R.testada) +
-    ' · ' + R.ordens + ' OS · ' + R.fotos + ' fotos' : R?.erro ? 'Última verificação falhou: ' + esc(R.erro) : 'Nenhuma cópia verificável criada.'}</small>
-    <small>${N.pasta ? 'Destino: pasta de backup configurada.' : 'Destino: pasta de backups deste PC.'} O teste confere banco, fotos e configurações em uma pasta temporária.</small>
+    ' · ' + R.ordens + ' OS · ' + R.fotos + ' fotos · ' + (R.comprovantes || 0) + (R.comprovantes === 1 ? ' comprovante' : ' comprovantes') : R?.erro ? 'Última verificação falhou: ' + esc(R.erro) : 'Nenhuma cópia verificável criada.'}</small>
+    <small>${N.pasta ? 'Destino: pasta de backup configurada.' : 'Destino: pasta de backups deste PC.'} O teste confere o banco, os anexos e as configurações em uma pasta temporária.</small>
     <div class="row-flex mt"><button class="btn sm" data-act="protRestauro">Criar cópia verificável</button>
     ${R ? '<button class="btn sm" data-act="protRestauro" data-testar="1">Testar última cópia</button>' : ''}</div></div></div>` : '';
   const sug = N.sugestoes.filter(s => s.pasta.toLowerCase() !== N.pasta.toLowerCase());

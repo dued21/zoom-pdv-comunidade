@@ -121,4 +121,4 @@ function criar({ backups, db, fotos, fotosOs, comprovantes, cfg, salvarCfg }) {
   }
   return { copiar,testar,info:()=>cfg.restauro || null };
 }
-module.exports = { criar };
+module.exports = { criar, arquivosDoEstado };

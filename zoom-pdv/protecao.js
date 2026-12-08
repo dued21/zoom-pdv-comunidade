@@ -6,13 +6,15 @@
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
+const { randomUUID } = require('node:crypto');
+const { arquivosDoEstado } = require('./restauro');
 
 const SUBPASTA = 'Zoom PDV - backups';
 const MANTER = 30;
 const hoje = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const ehPasta = p => { try { return fs.statSync(p).isDirectory(); } catch (e) { return false; } };
 
-function criar({ raiz, db, cfg, fotos, fotosOs, fotosOsUsadas, salvarCfg }) {
+function criar({ raiz, db, cfg, fotos, fotosOs, comprovantes, salvarCfg }) {
   cfg.nuvem = Object.assign({ pasta: '', ultima: '', revCopiada: -1, erro: '' }, cfg.nuvem || {});
   const N = cfg.nuvem;
 
@@ -39,27 +41,22 @@ function criar({ raiz, db, cfg, fotos, fotosOs, fotosOsUsadas, salvarCfg }) {
   }
 
   // ---------- copiar ----------
-  // fotos dos produtos: copia só as que ainda não estão na nuvem (cada foto tem nome único e nunca muda)
-  function copiarFotos(dest) {
-    if (!fotos) return;
-    try {
-      const alvo = path.join(dest, 'fotos'); fs.mkdirSync(alvo, { recursive: true });
-      const la = new Set(fs.readdirSync(alvo));
-      for (const n of fs.readdirSync(fotos)) if (!la.has(n)) fs.copyFileSync(path.join(fotos, n), path.join(alvo, n));
-    } catch (e) { console.error('Cópia das fotos falhou:', e.message); }
-  }
-  function copiarFotosAssistencia(dest) {
-    if (!fotosOs) return;
-    const nomes = fotosOsUsadas();
-    if (!nomes.size) return;
-    const alvo = path.join(dest, 'os-fotos');
-    fs.mkdirSync(alvo, { recursive: true });
-    for (const nome of nomes) {
+  // Os nomes dos anexos são únicos e seus conteúdos não mudam após o envio.
+  const origens = { fotos, 'os-fotos': fotosOs, comprovantes };
+  function copiarAnexos(dest) {
+    for (const arquivo of arquivosDoEstado(db.state || {})) {
+      const [tipo, nome] = arquivo.split('/');
+      const alvo = path.join(dest, tipo);
       const final = path.join(alvo, nome);
       if (fs.existsSync(final)) continue;
-      const temp = final + '.tmp';
-      fs.copyFileSync(path.join(fotosOs, nome), temp);
-      fs.renameSync(temp, final);
+      fs.mkdirSync(alvo, { recursive: true });
+      const temp = final + '.' + randomUUID() + '.tmp';
+      try {
+        fs.copyFileSync(path.join(origens[tipo], nome), temp, fs.constants.COPYFILE_EXCL);
+        fs.renameSync(temp, final);
+      } finally {
+        if (fs.existsSync(temp)) fs.unlinkSync(temp);
+      }
     }
   }
   function copiar(forcar = false) {
@@ -70,13 +67,12 @@ function criar({ raiz, db, cfg, fotos, fotosOs, fotosOsUsadas, salvarCfg }) {
       const dest = path.join(N.pasta, SUBPASTA);
       fs.mkdirSync(dest, { recursive: true });
       const nomeArq = `zoom-pdv-${hoje()}${db.extensao}`;
-      copiarFotosAssistencia(dest);
+      copiarAnexos(dest);
       db.exportar(path.join(dest, nomeArq));
       try {
         const re = new RegExp(`^zoom-pdv-\\d{4}-\\d\\d-\\d\\d\\${db.extensao}$`);
         fs.readdirSync(dest).filter(n => re.test(n)).sort().slice(0, -MANTER).forEach(n => fs.unlinkSync(path.join(dest, n)));
       } catch (e) { }
-      copiarFotos(dest);
       Object.assign(N, { ultima: new Date().toISOString(), revCopiada: db.rev, erro: '' }); salvarCfg();
       return { ok: true, arquivo: path.join(dest, nomeArq) };
     } catch (e) {

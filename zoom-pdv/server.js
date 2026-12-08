@@ -108,16 +108,8 @@ setTimeout(() => {
     }
   } catch (e) { console.error('Limpeza de fotos:', e.message); }
 }, 20000).unref();
-function fotosOsUsadas() {
-  const nomes = new Set();
-  for (const o of Array.isArray(db.state?.os) ? db.state.os : []) {
-    for (const grupo of [o?.fotos?.entrada, o?.fotos?.saida]) {
-      if (Array.isArray(grupo)) for (const foto of grupo) if (typeof foto?.nome === 'string' && FOTO_NOME.test(foto.nome)) nomes.add(foto.nome);
-    }
-  }
-  return nomes;
-}
-const protecao = require('./protecao').criar({ raiz: RAIZ, db, cfg, fotos: FOTOS, fotosOs: FOTOS_OS, fotosOsUsadas, salvarCfg: () => gravar(ARQ_CFG, JSON.stringify(cfg, null, 2)) });
+const protecao = require('./protecao').criar({ raiz: RAIZ, db, cfg, fotos: FOTOS, fotosOs: FOTOS_OS, comprovantes: COMPROVANTES,
+  salvarCfg: () => gravar(ARQ_CFG, JSON.stringify(cfg, null, 2)) });
 const restauro = require('./restauro').criar({ backups: BACKUPS, db, cfg, fotos: FOTOS, fotosOs: FOTOS_OS, comprovantes: COMPROVANTES,
   salvarCfg: () => gravar(ARQ_CFG, JSON.stringify(cfg, null, 2)) });
 
