@@ -424,8 +424,15 @@ function mergeEstado(base, mine, theirs, avisar = false) {
     (function trocar(o) {
       if (!o || typeof o !== 'object') return;
       if (!Array.isArray(o)) for (const [col, mp] of Object.entries(ctx.remap)) {
-        const f = REF_CAMPO[col];
-        if (f && (meus.has(o) || ctx.camposLocais.get(o)?.has(f)) && Object.hasOwn(mp, o[f])) o[f] = mp[o[f]];
+        const campos = col === 'diagnosticos' ? ['diagId', 'laudoId'] : [REF_CAMPO[col]];
+        for (const f of campos) {
+          if (!f || (!meus.has(o) && !ctx.camposLocais.get(o)?.has(f)) || !Object.hasOwn(mp, o[f])) continue;
+          const anterior = o[f];
+          o[f] = mp[anterior];
+          if (f === 'laudoId' && typeof o.evidencia === 'string' && o.evidencia.endsWith(' · Laudo Android nº ' + pad(anterior, 4))) {
+            o.evidencia = o.evidencia.slice(0, -pad(anterior, 4).length) + pad(o[f], 4);
+          }
+        }
       }
       if (ctx.remap.vendas && meus.has(o)) for (const campo of ['ref', 'obs']) {
         const etiqueta = /^(Venda nº |Pago na venda nº |Estorno da venda nº )(\d+)$/i.exec(o[campo] || '');
@@ -2800,7 +2807,10 @@ function osLerAvaliacoes(b,o) {
       const resultado = $('[data-os-diag=resultado]',l).value;
       const origem = $('[data-os-diag=origem]',l).value;
       const evidencia = $('[data-os-diag=evidencia]',l).value.trim();
-      return [l.dataset.osDiagId,{resultado,origem,evidencia}];
+      const teste = { resultado, origem, evidencia };
+      const salvo = anterior.testes?.[l.dataset.osDiagId];
+      if (salvo?.laudoId && mesmoResultadoDiag(teste, salvo)) teste.laudoId = salvo.laudoId;
+      return [l.dataset.osDiagId, teste];
     }).filter(([,v]) => v.resultado || v.evidencia));
     if (Object.keys(testes).length || anterior.laudoId) aval[fase] = {...anterior,testes};
   }
@@ -4705,7 +4715,7 @@ function dgRelatorioHTML() {
       <p class="small">IMEI ${dg.imei || A.imei ? esc(dg.imei || A.imei) : 'não informado'} · Série ${esc(A.serial || '—')}</p>
       <p class="muted small">${I.coleta?.em ? 'Leitura USB às ' + esc(new Date(I.coleta.em).toLocaleTimeString('pt-BR')) : ''}${cobertura.length ? ` · ${cobertura.filter(Boolean).length}/${cobertura.length} fontes principais responderam` : ''}</p></div>
        <div class="dg-resumo">${badge(feitos + '/' + DG_TESTES.length + ' testes registrados', feitos === DG_TESTES.length && !falhas ? 'green' : 'gray')} ${falhas ? badge(falhas + ' com defeito', 'red') : ''} ${al.length ? badge(al.length + ' alertas na leitura', 'orange') : ''}</div>
-       <div class="dg-acoes"><button class="btn sm" data-act="dgIdentificar">IMEI e observações</button><button class="btn sm" data-act="dgTela" ${des}>Ver tela do celular</button><button class="btn sm" data-act="dgImprimir">Imprimir laudo</button><button class="btn sm" data-act="dgNovaOS">Abrir OS com este aparelho</button><button class="btn sm" data-act="dgAnexar">Anexar a uma OS</button><button class="btn sm primary" data-act="dgSalvar">${dg.diagId ? 'Atualizar laudo salvo' : 'Salvar laudo'}</button></div></div>
+       <div class="dg-acoes"><button class="btn sm" data-act="dgIdentificar">IMEI e observações</button><button class="btn sm" data-act="dgTela" ${des}>Ver tela do celular</button><button class="btn sm" data-act="dgImprimir">Imprimir laudo</button><button class="btn sm" data-act="dgNovaOS">Abrir OS com este aparelho</button><button class="btn sm" data-act="dgAnexar">Anexar a uma OS</button><button class="btn sm primary" data-act="dgSalvar">${dg.diagId && !state.diagnosticos.some(d => d.id === dg.diagId && d.osId) ? 'Atualizar laudo salvo' : 'Salvar laudo'}</button></div></div>
     ${al.length ? `<div class="card mt"><h3>Pontos de atenção</h3>${al.map(a => `<div class="dg-l">${dot(a.n)}<span>${esc(a.grupo)}: ${esc(a.k)}</span><b>${esc(a.v)}</b></div>`).join('')}</div>` : ''}
      <div class="grid g2 mt">${G.map(g => `<div class="card"><h3>${esc(g.titulo)}</h3>${g.linhas.map(l => `<div class="dg-l">${dot(l.n)}<span>${esc(l.k)}</span><b>${esc(l.v)}</b></div>`).join('')}</div>`).join('')}</div>
      <div class="card mt"><div class="card-h"><h3>Medição de carga USB</h3><span class="sp"></span><button class="btn sm" data-act="dgAmostrar" ${des}>${dg.ocupado === 'amostrando' ? 'Medindo…' : 'Coletar 5 amostras'}</button></div>
@@ -4887,13 +4897,16 @@ function dgSalvarRegistro() {
   if (!dg.info) return null;
   state.diagnosticos = state.diagnosticos || [];
   let d = dg.diagId ? state.diagnosticos.find(x => x.id === dg.diagId) : null;
-  if (d) Object.assign(d, dgRegistro(), { atualizado: nowISO() });
-  else { d = { id: nextId('diagnosticos'), data: nowISO(), userId: user.id, osId: null, ...dgRegistro() }; d.num = d.id; state.diagnosticos.push(d); dg.diagId = d.id; }
+  const registro = dgRegistro();
+  if (d?.osId && Object.entries(registro).every(([campo, valor]) => jeq(d[campo], valor))) return d;
+  if (d && !d.osId) Object.assign(d, registro, { atualizado: nowISO() });
+  else { d = { id: nextId('diagnosticos'), data: nowISO(), userId: user.id, osId: null, ...registro }; d.num = d.id; state.diagnosticos.push(d); dg.diagId = d.id; }
   save(); return d;
 }
 ACT.dgSalvar = () => { const d = dgSalvarRegistro(); if (d) { toast(`Laudo nº ${pad(d.num, 4)} salvo`, 'ok'); dgRedesenhar(); } };
 ACT.dgImprimir = () => { const d = dgSalvarRegistro(); if (d) { printHTML(dgLaudoHTML(d), 'a4'); dgRedesenhar(); } };
 ACT.dgNovaOS = () => {
+  if (state.diagnosticos.some(d => d.id === dg.diagId && d.osId)) dg.diagId = null;
   const d = dgSalvarRegistro(); if (!d) return;
   osNovo(null);
   const A = d.aparelho;
@@ -4920,14 +4933,17 @@ function dgAvalDaLeitura(d) {
   const campos = { liga:'Liga', carga:'Carregamento', tela:'Touch', som:'Microfone', botoes:'Botões' };
   const testes = {};
   for (const [id,k] of Object.entries(campos)) {
-    const valor = d.checklist[k];
+    const valor = d.checklist?.[k];
     if (!valor || valor === 'Não testado') continue;
     // Som e tela são testes parciais do roteiro. A evidência informa a função aferida.
     if (['tela','som'].includes(id) && valor === 'OK') continue;
-    testes[id] = {resultado:valor === 'OK' ? 'ok' : 'falha',
+    testes[id] = {laudoId:d.id, resultado:valor === 'OK' ? 'ok' : 'falha',
       origem:id === 'liga' || id === 'botoes' ? 'sistema' : 'observacao', evidencia:k + ' · Laudo Android nº ' + pad(d.num,4)};
   }
   return {laudoId:d.id, testes};
+}
+function mesmoResultadoDiag(a, b) {
+  return a && b && ['resultado', 'origem', 'evidencia'].every(campo => a[campo] === b[campo]);
 }
 ACT.dgAnexar = () => {
   if ((state.diagnosticos || []).some(d => d.id === dg.diagId && d.osId)) dg.diagId = null;
@@ -4939,17 +4955,31 @@ ACT.dgAnexar = () => {
     <div class="pick-list">${ativas.map(o => { const c = cliById(o.clienteId) || {}; return `<button class="pick" data-act="dgAnexarOS" data-id="${o.id}"><span class="avatar">${pad(o.num, 4).slice(-2)}</span><div><b>OS ${pad(o.num, 4)} · ${esc(aparelhoTxt(o))}</b><small>${esc(c.nome || '')} · ${esc(o.status)}</small></div></button>`; }).join('')}</div></div>` });
 };
 ACT.dgAnexarOS = async el => {
-  const o = osById(+el.dataset.id); const d = state.diagnosticos.find(x => x.id === dg.diagId); if (!o || !d) return;
+  const o = osById(+el.dataset.id); const d = state.diagnosticos.find(x => x.id === dg.diagId);
+  if (!o || !d || !osAtiva(o)) return;
   if (/apple|iphone/i.test([o.aparelho.marca,o.aparelho.modelo].join(' ')) ||
       ['serial','imei'].some(k => o.aparelho[k] && d.aparelho[k] && norm(o.aparelho[k]) !== norm(d.aparelho[k])))
     return toast('O diagnóstico Android não corresponde ao aparelho desta OS.', 'warn');
   const fase = $('#dg-fase-laudo').value;
   const aval = o.avaliacoes?.[fase];
   if (aval?.laudoId && !(await confirmDialog('Substituir o laudo associado a esta etapa?', {ok:'Substituir'}))) return;
+  if (osById(o.id) !== o || !osAtiva(o) || state.diagnosticos.find(x => x.id === d.id) !== d) {
+    return toast('A ordem de serviço mudou. Abra o vínculo novamente.', 'warn');
+  }
   const atual = dgAvalDaLeitura(d);
-  o.avaliacoes = {...o.avaliacoes,[fase]:{...atual,testes:{...atual.testes,...aval?.testes}}};
+  const anterior = state.diagnosticos.find(x => x.id === aval?.laudoId);
+  const importados = anterior ? dgAvalDaLeitura(anterior).testes : {};
+  const manuais = Object.fromEntries(Object.entries(aval?.testes || {}).filter(([id, teste]) =>
+    !(teste.laudoId && teste.laudoId === aval.laudoId) && !mesmoResultadoDiag(teste, importados[id])));
+  o.avaliacoes = {...o.avaliacoes,[fase]:{...atual,testes:{...atual.testes,...manuais}}};
   d.osId = o.id;
-  if (fase === 'entrada') { o.diagId = d.id; o.checklist = { ...o.checklist, ...d.checklist }; }
+  if (fase === 'entrada') {
+    const checklist = { ...o.checklist };
+    for (const [item, resultado] of Object.entries(anterior?.checklist || {})) {
+      if (checklist[item] === resultado) delete checklist[item];
+    }
+    o.diagId = d.id; o.checklist = { ...d.checklist, ...checklist };
+  }
   if (!o.aparelho.imei && d.aparelho.imei) o.aparelho.imei = d.aparelho.imei;
   o.historico.push({ data: nowISO(), status: o.status, userId: user.id, obs: `Laudo de diagnóstico nº ${pad(d.num, 4)} anexado` });
   save(); closeModal(); toast(`Laudo de ${fase} anexado à OS ${pad(o.num, 4)}`, 'ok');
