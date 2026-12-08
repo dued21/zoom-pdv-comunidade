@@ -1244,7 +1244,7 @@ VIEWS.dashboard = {
         ${receber ? `<div class="list-item click" data-act="nav" data-v="clientes"><div class="grow">Crediário a receber<small>soma do fiado dos clientes</small></div><b>${brl(receber)}</b></div>` : ''}
       </div>
       <div class="card"><div class="card-h"><h3>Estoque baixo</h3><div class="sp"></div>${baixo.length ? `<span class="badge b-red">${baixo.length}</span>` : ''}</div>
-        ${baixo.length ? baixo.slice(0, 7).map(p => `<div class="list-item click" data-act="estMov" data-id="${p.id}"><div class="grow">${esc(p.nome)}<small>mínimo ${p.estoqueMin}</small></div><b class="${p.estoque <= 0 ? 'neg' : ''}">${p.estoque}</b></div>`).join('') + (baixo.length > 7 ? `<button class="btn sm ghost" data-act="estoqueRepor">Ver os ${baixo.length}</button>` : '') : '<div class="empty">Tudo certo com o estoque.</div>'}
+        ${baixo.length ? baixo.slice(0, 7).map(p => `<div class="list-item click" data-act="estMov" data-id="${p.id}"><div class="grow">${esc(nomeProduto(p))}<small>mínimo ${p.estoqueMin}</small></div><b class="${p.estoque <= 0 ? 'neg' : ''}">${p.estoque}</b></div>`).join('') + (baixo.length > 7 ? `<button class="btn sm ghost" data-act="estoqueRepor">Ver os ${baixo.length}</button>` : '') : '<div class="empty">Tudo certo com o estoque.</div>'}
       </div>
       <div class="card"><div class="card-h"><h3>Últimas vendas</h3><div class="sp"></div><button class="btn sm ghost" data-act="nav" data-v="vendas">Ver todas</button></div>
         ${ultimas.length ? ultimas.map(v => `<div class="list-item click" data-act="vendaDet" data-id="${v.id}"><div class="grow">Nº ${pad(v.num, 6)} ${v.status === 'cancelada' ? badge('cancelada', 'red') : ''}<small>${fmtDT(v.data)} · ${esc(v.clienteId ? (cliById(v.clienteId) || {}).nome || '' : 'Consumidor final')}</small></div><b class="num">${brl(v.total)}</b></div>`).join('') : '<div class="empty">Nenhuma venda ainda.</div>'}
@@ -1343,7 +1343,16 @@ function pdvCart() {
 }
 // animação: a linha recém-adicionada pisca e o total "pula" quando muda (só uma vez por mudança)
 let cartNovo = null, cartUltTotal = null;
-const renderCart = () => { const c = $('#pdv-cart'); if (c) c.innerHTML = pdvCart(); cartNovo = null; salvarRascunhoBalcao(); };
+const renderCart = () => {
+  if (!pdv.itens.length) pdv.desconto = 0;
+  const c = $('#pdv-cart');
+  if (c) {
+    c.innerHTML = pdvCart();
+    if (!modals.length) $('#pdv-busca')?.focus();
+  }
+  cartNovo = null;
+  salvarRascunhoBalcao();
+};
 IN.pdvBusca = el => { pdvUI.busca = el.value; $('#pdv-grid').innerHTML = pdvGrid(); };
 ACT.pdvCat = el => { pdvUI.cat = el.dataset.cat; $$('.pdv-left .chip').forEach(c => c.classList.toggle('on', c.dataset.cat === pdvUI.cat)); $('#pdv-grid').innerHTML = pdvGrid(); $('#pdv-busca').focus(); };
 function pdvEnter(raw) {
@@ -1351,14 +1360,16 @@ function pdvEnter(raw) {
   if (!q) { if (pdv.itens.length) ACT.finalizar(); return; }
   const m = q.match(/^(\d{1,3})\s*\*\s*(.+)$/);
   if (m) { qtd = parseInt(m[1], 10); q = m[2].trim(); }
+  if (qtd < 1) return toast('Informe uma quantidade maior que zero.', 'warn');
   const nq = norm(q);
-  let p = state.produtos.find(x => x.ativo && ((x.barras && norm(x.barras) === nq) || norm(x.codigo) === nq));
-  if (!p) {
-    const r = filtrarProdutosPDV(q);
-    if (r.length === 1) p = r[0];
-    else { toast(r.length ? 'Vários produtos encontrados: clique no produto desejado' : 'Produto não encontrado', 'warn'); return; }
+  const barras = state.produtos.filter(x => x.ativo && x.barras && norm(x.barras) === nq);
+  const codigos = barras.length ? barras : state.produtos.filter(x => x.ativo && x.codigo && norm(x.codigo) === nq);
+  const encontrados = codigos.length ? codigos : filtrarProdutosPDV(q);
+  if (encontrados.length !== 1) {
+    toast(encontrados.length ? 'Vários produtos encontrados: clique no produto desejado' : 'Produto não encontrado', 'warn');
+    return;
   }
-  if (addToCart(p, qtd)) { pdvUI.busca = ''; const b = $('#pdv-busca'); if (b) b.value = ''; $('#pdv-grid').innerHTML = pdvGrid(); }
+  if (addToCart(encontrados[0], qtd)) { pdvUI.busca = ''; const b = $('#pdv-busca'); if (b) b.value = ''; $('#pdv-grid').innerHTML = pdvGrid(); }
 }
 function addToCart(p, qtd = 1) {
   if (!p) return false;
@@ -1432,7 +1443,10 @@ ACT.itemAvulso = () => openModal({ title: 'Item avulso', size: 'sm', html: `<for
 FORMS.avulso = f => {
   const d = formData(f); const preco = parseMoney(d.preco);
   if (!d.nome.trim()) return toast('Informe a descrição', 'warn');
-  pdv.itens.push({ key: uid(), prodId: null, nome: d.nome.trim(), qtd: Math.max(1, parseInt(d.qtd, 10) || 1), preco, custo: parseMoney(d.custo), desc: 0, imei: '' });
+  const custo = parseMoney(d.custo);
+  if (!Number.isSafeInteger(preco) || preco < 0 || !Number.isSafeInteger(custo) || custo < 0) return toast('Confira o preço e o custo do item.', 'warn');
+  pdv.itens.push({ key: uid(), prodId: null, nome: d.nome.trim(), qtd: Math.max(1, parseInt(d.qtd, 10) || 1), preco, custo,
+    custoInformado: Boolean(d.custo.trim()), desc: 0, imei: '' });
   closeModal(); renderCart();
 };
 
@@ -2253,7 +2267,7 @@ VIEWS.estoque = {
       const list = state.produtos.filter(p => p.ativo && p.estoque <= p.estoqueMin).sort((a, b) => a.categoria.localeCompare(b.categoria) || a.nome.localeCompare(b.nome));
       const sug = p => Math.max(p.estoqueMin * 2 - p.estoque, 1);
       body = `<div class="toolbar"><span class="muted">Produtos no estoque mínimo ou abaixo. A sugestão de compra leva o estoque ao dobro do mínimo.</span><div class="sp"></div>${list.length ? '<button class="btn" data-act="copiarRepor">Copiar lista para o fornecedor</button><button class="btn primary" data-act="entradaModal">Lançar entrada</button>' : ''}</div>
-      <div class="card">${list.length ? `<table class="t"><thead><tr><th>Produto</th><th>Categoria</th><th class="right">Estoque</th><th class="right">Mínimo</th><th class="right">Comprar</th><th class="right">Custo estimado</th></tr></thead><tbody>${list.map(p => `<tr class="click" data-act="estMov" data-id="${p.id}"><td><b>${esc(p.nome)}</b></td><td>${esc(p.categoria)}</td><td class="right ${p.estoque <= 0 ? 'neg b' : ''}">${p.estoque}</td><td class="right">${p.estoqueMin}</td><td class="right b">${sug(p)}</td><td class="right num">${valorPrivado(brl(sug(p) * p.custo))}</td></tr>`).join('')}</tbody><tfoot><tr><td colspan="5">Total estimado da compra</td><td class="right num">${valorPrivado(brl(sum(list, p => sug(p) * p.custo)))}</td></tr></tfoot></table>` : '<div class="empty">Nenhum produto precisa de reposição.</div>'}</div>`;
+      <div class="card">${list.length ? `<table class="t"><thead><tr><th>Produto</th><th>Categoria</th><th class="right">Estoque</th><th class="right">Mínimo</th><th class="right">Comprar</th><th class="right">Custo estimado</th></tr></thead><tbody>${list.map(p => `<tr class="click" data-act="estMov" data-id="${p.id}"><td><b>${esc(nomeProduto(p))}</b></td><td>${esc(p.categoria)}</td><td class="right ${p.estoque <= 0 ? 'neg b' : ''}">${p.estoque}</td><td class="right">${p.estoqueMin}</td><td class="right b">${sug(p)}</td><td class="right num">${valorPrivado(brl(sug(p) * p.custo))}</td></tr>`).join('')}</tbody><tfoot><tr><td colspan="5">Total estimado da compra</td><td class="right num">${valorPrivado(brl(sum(list, p => sug(p) * p.custo)))}</td></tr></tfoot></table>` : '<div class="empty">Nenhum produto precisa de reposição.</div>'}</div>`;
     } else {
       const ps = state.produtos.filter(p => p.ativo && p.estoque > 0);
       const cats = {};
@@ -2278,7 +2292,7 @@ IN.estBusca = el => { estUI.busca = el.value; $('#est-mov').innerHTML = movTable
 CH.estTipo = el => { estUI.tipo = el.value; $('#est-mov').innerHTML = movTable(estMovFiltrados()); };
 ACT.copiarRepor = () => {
   const list = state.produtos.filter(p => p.ativo && p.estoque <= p.estoqueMin);
-  const txt = `Pedido ${state.config.loja.nome} (${fmtKey(dayKey())}):\n` + list.map(p => `• ${Math.max(p.estoqueMin * 2 - p.estoque, 1)}x ${p.nome}`).join('\n');
+  const txt = `Pedido ${state.config.loja.nome} (${fmtKey(dayKey())}):\n` + list.map(p => `• ${Math.max(p.estoqueMin * 2 - p.estoque, 1)}x ${nomeProduto(p)}`).join('\n');
   navigator.clipboard.writeText(txt).then(() => toast('Lista copiada. Cole no WhatsApp do fornecedor.', 'ok'), () => toast('Não foi possível copiar', 'bad'));
 };
 
@@ -3935,6 +3949,22 @@ function relProdutosTabela(produtos, imprimir = false, incluirFinanceiro = false
       }).join('')}</tbody>
     </table></div>`;
 }
+function relPerdasTabela(de, ate, devolucoes, imprimir = false) {
+  const baixas = state.mov.filter(m => m.tipo === 'perda' && m.qtd < 0 && dayKey(m.data) >= de && dayKey(m.data) <= ate)
+    .map(m => ({ data: m.data, produto: m.nome, qtd: -m.qtd, origem: 'Perda no estoque', ref: m.ref, motivo: m.obs }));
+  const retornos = devolucoes.flatMap(d => d.itens.filter(i => i.prodId && i.repor === false)
+    .map(i => ({ data: d.data, produto: i.nome, qtd: i.qtd, origem: 'Devolução sem reposição',
+      ref: 'Venda nº ' + pad(d.vendaNum ?? d.vendaId, 6), motivo: d.motivo })));
+  const linhas = [...baixas, ...retornos].sort((a, b) => b.data.localeCompare(a.data));
+  if (!linhas.length) return '';
+  const tabela = `<table class="${imprimir ? '' : 't'}"><thead><tr><th>Data</th><th>Produto</th><th>Qtd.</th><th>Origem</th><th>Referência e motivo</th></tr></thead>
+    <tbody>${linhas.map(l => `<tr><td>${fmtDT(l.data)}</td><td>${esc(l.produto)}</td><td>${l.qtd}</td><td>${esc(l.origem)}</td>
+      <td>${esc([l.ref, l.motivo].filter(Boolean).join(' · ')) || '—'}</td></tr>`).join('')}</tbody></table>`;
+  const titulo = 'Perdas e devoluções sem reposição';
+  const total = `<p>${sum(linhas, l => l.qtd)} unidade(s) no período.</p>`;
+  return imprimir ? `<h2>${titulo}</h2>${total}${tabela}` :
+    `<section class="card mt"><div class="card-h"><h3>${titulo}</h3></div>${total}<div class="tbl-wrap">${tabela}</div></section>`;
+}
 const AUDITORIA_CAMPOS = { custo: 'Custo', preco: 'Preço', estoque: 'Estoque', desconto: 'Desconto', total: 'Total',
   status: 'Situação', motivo: 'Motivo' };
 function auditoriaValores(valores) {
@@ -3976,6 +4006,7 @@ VIEWS.relatorios = {
     <p class="muted small">As taxas conciliadas são rateadas pelo valor capturado em cada meio de pagamento.</p>${relProdutosTabela(r.prod)}</section>
     ${r.devolucoes.length ? `<div class="card mt"><div class="card-h"><h3>Devoluções do período</h3></div>
       <p>${r.devolucoes.length} registro(s) · ${brl(r.totalDevolvido)} em estornos</p></div>` : ''}
+    ${relPerdasTabela(de, ate, r.devolucoes)}
     <div class="card mt"><div class="card-h"><h3>Faturamento ${r.nd <= 62 ? 'por dia' : 'por mês'}</h3></div>${barChart(r.serie, { h: 220 })}</div>
     <div class="grid g2 mt">
       <div class="card"><div class="card-h"><h3>Por forma de pagamento</h3></div>${hbars(Object.entries(r.forma).filter(([, v]) => v).map(([k, v]) => ({ l: FORMAS[k], v })))}</div>
@@ -3999,6 +4030,7 @@ ACT.relPrint = () => {
   <h2>Formas de pagamento</h2><table><tbody>${Object.entries(r.forma).map(([k, v]) => `<tr><td>${FORMAS[k]}</td><td class="r">${brl(v)}</td></tr>`).join('')}</tbody></table>
   <h2>Categorias</h2><table><thead><tr><th>Categoria</th><th class="r">Qtd</th><th class="r">Faturamento</th></tr></thead><tbody>${Object.entries(r.cat).map(([k, c]) => `<tr><td>${esc(k)}</td><td class="r">${c.q}</td><td class="r">${brl(c.v)}</td></tr>`).join('')}</tbody></table>
    <h2>Resultado por produto</h2>${relProdutosTabela(r.prod, true, incluirFinanceiro)}
+   ${relPerdasTabela(de, ate, r.devolucoes, true)}
   <p class="small muted">Emitido em ${fmtDT(nowISO())} por ${esc(user.nome)}.</p>`, 'a4');
 };
 
