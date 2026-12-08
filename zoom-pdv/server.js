@@ -69,11 +69,13 @@ function limparSenhasOS() {
 }
 limparSenhasOS();
 setInterval(limparSenhasOS, 60000).unref();
-const estoqueConfirmado = () => Object.fromEntries(
-  ['carrinhos', 'reservasEstoque', 'unidadesSeriais'].map(campo => [campo, db.state?.[campo] || []])
+const estoqueConfirmado = operador => Object.fromEntries(
+  (operador?.papel === 'estoque' ? ['reservasEstoque', 'unidadesSeriais'] : ['carrinhos', 'reservasEstoque', 'unidadesSeriais'])
+    .map(campo => [campo, db.state?.[campo] || []])
 );
-const respostaEstado = () => JSON.stringify({
-  rev: db.rev, bancoId: cfg.bancoId, state: permissoes.camposPublicos(segredosOS.estadoPublico(db.state)),
+const respostaEstado = operador => JSON.stringify({
+  rev: db.rev, bancoId: cfg.bancoId, escopo: permissoes.escopoEstado(db.state, operador),
+  operadorId: operador?.id ?? null, state: permissoes.camposPublicos(segredosOS.estadoPublico(db.state), operador),
 });
 const fiscalLoja = require('./fiscal-loja').criar({
   bancoId: cfg.bancoId, token: process.env.ZOOM_FOCUS_NFE_TOKEN_HOMOLOG,
@@ -273,6 +275,10 @@ async function apiOperacoesLoja(req, res, rota) {
     const gerenciado = permissoes.ativa(db.state);
     const operador = gerenciado ? controle.sessao(db.state, sessao, aparelho) :
       permissoes.encontrarOperador(db.state, corpo.operadorId, corpo.pinOperador ?? corpo.pin);
+    if (gerenciado && operador.papel === 'estoque' &&
+        (rota.startsWith('/api/loja/carrinhos/') || rota.startsWith('/api/loja/pix/'))) {
+      return enviar(res, 403, { erro: 'Seu perfil não tem acesso ao atendimento do caixa.' });
+    }
     if (rota === '/api/loja/os-senha/revelar') {
       if (!['admin', 'tecnico'].includes(operador.papel)) {
         return enviar(res, 403, { erro: 'A senha do aparelho está disponível para administração e assistência técnica.' });
@@ -518,15 +524,25 @@ async function api(req, res, rota) {
   }
   if (rota === '/api/rev' && req.method === 'GET') return enviar(res, 200, { rev: db.rev });
   if (rota === '/api/estado' && req.method === 'GET') {
-    if (req.headers['if-none-match'] === `"${cfg.bancoId}:${db.rev}"`) {
-      res.writeHead(304, { 'Cache-Control': 'no-store' }); return res.end();
+    const operador = permissoes.ativa(db.state)
+      ? controle.sessao(db.state, req.headers['x-zoom-sessao'], req.headers['x-aparelho'], false) : null;
+    const escopo = permissoes.escopoEstado(db.state, operador);
+    const etag = `"${cfg.bancoId}:${db.rev}:${escopo}:${operador?.id ?? ''}"`;
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, { 'Cache-Control': 'no-store', ETag: etag }); return res.end();
     }
-    return enviar(res, 200, respostaEstado());
+    return enviar(res, 200, respostaEstado(operador), { ETag: etag });
   }
   if (rota === '/api/estado' && req.method === 'PUT') {
     let corpo; try { corpo = JSON.parse(await lerCorpo(req)); } catch (e) { return enviar(res, 400, { erro: 'json' }); }
     if (!corpo || !corpo.state || !Array.isArray(corpo.state.produtos)) return enviar(res, 400, { erro: 'formato' });
     if (corpo.bancoId != null && corpo.bancoId !== cfg.bancoId) return enviar(res, 412, { erro: 'banco diferente' });
+    const ativo = permissoes.ativa(db.state);
+    const operador = ativo ? controle.sessao(db.state, req.headers['x-zoom-sessao'], req.headers['x-aparelho'], false) : null;
+    if (ativo && !operador) return enviar(res, 401, { erro: 'Entre novamente com o PIN para sincronizar.' });
+    if (ativo && corpo.operadorId != null && corpo.operadorId !== operador.id) {
+      return enviar(res, 403, { erro: 'As alterações pendentes pertencem a outro operador.' });
+    }
     const ordensComSenha = Array.isArray(corpo.state.os) ? corpo.state.os.filter(o => {
       const a = o?.aparelho;
       return a && (a.senhaEnvelope || a.senhaRemover || a.senha || a.senhaPadrao?.length || a.senhaGuardada);
@@ -544,15 +560,13 @@ async function api(req, res, rota) {
       const hash = crypto.createHash('sha256').update(JSON.stringify(corpo)).digest('hex');
       const anterior = db.operacao(corpo.operacao);
       if (anterior) return anterior.hash === hash
-        ? enviar(res, 200, { rev: anterior.rev, estoqueConfirmado: anterior.rev === db.rev ? estoqueConfirmado() : undefined,
-          senhasConfirmadas: anterior.rev === db.rev ? senhasConfirmadas() : undefined })
+        ? enviar(res, 200, { rev: anterior.rev, estoqueConfirmado: anterior.rev === db.rev ? estoqueConfirmado(operador) : undefined,
+          senhasConfirmadas: anterior.rev === db.rev && operador?.papel !== 'estoque' ? senhasConfirmadas() : undefined })
         : enviar(res, 422, { erro: 'operação reutilizada' });
       operacao = { id: corpo.operacao, hash };
     }
-    if (!corpo.forcar && corpo.baseRev !== db.rev) return enviar(res, 409, respostaEstado());
+    if (!corpo.forcar && corpo.baseRev !== db.rev) return enviar(res, 409, respostaEstado(operador));
     try {
-      const ativo = permissoes.ativa(db.state);
-      const operador = ativo ? controle.sessao(db.state, req.headers['x-zoom-sessao'], req.headers['x-aparelho']) : null;
       if (ativo && corpo.forcar && operador.papel !== 'admin') return enviar(res, 403, { erro: 'Somente um administrador pode restaurar um estado do banco.' });
       if (!ativo && corpo.state.config) corpo.state.config.controleOperadores = db.state?.config?.controleOperadores;
       const aprovacoes = permissoes.validarMudancas(db.state, corpo.state, operador, controle, corpo.aprovacoes);
@@ -581,7 +595,8 @@ async function api(req, res, rota) {
       console.error('Erro ao gravar no banco:', e.message);
       return enviar(res, 500, { erro: 'gravar' });
     }
-    return enviar(res, 200, { rev: db.rev, estoqueConfirmado: estoqueConfirmado(), senhasConfirmadas: senhasConfirmadas() });
+    return enviar(res, 200, { rev: db.rev, estoqueConfirmado: estoqueConfirmado(operador),
+      senhasConfirmadas: operador?.papel === 'estoque' ? [] : senhasConfirmadas() });
   }
   if ((rota === '/api/os-foto' || rota.startsWith('/api/os-foto/')) && permissoes.ativa(db.state)) {
     const operador = controle.sessao(db.state, req.headers['x-zoom-sessao'], req.headers['x-aparelho'], false);

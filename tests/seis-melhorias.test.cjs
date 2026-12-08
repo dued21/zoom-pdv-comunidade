@@ -54,7 +54,8 @@ test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeo
     return fetch(base + rota, { method, headers: { ...headers, 'x-aparelho': aparelho, ...(sessao ? { 'x-zoom-sessao': sessao } : {}) },
       body: corpo === undefined ? undefined : JSON.stringify(corpo), signal: AbortSignal.timeout(4000) });
   }
-  const get = rota => api(rota, undefined, undefined, 'GET').then(r => r.json());
+  let sessaoLeitura;
+  const get = (rota, sessao = sessaoLeitura) => api(rota, undefined, sessao, 'GET').then(r => r.json());
   try {
     let ping;
     for (let i = 0; i < 35 && !ping; i++) {
@@ -67,6 +68,8 @@ test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeo
         { id: 2, nome: 'Balcão teste', papel: 'vendedor', pin: '5832' },
         { id: 3, nome: 'Estoque teste', papel: 'estoque', pin: '6724' }],
       produtos: [{ id: 1, nome: 'Cabo fictício', custo: 1000, preco: 4000, estoque: 10, barras: '7891234512344' }],
+      clientes: [{ id: 1, nome: 'Cliente fictício', telefone: '11900000001' }],
+      despesas: [{ id: 1, desc: 'Despesa fictícia reservada', valor: 1234 }],
       vendas: [], mov: [], caixas: [{ id: 1, status: 'aberto', abertura: new Date().toISOString(), movs: [] }] };
     assert.equal((await api('/api/migrar', fixture)).status, 200);
     let snap = await get('/api/estado');
@@ -110,11 +113,45 @@ test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeo
     const regra = { preco: false, estoque: false, cancelar: false, desconto: 100, devolucao: 500 };
     assert.equal((await loja('permissoes', { ativo: true, regras: { vendedor: regra,
       tecnico: { ...regra, desconto: 0 }, estoque: { ...regra, estoque: true } } })).status, 200);
-    snap = await get('/api/estado');
+    const entrada = await get('/api/estado');
+    assert.equal(entrada.escopo, 'entrada');
+    assert.deepEqual(Object.keys(entrada.state).sort(), ['config', 'users']);
+    assert.ok(entrada.state.users.every(u => !Object.hasOwn(u, 'pin')));
+    sessaoLeitura = (await entrar(1, '3875')).sessao;
+    const respostaAdmin = await api('/api/estado', undefined, sessaoLeitura, 'GET');
+    const etagAdmin = respostaAdmin.headers.get('etag');
+    snap = await respostaAdmin.json();
+    assert.equal(snap.escopo, 'admin');
     assert.ok(snap.state.users.every(u => !Object.hasOwn(u, 'pin')));
     const vendedor = (await entrar(2, '5832')).sessao;
     assert.ok(vendedor);
     const estoque = (await entrar(3, '6724')).sessao;
+    const restrito = await get('/api/estado', estoque);
+    assert.equal(restrito.escopo, 'estoque');
+    assert.ok(restrito.state.produtos.length);
+    for (const campo of ['clientes', 'os', 'vendas', 'despesas', 'pedidosCompra', 'carrinhos']) {
+      assert.equal(Object.hasOwn(restrito.state, campo), false, campo);
+    }
+    const revisaoMesmoBanco = await fetch(base + '/api/estado', {
+      headers: { ...headers, 'if-none-match': etagAdmin, 'x-zoom-sessao': estoque },
+    });
+    assert.equal(revisaoMesmoBanco.status, 200);
+    assert.equal((await revisaoMesmoBanco.json()).escopo, 'estoque');
+    const balcao = await get('/api/estado', vendedor);
+    assert.equal(balcao.escopo, 'atendimento');
+    assert.equal(balcao.state.clientes[0].nome, 'Cliente fictício');
+    assert.equal(Object.hasOwn(balcao.state, 'despesas'), false);
+    const conflito = await api('/api/estado', { bancoId, baseRev: restrito.rev - 1, state: restrito.state }, estoque, 'PUT');
+    assert.equal(conflito.status, 409);
+    assert.equal(Object.hasOwn((await conflito.json()).state, 'clientes'), false);
+    assert.equal((await api('/api/estado', { bancoId, baseRev: restrito.rev - 1, state: restrito.state }, null, 'PUT')).status, 401);
+    restrito.state.clientes = [];
+    restrito.state.despesas = [{ id: 99, desc: 'Exemplo sem autorização' }];
+    movimentar(restrito.state.produtos[0], 1);
+    assert.equal((await api('/api/estado', { bancoId, baseRev: restrito.rev, state: restrito.state, operadorId: 3 }, estoque, 'PUT')).status, 200);
+    snap = await get('/api/estado');
+    assert.equal(snap.state.clientes[0].telefone, '11900000001');
+    assert.equal(snap.state.despesas[0].desc, 'Despesa fictícia reservada');
     const fotoOS = '/api/os-foto/' + 'b'.repeat(24) + '.jpg';
     assert.equal((await api(fotoOS, undefined, undefined, 'GET')).status, 401);
     assert.equal((await api(fotoOS, undefined, estoque, 'GET')).status, 403);
@@ -186,6 +223,7 @@ test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeo
     assert.equal((await loja('operador', { id: 2, acao: 'desativar' }, adminAtivo)).status, 200);
     assert.equal((await lista(vendedor)).status, 401);
     assert.equal((await lista(segundo.sessao, segundoDispositivo)).status, 401);
+    assert.equal((await get('/api/estado', vendedor)).escopo, 'entrada');
     assert.equal((await loja('operador', { id: 2, nome: 'Balcão teste', papel: 'vendedor', ativo: true, pin: undefined }, adminAtivo)).status, 200);
     assert.equal((await lista(vendedor)).status, 401);
     assert.equal((await lista(segundo.sessao, segundoDispositivo)).status, 401);

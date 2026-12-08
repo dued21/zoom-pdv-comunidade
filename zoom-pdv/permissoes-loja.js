@@ -114,11 +114,34 @@ function criarControle() {
   }
   return { iniciar, sessao, sair: id => sessoes.delete(id), autorizar, verificar, consumir, revogarUsuario, revogarTodas };
 }
-function camposPublicos(estado) {
+const GERENCIA = ['auditoria', 'despesas', 'documentosFiscais', 'fornecedores', 'pedidosCompra', 'inventarios'];
+const ATENDIMENTO = ['clientes', 'vendas', 'caixas', 'os', 'fiado', 'orcamentos', 'diagnosticos',
+  'devolucoes', 'portaisOS', 'carrinhos'];
+function escopoEstado(estado, operador) {
+  if (!ativa(estado)) return 'livre';
+  if (!operador) return 'entrada';
+  if (operador.papel === 'admin') return 'admin';
+  return operador.papel === 'estoque' ? 'estoque' : 'atendimento';
+}
+function camposPublicos(estado, operador) {
   if (!estado) return estado;
   const saida = { ...estado };
-  if (ativa(estado)) saida.users = (estado.users || []).map(({ pin, ...usuario }) => usuario);
+  const escopo = escopoEstado(estado, operador);
+  if (escopo !== 'livre') saida.users = (estado.users || []).map(({ pin, ...usuario }) => usuario);
   delete saida.cobrancasPix;
+  if (escopo === 'entrada') {
+    const { loja, primeiroAcesso, controleOperadores } = estado.config;
+    return { users: saida.users, config: { loja: { nome: loja?.nome || 'Minha Loja' }, primeiroAcesso,
+      controleOperadores: { ativo: true } } };
+  }
+  if (escopo === 'atendimento' || escopo === 'estoque') {
+    for (const campo of GERENCIA) delete saida[campo];
+    if (escopo === 'estoque') {
+      for (const campo of ATENDIMENTO) delete saida[campo];
+      const { pix, credito, ...config } = saida.config;
+      saida.config = config;
+    }
+  }
   return saida;
 }
 function salvarPolitica(estado, corpo, operador) {
@@ -167,6 +190,16 @@ function validarMudancas(anterior, novo, operador, controle, provas) {
   novo.config.controleOperadores = anterior.config.controleOperadores;
   if (operador.papel !== 'admin') {
     novo.config = anterior.config;
+    const protegidos = operador.papel === 'estoque' ? [...GERENCIA, ...ATENDIMENTO] : GERENCIA;
+    for (const campo of protegidos) {
+      if (Object.hasOwn(anterior, campo)) novo[campo] = structuredClone(anterior[campo]);
+      else delete novo[campo];
+    }
+    novo.seq ||= {};
+    for (const campo of protegidos) {
+      if (Object.hasOwn(anterior.seq || {}, campo)) novo.seq[campo] = anterior.seq[campo];
+      else delete novo.seq[campo];
+    }
     if ((anterior.produtos || []).some(p => !(novo.produtos || []).some(n => n.id === p.id))) {
       negado(403, 'Somente um administrador pode excluir produtos.');
     }
@@ -239,4 +272,4 @@ function validarMudancas(anterior, novo, operador, controle, provas) {
 }
 
 module.exports = { PAPEIS, ativa, regras, encontrarOperador, criarControle, AprovacaoNecessaria,
-  camposPublicos, salvarPolitica, editarUsuario, validarMudancas };
+  camposPublicos, escopoEstado, salvarPolitica, editarUsuario, validarMudancas };

@@ -200,7 +200,8 @@ async function load() {
 
 // ---------- servidor (PC + celular) ----------
 const SRV_PORTA = 5270;
-const srv = { on: false, local: false, chave: '', bancoId: null, rev: 0, base: null, enviando: false, consultando: false,
+const srv = { on: false, local: false, chave: '', bancoId: null, escopo: 'livre', operadorEscopo: null,
+  rev: 0, base: null, enviando: false, consultando: false,
   pendente: false, forcar: 0, edicao: 0, envio: null, status: 'ok', renderPendente: false, retry: null, espera: 1000, cacheOk: true };
 let filaSincronizacao = [];
 let autorizacoesPendentes = [];
@@ -302,12 +303,18 @@ function api(p, opt = {}) {
   if (sessaoOperador) h['x-zoom-sessao'] = sessaoOperador;
   return fetch(p, { cache: 'no-store', ...opt, headers: { ...h, ...opt.headers } });
 }
+function dadosCacheServidor() {
+  return { bancoId: srv.bancoId, local: srv.local, escopo: srv.escopo, operadorEscopo: srv.operadorEscopo, rev: srv.rev, state };
+}
+function dadosFilaServidor() {
+  return { ...dadosCacheServidor(), base: srv.base, pendente: true, edicao: srv.edicao, forcar: srv.forcar,
+    envio: srv.envio, operadorId: srv.operadorId, autorizacoesPendentes };
+}
 async function srvCache() {
   try {
     const pendente = srv.pendente;
-    const dados = { bancoId: srv.bancoId, local: srv.local, rev: srv.rev, state };
-    const json = JSON.stringify(pendente ? { ...dados, base: srv.base, pendente, edicao: srv.edicao, forcar: srv.forcar,
-      envio: srv.envio, operadorId: srv.operadorId, autorizacoesPendentes } : dados);
+    const dados = dadosCacheServidor();
+    const json = JSON.stringify(pendente ? dadosFilaServidor() : dados);
     const db = await idb();
     await new Promise((resolve, reject) => {
       const tx = db.transaction('kv', 'readwrite'), kv = tx.objectStore('kv');
@@ -315,12 +322,18 @@ async function srvCache() {
       if (pendente) kv.put(json, srvCacheKey);
       else {
         kv.delete(srvCacheKey);
-        const leitura = kv.get('srvcache-confirmado');
-        leitura.onsuccess = () => {
-          let anterior;
-          try { anterior = JSON.parse(leitura.result); } catch {}
-          if (anterior?.bancoId !== dados.bancoId || !(anterior?.rev > dados.rev)) kv.put(json, 'srvcache-confirmado');
-        };
+        const chaveConfirmado = dados.escopo === 'livre' ? 'srvcache-confirmado' : srvCacheKey + '-confirmado';
+        if (dados.escopo !== 'livre') kv.delete('srvcache-confirmado');
+        if (dados.escopo === 'entrada') kv.delete(chaveConfirmado);
+        else {
+          const leitura = kv.get(chaveConfirmado);
+          leitura.onsuccess = () => {
+            let anterior;
+            try { anterior = JSON.parse(leitura.result); } catch {}
+            if (anterior?.bancoId !== dados.bancoId || anterior?.operadorEscopo !== dados.operadorEscopo ||
+                !(anterior?.rev > dados.rev)) kv.put(json, chaveConfirmado);
+          };
+        }
       }
       tx.oncomplete = resolve;
       tx.onabort = () => reject(tx.error);
@@ -459,10 +472,12 @@ function srvAplicar(j, juntar) {
   if (j.state) state = migrate(juntar && srv.base ? mergeEstado(JSON.parse(srv.base), state, j.state, true) : (juntar ? state : j.state));
   srv.base = j.state ? JSON.stringify(j.state) : null;
   srv.rev = j.rev; srv.bancoId = j.bancoId || null;
+  srv.escopo = j.escopo || 'livre'; srv.operadorEscopo = j.operadorId ?? null;
   if (user) user = state.users.find(u => u.id === user.id && u.ativo !== false) || null;
 }
 function srvLer(versao) {
-  const headers = versao && srv.bancoId ? { 'if-none-match': '"' + srv.bancoId + ':' + srv.rev + '"' } : {};
+  const etag = `"${srv.bancoId}:${srv.rev}:${srv.escopo}:${srv.operadorEscopo ?? ''}"`;
+  const headers = versao && srv.bancoId ? { 'if-none-match': etag } : {};
   return api('/api/estado', { headers, signal: AbortSignal.timeout(15000) });
 }
 async function operarLoja(rota, dados = {}, atualizar = false) {
@@ -496,7 +511,7 @@ async function operarLoja(rota, dados = {}, atualizar = false) {
       const nova = await srvLer(false);
       if (nova.ok) {
         const snapshot = await nova.json();
-        if (!srv.pendente && !srv.enviando && srv.edicao === edicao && snapshot.rev >= srv.rev) {
+        if (snapshot.escopo !== 'entrada' && !srv.pendente && !srv.enviando && srv.edicao === edicao && snapshot.rev >= srv.rev) {
           srvAplicar(snapshot, false); srvCache(); srvRefresh();
         }
       }
@@ -509,7 +524,9 @@ function srvReagendar(atraso = srv.espera) {
   srv.retry = setTimeout(() => { srv.retry = null; srvPush(); }, atraso);
 }
 async function srvPush() {
-  if (!srv.pendente || srv.enviando || saveTimer || ['negado', 'outroBanco', 'erro'].includes(srv.status)) return;
+  if (srv.trocandoSessao || !srv.pendente || srv.enviando || saveTimer || ['negado', 'outroBanco', 'erro'].includes(srv.status)) return;
+  if (controleAtivo() && (!sessaoOperador || srv.escopo === 'entrada' ||
+      (srv.operadorId != null && srv.operadorId !== srv.operadorEscopo))) return;
   srv.enviando = true; clearTimeout(srv.retry); srv.retry = null;
   if (!srv.envio) srv.envio = {
     id: idOperacao(), json: JSON.stringify(state), edicao: srv.edicao, forcar: srv.forcar,
@@ -597,10 +614,13 @@ function srvRefresh() {
   if (foco && $('#pdv-busca')) $('#pdv-busca').focus();
 }
 async function srvPoll() {
-  if (!srv.on || srv.enviando || srv.consultando || saveTimer || ['negado', 'outroBanco', 'erro'].includes(srv.status)) return;
+  if (srv.trocandoSessao || !srv.on || srv.enviando || srv.consultando || saveTimer || ['negado', 'outroBanco', 'erro'].includes(srv.status)) return;
   if (srv.renderPendente && podeRedesenhar()) srvRefresh();
   if (srv.pendente) { if (!srv.retry) srvPush(); return; }
-  if (modals.length) { payPixAtualizar(); return; }
+  if (modals.length) {
+    payPixAtualizar();
+    if (!controleAtivo()) return;
+  }
   const edicao = srv.edicao, rev = srv.rev;
   srv.consultando = true;
   try {
@@ -610,7 +630,12 @@ async function srvPoll() {
     const j = r.status === 304 ? null : await r.json();
     if (srv.enviando || srv.pendente || edicao !== srv.edicao || rev !== srv.rev) return;
     srv.status = 'ok';
-    if (j && !modals.length && (j.rev !== srv.rev || j.bancoId !== srv.bancoId)) {
+    if (j?.escopo === 'entrada' && (user || sessaoOperador)) {
+      ACT.logout();
+      srvAplicar(j, false); srvCache(); render();
+      return;
+    }
+    if (j && !modals.length && (j.rev !== srv.rev || j.bancoId !== srv.bancoId || (j.escopo || 'livre') !== srv.escopo)) {
       srvAplicar(j, false); srvCache(); srvRefresh();
     }
   } catch (e) {
@@ -621,7 +646,7 @@ async function srvLerCache() {
   try {
     const c = await idbGet(srvCacheKey);
     if (c) return JSON.parse(c);
-    const confirmado = await idbGet('srvcache-confirmado');
+    const confirmado = await idbGet(srvCacheKey + '-confirmado') || await idbGet('srvcache-confirmado');
     if (srvCacheKey === 'srvcache') return confirmado ? JSON.parse(confirmado) : null;
     // Migra uma única vez a fila criada por uma versão anterior.
     const db = await idb();
@@ -639,6 +664,48 @@ async function srvLerCache() {
     });
     return legado || (confirmado ? JSON.parse(confirmado) : null);
   } catch (e) { console.error(e); return null; }
+}
+const chaveFilaOperador = (bancoId, operadorId) => srvCacheKey + '-operador-' + bancoId + '-' + operadorId;
+function srvRestaurarFila(cache) {
+  state = migrate(cache.state);
+  srv.rev = cache.rev; srv.bancoId = cache.bancoId || null;
+  srv.escopo = cache.escopo || 'livre'; srv.operadorEscopo = cache.operadorEscopo ?? null;
+  srv.base = cache.base || (cache.pendente ? null : JSON.stringify(state));
+  srv.pendente = !!cache.pendente; srv.envio = cache.envio || null; srv.operadorId = cache.operadorId;
+  autorizacoesPendentes = Array.isArray(cache.autorizacoesPendentes) ? cache.autorizacoesPendentes : [];
+  srv.edicao = cache.edicao || 0; srv.forcar = cache.forcar || 0;
+}
+async function srvCarregarOperador(operadorId) {
+  const resposta = await srvLer(false);
+  if (!resposta.ok) throw new Error('Não foi possível abrir os dados deste operador.');
+  const j = await resposta.json();
+  if (!j.state || j.operadorId !== operadorId || j.bancoId !== srv.bancoId) throw new Error('A sessão do operador não está disponível.');
+  for (let n = 0; srv.enviando && n < 25; n++) await new Promise(resolve => setTimeout(resolve, 120));
+  if (srv.enviando) throw new Error('Aguarde o salvamento em andamento antes de trocar de operador.');
+  if (srv.pendente && (srv.operadorId !== operadorId || (srv.escopo !== 'livre' && srv.escopo !== j.escopo))) {
+    const fila = { ...dadosFilaServidor(), historico: filaSincronizacao };
+    await idbSet(chaveFilaOperador(fila.bancoId, fila.operadorId), JSON.stringify(fila));
+    srv.pendente = false; srv.envio = null; srv.forcar = 0;
+    autorizacoesPendentes = []; filaSincronizacao = [];
+  }
+  let chaveRecuperada;
+  if (!srv.pendente) {
+    const chave = chaveFilaOperador(j.bancoId, operadorId);
+    const fila = JSON.parse(await idbGet(chave) || 'null');
+    if (fila?.pendente && (!fila.escopo || fila.escopo === 'livre' || fila.escopo === j.escopo)) {
+      srvRestaurarFila(fila);
+      filaSincronizacao = Array.isArray(fila.historico) ? fila.historico : [];
+      chaveRecuperada = chave;
+    }
+  }
+  if (srv.pendente) {
+    if (!srv.base && !srv.envio) throw new Error('Não há revisão de origem para sincronizar as alterações deste operador.');
+    if (!srv.envio && !srv.forcar && j.rev !== srv.rev) srvAplicar(j, true);
+    srv.escopo = j.escopo; srv.operadorEscopo = j.operadorId;
+  } else srvAplicar(j, false);
+  srv.status = 'ok';
+  await srvCache();
+  if (chaveRecuperada && srv.cacheOk) await idbDel(chaveRecuperada);
 }
 // O PC da loja é o servidor de todas as sessões conectadas pelo endereço dele.
 async function srvConectar() {
@@ -660,15 +727,20 @@ async function srvConectar() {
     if (!cache?.state || (!cache.local && !srv.chave)) return 'offline';
     srv.on = true; srv.local = !!cache.local; srv.status = 'offline';
   }
-  const recuperar = cache?.state && (cache.pendente || !sj);
   try { filaSincronizacao = JSON.parse(await idbGet('fila-' + srvCacheKey) || '[]'); } catch { filaSincronizacao = []; }
+  const entrada = sj?.escopo === 'entrada';
+  const mudouPerfil = sj && sj.escopo !== 'livre' && cache?.pendente &&
+    (cache.operadorId !== sj.operadorId || (cache.escopo && cache.escopo !== 'livre' && cache.escopo !== sj.escopo));
+  if (mudouPerfil) {
+    await idbSet(chaveFilaOperador(cache.bancoId || sj.bancoId, cache.operadorId), JSON.stringify({ ...cache, historico: filaSincronizacao }));
+    filaSincronizacao = [];
+  }
+  if (entrada) guardarSessao('');
+  const recuperar = cache?.state && !mudouPerfil && (cache.pendente || !sj);
   if (recuperar) {
-    state = migrate(cache.state);
-    srv.rev = cache.rev; srv.bancoId = cache.bancoId || sj?.bancoId || null;
-    srv.base = cache.base || (cache.pendente ? null : JSON.stringify(state));
-    srv.pendente = !!cache.pendente; srv.envio = cache.envio || null; srv.operadorId = cache.operadorId;
-    autorizacoesPendentes = Array.isArray(cache.autorizacoesPendentes) ? cache.autorizacoesPendentes : [];
-    srv.edicao = cache.edicao || 0; srv.forcar = cache.forcar || 0;
+    srvRestaurarFila(cache);
+    srv.bancoId ||= sj?.bancoId || null;
+    srv.escopo = sj?.escopo || srv.escopo; srv.operadorEscopo = sj?.operadorId ?? srv.operadorEscopo;
     if (sj && ((cache.bancoId && cache.bancoId !== sj.bancoId) || srv.rev > sj.rev)) srv.status = 'outroBanco';
     else if (sj && !srv.envio && srv.rev !== sj.rev && !srv.forcar) {
       if (srv.base) srvAplicar(sj, true);
@@ -676,10 +748,9 @@ async function srvConectar() {
     }
     if (srv.pendente) saveStatus = 'salvando';
   } else {
-    srv.rev = sj.rev; srv.bancoId = sj.bancoId || null;
-    srv.base = sj.state ? JSON.stringify(sj.state) : null;
-    state = migrate(sj.state || seed());
-    if (JSON.stringify(state) !== srv.base) save();
+    srvAplicar(sj, false);
+    if (!sj.state) state = seed();
+    if (srv.escopo === 'livre' && JSON.stringify(state) !== srv.base) save();
   }
   try { fileHandle = (await idbGet('fileHandle')) || null; if (fileHandle) filePerm = await fileHandle.queryPermission({ mode: 'readwrite' }); } catch (e) { fileHandle = null; }
   srvCache();
@@ -952,17 +1023,21 @@ const NAV = [
   { id: 'config', label: 'Configurações', icon: 'gear', admin: true },
 ];
 let ultimaView = null;
+function podeVerTela(id) {
+  if (VIEWS[id]?.admin && !isAdmin()) return false;
+  return srv.escopo !== 'estoque' || ['estoque', 'produtos'].includes(id);
+}
 function render() {
   const app = $('#app');
   if ((!user || view !== 'microscopio') && ultimaView === 'microscopio') microscopio.parar();
   if (!user) { ultimaView = null; app.innerHTML = loginView(); setTimeout(() => { const p = $('#login-pin'); if (p) p.focus(); }, 30); return; }
   let V = VIEWS[view];
-  if (!V || (V.admin && !isAdmin())) { view = 'dashboard'; V = VIEWS.dashboard; }
+  if (!V || !podeVerTela(view)) { view = srv.escopo === 'estoque' ? 'estoque' : 'dashboard'; V = VIEWS[view]; }
   const cx = caixaAberto();
   const nOs = state.os.filter(osAtiva).length;
   app.innerHTML = `<aside class="side">
     <div class="brand">${logoMark()}<div><b>${esc(state.config.loja.nome)}</b><small>Sistema PDV</small></div></div>
-    ${NAV.filter(n => !n.admin || isAdmin()).map(n => `<button class="nav ${view === n.id ? 'on' : ''}" data-act="nav" data-v="${n.id}">${icon(n.icon)}<span>${n.label}</span>${n.id === 'os' && nOs ? `<em class="cnt">${nOs}</em>` : ''}</button>`).join('')}
+    ${NAV.filter(n => podeVerTela(n.id)).map(n => `<button class="nav ${view === n.id ? 'on' : ''}" data-act="nav" data-v="${n.id}">${icon(n.icon)}<span>${n.label}</span>${n.id === 'os' && nOs ? `<em class="cnt">${nOs}</em>` : ''}</button>`).join('')}
     <button class="nav" data-act="abrirWhatsIA" title="Abre o painel do atendimento com IA no WhatsApp">${icon('chat')}<span>WhatsApp IA</span></button>
     <div class="side-foot"><div class="me"><span class="avatar">${esc(initials(user.nome))}</span><div><b>${esc(user.nome)}</b><small>${nomePerfil(user.papel)}</small></div></div>
     <button class="nav" data-act="logout">${icon('logout')}<span>Trocar operador</span></button></div>
@@ -1041,12 +1116,18 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) veri
 setInterval(verificarInatividade, 5000);
 ACT.logout = () => {
   definirFinanceiroVisivel(false);
-  if (srv.on && sessaoOperador && !srv.pendente) api('/api/loja/sessao/sair', { method: 'POST',
+  if (srv.on && sessaoOperador) api('/api/loja/sessao/sair', { method: 'POST',
     body: JSON.stringify({ bancoId: srv.bancoId }) }).catch(() => {});
   if (typeof salvarRascunhoBalcao === 'function') salvarRascunhoBalcao();
   pdv = newCart();
   guardarSessao(''); user = null;
   try { sessionStorage.removeItem('zoom-pdv-user'); } catch (e) { }
+  if (controleAtivo() && !srv.pendente && !srv.enviando) {
+    state = migrate({ users: state.users, config: { loja: { nome: state.config.loja.nome },
+      primeiroAcesso: state.config.primeiroAcesso, controleOperadores: { ativo: true } } });
+    srv.base = null; srv.escopo = 'entrada'; srv.operadorEscopo = null;
+    srvCache();
+  }
   closeAllModals(); render();
 };
 ACT.ajuda = () => openModal({
@@ -1077,23 +1158,33 @@ ACT.temaTrocar = () => definirTema(temaAtual() === 'escuro' ? 'claro' : 'escuro'
 ACT.temaSet = el => definirTema(el.dataset.t);
 ACT.loginSel = el => { loginSel = +el.dataset.id; $$('.login-user').forEach(b => b.classList.toggle('sel', +b.dataset.id === loginSel)); $('#login-pin').focus(); };
 FORMS.login = async () => {
+  if (srv.trocandoSessao) return;
   const pin = $('#login-pin').value;
   const u = state.users.find(x => x.id === loginSel && x.ativo !== false);
   if (!u) return toast('Selecione o operador', 'warn');
   if (controleAtivo()) {
-    try { await abrirSessaoOperador(u.id, pin); }
-    catch (e) { toast(e.message || 'Conecte ao servidor para entrar.', 'bad'); return; }
+    srv.trocandoSessao = true;
+    try {
+      await abrirSessaoOperador(u.id, pin);
+      await srvCarregarOperador(u.id);
+    } catch (e) {
+      guardarSessao('');
+      toast(e.message || 'Conecte ao servidor para entrar.', 'bad');
+      return;
+    } finally { srv.trocandoSessao = false; }
   } else if (u.pin !== pin) {
     toast('PIN incorreto', 'bad'); $('#login-pin').value = '';
     const c = $('.login-card'); if (c) { c.classList.remove('erro'); void c.offsetWidth; c.classList.add('erro'); }
     return;
   }
-  user = u; atividadeOperador = Date.now();
+  user = state.users.find(atual => atual.id === u.id && atual.ativo !== false) || null;
+  if (!user) return toast('Esse operador não está mais ativo.', 'warn');
+  atividadeOperador = Date.now();
   try { sessionStorage.setItem('zoom-pdv-user', String(u.id)); } catch (e) { }
   if (srv.status === 'negado') {
     srv.status = 'ok';
-    if (srv.pendente && (srv.operadorId == null || srv.operadorId === user.id)) srvReagendar(0);
   }
+  if (srv.pendente && (srv.operadorId == null || srv.operadorId === user.id)) srvReagendar(0);
   if (typeof restaurarRascunhoBalcao === 'function') restaurarRascunhoBalcao();
   view = caixaAberto() ? 'pdv' : 'dashboard'; render();
   if (state.config.primeiroAcesso && u.papel === 'admin') toast('Dica: troque o PIN padrão em Configurações → Usuários');
@@ -3942,7 +4033,10 @@ FORMS.usuario = async f => {
   if (controleAtivo()) {
     try {
       await operarLoja('operador', { id, ...d }, true);
-      if (id === user.id && d.pin) await abrirSessaoOperador(id, d.pin);
+      if (id === user.id && d.pin) {
+        await abrirSessaoOperador(id, d.pin);
+        await srvCarregarOperador(id);
+      }
       closeModal(); render(); toast('Usuário salvo', 'ok');
     } catch (e) { toast(e.message, 'warn'); }
     return;
