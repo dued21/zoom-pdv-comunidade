@@ -4374,36 +4374,45 @@ ACT.orcWhatsId = el => { const o = orcById(+el.dataset.id); whats(orcTel(o), orc
 
 // ===================== GARANTIAS =====================
 const itemGar = (v, i) => i.garantiaDias != null ? i.garantiaDias : (v.garantiaDias || 0);
-const garBtn = v => v.osId ? `<button class="btn" data-act="osReparoId" data-id="${v.osId}">Nota de reparo</button>` : v.status === 'ok' && v.itens.some(i => itemGar(v, i) > 0) ? `<button class="btn" data-act="printGarantia" data-id="${v.id}">Certificado de garantia</button>` : '';
+function itensComGarantia(v) {
+  const devolvidos = devolucoesDaVenda(v.id).flatMap(d => d.itens);
+  return v.itens.flatMap((item, indice) => {
+    const qtd = item.qtd - sum(devolvidos.filter(l => l.indice === indice), l => l.qtd);
+    const dias = itemGar(v, item);
+    return qtd > 0 && dias > 0 ? [{ item, qtd, dias, indice }] : [];
+  });
+}
+const garBtn = v => v.osId ? `<button class="btn" data-act="osReparoId" data-id="${v.osId}">Nota de reparo</button>` : v.status === 'ok' && itensComGarantia(v).length ? `<button class="btn" data-act="printGarantia" data-id="${v.id}">Certificado de garantia</button>` : '';
 const garUI = { tab: 'vigentes', busca: '' };
 function garantiasLista() {
   const L = [];
   state.vendas.forEach(v => {
     if (v.status !== 'ok' || v.osId) return;
-    v.itens.forEach((i, indice) => {
-      const g = itemGar(v, i);
-      const devolvidas = sum(devolucoesDaVenda(v.id).flatMap(d => d.itens).filter(l => l.indice === indice), l => l.qtd);
-      if (g <= 0 || devolvidas >= i.qtd) return;
+    for (const { item, indice, dias } of itensComGarantia(v)) {
       const ini = dayKey(v.data);
-      L.push({ tipo: 'Produto', ref: 'Venda ' + pad(v.num, 6), vendaId: v.id, indice,
+      L.push({ tipo: 'Produto', numero: v.num, ref: 'Venda ' + pad(v.num, 6), vendaId: v.id, indice,
         act: `data-act="vendaDet" data-id="${v.id}"`, print: `data-act="printGarantia" data-id="${v.id}"`,
-        clienteId: v.clienteId, desc: i.nome, imei: i.imei, ini, ate: addDays(ini, g) });
-    });
+        clienteId: v.clienteId, desc: item.nome, imei: item.imei, ini, ate: addDays(ini, dias) });
+    }
   });
   state.os.forEach(o => {
     if (o.status !== 'Entregue' || !o.garantiaDias) return;
     const ini = dayKey(o.entregueEm || o.data);
-    L.push({ tipo: 'Reparo', ref: 'OS ' + pad(o.num, 4), osId: o.id, act: `data-act="osAbrir" data-id="${o.id}"`, print: `data-act="osReparoId" data-id="${o.id}"`, clienteId: o.clienteId, desc: aparelhoTxt(o) + ': ' + (o.servicos.map(s => s.desc).join(', ') || o.laudo || 'reparo'), imei: o.aparelho.imei, imei2: o.aparelho.imei2, serial: o.aparelho.serial, ini, ate: addDays(ini, o.garantiaDias) });
+    L.push({ tipo: 'Reparo', numero: o.num, ref: 'OS ' + pad(o.num, 4), osId: o.id, act: `data-act="osAbrir" data-id="${o.id}"`, print: `data-act="osReparoId" data-id="${o.id}"`, clienteId: o.clienteId, desc: aparelhoTxt(o) + ': ' + (o.servicos.map(s => s.desc).join(', ') || o.laudo || 'reparo'), imei: o.aparelho.imei, imei2: o.aparelho.imei2, serial: o.aparelho.serial, ini, ate: addDays(ini, o.garantiaDias) });
   });
   return L.sort((a, b) => b.ini.localeCompare(a.ini));
 }
 function garTable() {
-  const hoje = dayKey(); const t = norm(garUI.busca);
+  const hoje = dayKey(); const t = norm(garUI.busca).trim();
+  const referencia = /^(os|venda)\s*(?:n[º°o.]\s*|#\s*)?(\d+)$/.exec(t);
+  const numeros = /^[\d\s()+./-]+$/.test(t) ? digits(t) : '';
   const list = garantiasLista().filter(g => {
     if (garUI.tab === 'vigentes' && g.ate < hoje) return false;
     if (garUI.tab === 'vencidas' && g.ate >= hoje) return false;
     if (!t) return true;
+    if (referencia) return Boolean(referencia[1] === 'os' ? g.osId : g.vendaId) && Number(g.numero) === Number(referencia[2]);
     const c = cliById(g.clienteId) || {};
+    if (numeros.length >= 3 && [g.imei, g.imei2, c.telefone].some(valor => digits(valor).includes(numeros))) return true;
     return norm(`${g.ref} ${g.desc} ${g.imei || ''} ${g.imei2 || ''} ${g.serial || ''} ${c.nome || ''} ${digits(c.telefone)}`).includes(t);
   });
   if (!list.length) return `<div class="empty">${garUI.busca ? 'Nada encontrado para essa busca.' : 'Nenhuma garantia aqui.'}</div>`;
@@ -4450,12 +4459,12 @@ ACT.garAtender = el => {
 };
 function garantiaVendaHTML(v) {
   const c = v.clienteId ? cliById(v.clienteId) : null;
-  const itens = v.itens.filter(i => itemGar(v, i) > 0);
+  const itens = itensComGarantia(v);
   return `${lojaHeaderA4('CERTIFICADO DE GARANTIA', 'Venda nº ' + pad(v.num, 6) + ' · ' + fmtD(v.data))}
   <div class="g2"><div class="box"><div class="k">Cliente</div><b>${esc(c ? c.nome : '________________________________')}</b><div>${esc(c ? [c.telefone, c.cpf && 'CPF ' + c.cpf].filter(Boolean).join(' · ') : '')}</div></div>
   <div class="box"><div class="k">Compra</div><b>Venda nº ${pad(v.num, 6)}</b><div>Data: ${fmtDT(v.data)} · Atendente: ${esc((userById(v.userId) || {}).nome || '-')}</div></div></div>
   <table><thead><tr><th>Produto</th><th>IMEI / nº de série</th><th class="r">Garantia</th><th class="r">Válida até</th></tr></thead><tbody>
-  ${itens.map(i => `<tr><td>${i.qtd > 1 ? i.qtd + 'x ' : ''}${esc(i.nome)}</td><td>${esc(i.imei || '—')}</td><td class="r">${itemGar(v, i)} dias</td><td class="r"><b>${fmtKey(addDays(dayKey(v.data), itemGar(v, i)))}</b></td></tr>`).join('')}
+  ${itens.map(({ item, qtd, dias }) => `<tr><td>${qtd > 1 ? qtd + 'x ' : ''}${esc(item.nome)}</td><td>${esc(item.imei || '—')}</td><td class="r">${dias} dias</td><td class="r"><b>${fmtKey(addDays(dayKey(v.data), dias))}</b></td></tr>`).join('')}
   </tbody></table>
   <h2>Condições da garantia</h2><p class="small">${esc(state.config.garantiaTermos)}</p>
   <p class="small">Para acionar a garantia, procure a ${esc(state.config.loja.nome)} com este certificado e o produto${state.config.loja.telefone ? ', ou chame no WhatsApp ' + esc(state.config.loja.telefone) : ''}.</p>
