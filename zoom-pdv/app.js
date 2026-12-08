@@ -1529,16 +1529,21 @@ function taxaParc(n) {
 // valor a passar na maquininha para a loja receber "v" limpo depois da taxa
 const comJuros = (v, n) => { const t = taxaParc(n); return t ? Math.ceil(v / (1 - t / 100)) : v; };
 const pctTxt = t => String(t).replace('.', ',') + '%';
+function parcelasCartaoTxt(total, n) {
+  const base = Math.floor(total / n);
+  const sobra = total % n;
+  return sobra ? `${sobra}x de ${brl(base + 1)} + ${n - sobra}x de ${brl(base)}` : `${n}x de ${brl(base)}`;
+}
 function parcOpcoes(v, sel) {
   return Array.from({ length: MAX_PARC }, (_, i) => {
     const n = i + 1, c = comJuros(v, n);
-    return `<option value="${n}" ${sel === n ? 'selected' : ''}>${n === 1 ? '1x' : `${n}x de ${brl(Math.ceil(c / n))}`}${c > v ? ' (com juros)' : n === 1 ? ' (à vista)' : ''}</option>`;
+    return `<option value="${n}" ${sel === n ? 'selected' : ''}>${n}x · ${brl(c)}${c > v ? ' (com juros)' : n === 1 ? ' (à vista)' : ''}</option>`;
   }).join('');
 }
 function parcInfo(v, n) {
   const c = comJuros(v, n);
   if (c <= v) return n > 1 && !taxaParc(n) ? `<span class="neg">Taxa de ${n}x não cadastrada em Configurações &gt; Cartão de crédito.</span>` : '';
-  return `Passe na maquininha: <b>${brl(c)}</b> em ${n}x de ${brl(Math.ceil(c / n))}. Juros do cliente: ${brl(c - v)} (taxa ${pctTxt(taxaParc(n))}).`;
+  return `Passe na maquininha: <b>${brl(c)}</b> em ${n}x. Divisão estimada: ${parcelasCartaoTxt(c, n)}. Juros do cliente: ${brl(c - v)} (taxa ${pctTxt(taxaParc(n))}).`;
 }
 function payCreditoAtualizar() {
   const s = $('#pay-parc'); if (!s) return;
@@ -1552,7 +1557,7 @@ CH.payParc = el => { pay.parc = +el.value || 1; payCreditoAtualizar(); };
 function pagTxt(p) {
   if (!(p.parcelas > 1) && !(p.cobrado > p.valor)) return '';
   const c = p.cobrado || p.valor;
-  return `${p.parcelas > 1 ? `${p.parcelas}x de ${brl(Math.ceil(c / p.parcelas))}` : '1x'}${p.cobrado > p.valor ? ` (total ${brl(c)} com juros)` : ''}`;
+  return `${p.parcelas > 1 ? parcelasCartaoTxt(c, p.parcelas) : '1x'}${p.cobrado > p.valor ? ` (total ${brl(c)} com juros)` : ''}`;
 }
 
 // ---------- pagamento ----------
@@ -3715,15 +3720,18 @@ FORMS.despesa = f => {
   const d = formData(f); const id = +f.dataset.id || null; const valor = parseMoney(d.valor);
   if (!d.desc.trim() || valor <= 0) return toast('Informe descrição e valor', 'warn');
   if (!d.vencimento) return toast('Informe o vencimento', 'warn');
+  const caixa = !id && d.doCaixa ? caixaAberto() : null;
+  if (!id && d.doCaixa && !caixa) return toast('Abra o caixa antes de pagar a despesa.', 'warn');
+  if (caixa && valor > caixaResumo(caixa).esperado.dinheiro) return toast('Valor maior que o dinheiro na gaveta', 'warn');
   if (id) { const x = state.despesas.find(z => z.id === id); const eraPaga = x.pago; Object.assign(x, { desc: d.desc.trim(), categoria: d.categoria, valor, vencimento: d.vencimento, pago: d.pago, obs: d.obs }); if (d.pago && !eraPaga) x.pagoEm = nowISO(); if (!d.pago) x.pagoEm = null; }
   else {
     const n = Math.max(1, Math.min(24, parseInt(d.repetir, 10) || 1));
     for (let i = 0; i < n; i++) {
       const dt = keyDate(d.vencimento); dt.setMonth(dt.getMonth() + i);
-      const pago = i === 0 && d.pago;
+      const pago = i === 0 && (d.pago || Boolean(caixa));
       state.despesas.push({ id: nextId('despesas'), desc: d.desc.trim() + (n > 1 ? ` (${i + 1}/${n})` : ''), categoria: d.categoria, valor, vencimento: dayKey(dt), pago, pagoEm: pago ? nowISO() : null, obs: d.obs, criado: nowISO() });
     }
-    if (d.doCaixa) { const cx = caixaAberto(); if (cx) { if (valor > caixaResumo(cx).esperado.dinheiro) toast('Atenção: valor maior que o dinheiro da gaveta', 'warn'); cx.movs.push({ tipo: 'sangria', forma: 'dinheiro', valor, obs: 'Despesa: ' + d.desc.trim(), data: nowISO(), userId: user.id }); } }
+    if (caixa) caixa.movs.push({ tipo: 'sangria', forma: 'dinheiro', valor, obs: 'Despesa: ' + d.desc.trim(), data: nowISO(), userId: user.id });
   }
   save(); closeModal(); render(); toast('Conta salva', 'ok');
 };
@@ -4015,7 +4023,7 @@ VIEWS.config = {
         <div class="mt" style="text-align:right"><button class="btn primary">Salvar Pix</button></div></form>
       <form class="card mt" id="cfg-credito" data-form="credito"><h3>Cartão de crédito</h3><p class="muted">Parcelamento em no máximo ${MAX_PARC}x. Os juros ficam por conta do cliente: coloque a taxa que a maquininha cobra em cada caso, e o PDV mostra quanto passar para a loja receber o valor cheio.</p>
         <div class="form-grid">${Array.from({ length: MAX_PARC }, (_, i) => fld(`Taxa ${i + 1}x (%)${i ? '' : ' · deixe 0 se não repassa'}`, 'taxa' + (i + 1), (C.credito || {})['taxa' + (i + 1)] || '', 'c4', 'inputmode="decimal" placeholder="Ex.: 4,99"')).join('')}</div>
-        ${taxaParc(MAX_PARC) ? `<p class="muted small mt">Exemplo: venda de R$ 100,00 em ${MAX_PARC}x → passar ${brl(comJuros(10000, MAX_PARC))} (${MAX_PARC}x de ${brl(Math.ceil(comJuros(10000, MAX_PARC) / MAX_PARC))}).</p>` : ''}
+        ${taxaParc(MAX_PARC) ? `<p class="muted small mt">Venda de R$ 100,00 em ${MAX_PARC}x: passar ${brl(comJuros(10000, MAX_PARC))} (${parcelasCartaoTxt(comJuros(10000, MAX_PARC), MAX_PARC)}).</p>` : ''}
         <div class="mt" style="text-align:right"><button class="btn primary">Salvar taxas</button></div></form>
       <div class="card mt"><h3>Aparência</h3><p class="muted">Vale só para este aparelho. No automático, segue o modo claro ou escuro do Windows ou do celular.</p>
         <div class="chips">${[['claro', 'Claro'], ['escuro', 'Escuro'], ['auto', 'Automático']].map(([t, l]) => `<button class="chip ${temaPref() === t ? 'on' : ''}" data-act="temaSet" data-t="${t}">${l}</button>`).join('')}</div></div>
