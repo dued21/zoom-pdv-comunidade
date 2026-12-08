@@ -199,6 +199,64 @@ function lerBuffer(req, limite = 80 * 1024 * 1024) {
 }
 const lerCorpo = async (req, limite) => (await lerBuffer(req, limite)).toString('utf8');
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Private-Network': 'true' };
+const operacoesLoja = require('./operacoes-loja');
+const atendimentoPublico = require('./portal-os').criarAtendimento({ estado: () => db.state, salvar: salvarEstado, lerCorpo });
+const PORTAL_LAN = LAN_MICROSCOPIO || process.env.ZOOM_PORTAL_LAN === '1';
+const PORTAL_URL = (() => {
+  try {
+    const url = new URL(process.env.ZOOM_PORTAL_URL || '');
+    if (url.protocol === 'https:' && !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash) return url.origin;
+  } catch { }
+  return '';
+})();
+
+async function apiOperacoesLoja(req, res, rota) {
+  if (req.method !== 'POST') return enviar(res, 405, { erro: 'Método inválido.' });
+  let corpo;
+  try { corpo = JSON.parse(await lerCorpo(req, 32768)); } catch { return enviar(res, 400, { erro: 'Pedido inválido.' }); }
+  try {
+    const operador = operacoesLoja.operadorAdmin(db.state, corpo?.operadorId, corpo?.pin);
+    if (corpo.bancoId !== cfg.bancoId) return enviar(res, 412, { erro: 'O banco mudou. Reabra o aplicativo.' });
+    if (rota === '/api/loja/auditoria') {
+      const eventos = db.state.auditoria || [];
+      const pagina = Number.isSafeInteger(corpo.pagina) ? Math.max(0, corpo.pagina) : 0;
+      const fim = Math.max(0, eventos.length - pagina * 50);
+      return enviar(res, 200, { eventos: eventos.slice(Math.max(0, fim - 50), fim).reverse(), anterior: pagina > 0, seguinte: fim > 50 });
+    }
+    if (rota === '/api/loja/devolucao/itens') {
+      const { itens, anteriores } = operacoesLoja.modeloVenda(db.state, corpo.vendaId);
+      return enviar(res, 200, { itens, anteriores });
+    }
+    if (rota === '/api/loja/devolucao/previa') {
+      const { total, pagamentos } = operacoesLoja.calcularDevolucao(db.state, corpo.vendaId, corpo.itens);
+      return enviar(res, 200, { total, pagamentos });
+    }
+    const data = new Date().toISOString();
+    const novo = structuredClone(db.state);
+    if (rota === '/api/loja/devolucao') {
+      const { registro, repetido } = operacoesLoja.registrarDevolucao(novo, corpo, operador, data);
+      if (!repetido) salvarEstado(novo);
+      return enviar(res, 200, { registro, rev: db.rev });
+    }
+    if (rota === '/api/loja/os-link') {
+      const token = operacoesLoja.criarPortal(novo, corpo.osId, operador, data);
+      salvarEstado(novo);
+      const ip = PORTAL_LAN && ipsDaRede().find(a => ipDaLan(a.ip) && !/tailscale|warp|wireguard|vpn|tunnel/i.test(a.rede))?.ip;
+      const origem = PORTAL_URL || (ip ? `http://${ip}:${PORTA}` : `http://127.0.0.1:${PORTA}`);
+      return enviar(res, 200, { url: origem + '/acompanhar/' + token, acesso: PORTAL_URL ? 'internet' : ip ? 'rede local' : 'somente neste PC', rev: db.rev });
+    }
+    if (rota === '/api/loja/os-link/revogar') {
+      novo.portaisOS = (novo.portaisOS || []).filter(p => p.osId !== corpo.osId);
+      salvarEstado(novo);
+      return enviar(res, 200, { rev: db.rev });
+    }
+    return enviar(res, 404, { erro: 'Operação não encontrada.' });
+  } catch (e) {
+    if (e instanceof operacoesLoja.ErroOperacao) return enviar(res, e.status, { erro: e.message });
+    console.error('Operação de loja:', e.message);
+    return enviar(res, 500, { erro: 'Não foi possível registrar a operação.' });
+  }
+}
 
 async function api(req, res, rota) {
   const local = ehLocal(req);
@@ -220,6 +278,7 @@ async function api(req, res, rota) {
   // pedidos que mudam algo precisam do cabeçalho x-zoom (impede que outros sites mexam no PDV)
   if (req.method !== 'GET' && req.headers['x-zoom'] !== '1') return enviar(res, 403, { erro: 'cabeçalho' });
   registrarAparelho(req);
+  if (rota.startsWith('/api/loja/')) return apiOperacoesLoja(req, res, rota);
 
   if (rota === '/api/pix-config' && req.method === 'GET') {
     const config = db.state?.config;
@@ -247,7 +306,14 @@ async function api(req, res, rota) {
       operacao = { id: corpo.operacao, hash };
     }
     if (!corpo.forcar && corpo.baseRev !== db.rev) return enviar(res, 409, respostaEstado());
-    try { salvarEstado(corpo.state, operacao); } catch (e) { console.error('Erro ao gravar no banco:', e.message); return enviar(res, 500, { erro: 'gravar' }); }
+    try {
+      operacoesLoja.aplicarAuditoria(db.state, corpo.state, corpo.operadorId, new Date().toISOString());
+      salvarEstado(corpo.state, operacao);
+    } catch (e) {
+      if (e instanceof operacoesLoja.ErroOperacao) return enviar(res, e.status, { erro: e.message });
+      console.error('Erro ao gravar no banco:', e.message);
+      return enviar(res, 500, { erro: 'gravar' });
+    }
     return enviar(res, 200, { rev: db.rev });
   }
   // foto de produto (vale também pelo celular): o app já manda a imagem reduzida
@@ -352,6 +418,7 @@ async function api(req, res, rota) {
 const servidor = http.createServer(async (req, res) => {
   try {
     const rota = decodeURIComponent(String(req.url || '/').split('?')[0]);
+    if (rota.startsWith('/acompanhar/')) return await atendimentoPublico(req, res, rota);
     if (rota === MICRO_ROTA) return await microAoVivo(req, res);
     const visorNaRede = LAN_MICROSCOPIO && req.method === 'GET' &&
       ['/microscopio/ao-vivo', '/microscopio-ao-vivo.js', '/app.css'].includes(rota);
@@ -412,12 +479,24 @@ const servidorTeste = http.createServer(async (req, res) => {
 servidorTeste.on('error', e => console.error('Página de testes do celular indisponível:', e.message));
 servidorTeste.listen(PORTA_TESTE, '127.0.0.1');
 
+// Um proxy público pode apontar só para este listener, sem acesso ao caixa ou à API do PDV.
+const portaPortal = Number(process.env.ZOOM_PORTAL_PORTA || 0);
+const servidorPortal = Number.isInteger(portaPortal) && portaPortal >= 1024 && portaPortal <= 65535 &&
+  portaPortal !== PORTA && portaPortal !== PORTA_TESTE ? http.createServer(async (req, res) => {
+    const rota = String(req.url || '/').split('?')[0];
+    await atendimentoPublico(req, res, rota);
+  }) : null;
+if (servidorPortal) {
+  servidorPortal.on('error', e => console.error('Portal da assistência indisponível:', e.message));
+  servidorPortal.listen(portaPortal, '127.0.0.1');
+}
+
 servidor.on('error', e => {
   if (e.code === 'EADDRINUSE') console.log(`A porta ${PORTA} já está em uso. O Zoom PDV provavelmente já está aberto em outra janela.`);
   else console.error(e);
   setTimeout(() => process.exit(1), 4000);
 });
-servidor.listen(PORTA, LAN_MICROSCOPIO ? '0.0.0.0' : '127.0.0.1', () => {
+servidor.listen(PORTA, PORTAL_LAN ? '0.0.0.0' : '127.0.0.1', () => {
   console.log('==============================================');
   console.log('  ZOOM PDV - servidor ligado');
   console.log('  NÃO FECHE esta janela enquanto usar o sistema.');

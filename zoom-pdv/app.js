@@ -43,7 +43,7 @@ const FORMAS = { dinheiro: 'Dinheiro', pix: 'Pix', debito: 'Débito', credito: '
 const OS_STATUS = ['Aberta', 'Em análise', 'Aguardando aprovação', 'Aprovada', 'Aguardando peça', 'Em reparo', 'Em teste', 'Pronta', 'Entregue', 'Cancelada'];
 const OS_COR = { 'Aberta': 'blue', 'Em análise': 'purple', 'Aguardando aprovação': 'orange', 'Aprovada': 'blue', 'Aguardando peça': 'orange', 'Em reparo': 'purple', 'Em teste': 'purple', 'Pronta': 'green', 'Entregue': 'gray', 'Cancelada': 'red' };
 const CHECKLIST = ['Liga', 'Tela / display', 'Touch', 'Câmera traseira', 'Câmera frontal', 'Alto-falante', 'Microfone', 'Wi-Fi', 'Bluetooth', 'Carregamento', 'Biometria / Face ID', 'Botões', 'Sinal / chip', 'Vibração'];
-const MOV_TIPO = { entrada: 'Entrada', saida: 'Saída', ajuste: 'Ajuste', venda: 'Venda', cancelamento: 'Venda cancelada' };
+const MOV_TIPO = { entrada: 'Entrada', saida: 'Saída', ajuste: 'Ajuste', venda: 'Venda', cancelamento: 'Venda cancelada', devolucao: 'Devolução' };
 const DESP_CAT = ['Fornecedores', 'Aluguel', 'Energia', 'Internet / telefone', 'Salários', 'Marketing / Instagram', 'Impostos', 'Manutenção', 'Taxas de cartão', 'Outros'];
 
 const ICONS = {
@@ -115,6 +115,7 @@ function seedEmpty() {
     users: [],
     categorias: ['Smartphones', 'Capinhas', 'Películas', 'Carregadores', 'Fones', 'Acessórios', 'Peças'],
     produtos: [], clientes: [], vendas: [], mov: [], caixas: [], os: [], fiado: [], despesas: [], orcamentos: [], diagnosticos: [],
+    devolucoes: [], auditoria: [], portaisOS: [],
   };
 }
 function nextId(col, s = state) { s.seq[col] = (s.seq[col] || 0) + 1; return s.seq[col]; }
@@ -147,6 +148,7 @@ let saveTimer = null, saveStatus = 'salvo', fileHandle = null, filePerm = 'none'
 function save(opt) {
   state.salvoEm = nowISO();
   if (srv.on) {
+    srv.operadorId = user?.id;
     srv.pendente = true; srv.edicao++;
     if (opt?.substituir) srv.forcar = srv.edicao;
     srvCache();
@@ -220,7 +222,8 @@ async function srvCache() {
   try {
     const pendente = srv.pendente;
     const dados = { bancoId: srv.bancoId, local: srv.local, rev: srv.rev, state };
-    const json = JSON.stringify(pendente ? { ...dados, base: srv.base, pendente, edicao: srv.edicao, forcar: srv.forcar, envio: srv.envio } : dados);
+    const json = JSON.stringify(pendente ? { ...dados, base: srv.base, pendente, edicao: srv.edicao, forcar: srv.forcar,
+      envio: srv.envio, operadorId: srv.operadorId } : dados);
     const db = await idb();
     await new Promise((resolve, reject) => {
       const tx = db.transaction('kv', 'readwrite'), kv = tx.objectStore('kv');
@@ -357,6 +360,32 @@ function srvLer(versao) {
   const headers = versao && srv.bancoId ? { 'if-none-match': '"' + srv.bancoId + ':' + srv.rev + '"' } : {};
   return api('/api/estado', { headers, signal: AbortSignal.timeout(15000) });
 }
+async function operarLoja(rota, dados = {}, atualizar = false) {
+  if (!srv.on || !isAdmin()) throw new Error('Entre como administrador no servidor da loja.');
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await persist(); }
+  for (let i = 0; i < 25 && (srv.pendente || srv.enviando); i++) {
+    await new Promise(resolve => setTimeout(resolve, 120));
+  }
+  if (srv.pendente || srv.enviando) throw new Error('Aguarde o servidor salvar as alterações e tente novamente.');
+  const r = await api('/api/loja/' + rota, { method: 'POST', body: JSON.stringify({
+    ...dados, bancoId: srv.bancoId, operadorId: user.id, pin: String(user.pin),
+  }), signal: AbortSignal.timeout(15000) });
+  const resposta = await r.json();
+  if (!r.ok) throw new Error(resposta.erro || 'Não foi possível concluir a operação.');
+  if (atualizar && !srv.pendente && !srv.enviando) {
+    const edicao = srv.edicao;
+    try {
+      const nova = await srvLer(false);
+      if (nova.ok) {
+        const snapshot = await nova.json();
+        if (!srv.pendente && !srv.enviando && srv.edicao === edicao && snapshot.rev >= srv.rev) {
+          srvAplicar(snapshot, false); srvCache(); srvRefresh();
+        }
+      }
+    } catch { srv.renderPendente = true; }
+  }
+  return resposta;
+}
 function srvReagendar(atraso = srv.espera) {
   clearTimeout(srv.retry);
   srv.retry = setTimeout(() => { srv.retry = null; srvPush(); }, atraso);
@@ -366,13 +395,13 @@ async function srvPush() {
   srv.enviando = true; clearTimeout(srv.retry); srv.retry = null;
   if (!srv.envio) srv.envio = {
     id: idOperacao(), json: JSON.stringify(state), edicao: srv.edicao, forcar: srv.forcar,
-    rev: srv.rev, bancoId: srv.bancoId,
+    rev: srv.rev, bancoId: srv.bancoId, operadorId: srv.operadorId ?? user?.id,
   };
   const envio = srv.envio;
   await srvCache();
   try {
-    const { id, json, rev, bancoId, forcar } = envio;
-    const dados = JSON.stringify({ operacao: id, baseRev: rev, bancoId, forcar: !!forcar });
+    const { id, json, rev, bancoId, forcar, operadorId } = envio;
+    const dados = JSON.stringify({ operacao: id, baseRev: rev, bancoId, forcar: !!forcar, operadorId });
     const r = await api('/api/estado', { method: 'PUT', body: dados.slice(0, -1) + ',"state":' + json + '}', signal: AbortSignal.timeout(30000) });
     if (r.status === 409) {
       const j = await r.json();
@@ -489,7 +518,7 @@ async function srvConectar() {
     state = migrate(cache.state);
     srv.rev = cache.rev; srv.bancoId = cache.bancoId || sj?.bancoId || null;
     srv.base = cache.base || (cache.pendente ? null : JSON.stringify(state));
-    srv.pendente = !!cache.pendente; srv.envio = cache.envio || null;
+    srv.pendente = !!cache.pendente; srv.envio = cache.envio || null; srv.operadorId = cache.operadorId;
     srv.edicao = cache.edicao || 0; srv.forcar = cache.forcar || 0;
     if (sj && ((cache.bancoId && cache.bancoId !== sj.bancoId) || srv.rev > sj.rev)) srv.status = 'outroBanco';
     else if (sj && !srv.envio && srv.rev !== sj.rev && !srv.forcar) {
@@ -580,10 +609,17 @@ const caixaAberto = () => state.caixas.find(c => c.status === 'aberto');
 const osAtiva = o => o.status !== 'Entregue' && o.status !== 'Cancelada';
 const saldoFiado = id => sum(state.fiado.filter(f => f.clienteId === id), f => f.tipo === 'debito' ? f.valor : -f.valor);
 const vendasNoPeriodo = (de, ate) => state.vendas.filter(v => { if (v.status !== 'ok') return false; const k = dayKey(v.data); return k >= de && k <= ate; });
+const devolucoesNoPeriodo = (de, ate) => state.devolucoes.filter(d => { const k = dayKey(d.data); return k >= de && k <= ate; });
+const faturamentoNoPeriodo = (de, ate) => sum(vendasNoPeriodo(de, ate), v => v.total) - sum(devolucoesNoPeriodo(de, ate), d => d.total);
+const custoDevolvido = d => sum(d.itens, i => i.repor ? i.custo * i.qtd : 0);
 const temCustoRegistrado = i => Number.isSafeInteger(i.custo) &&
   (i.custo > 0 || (i.custo === 0 && i.custoInformado === true));
 const custoVenda = v => sum(v.itens, i => (i.custo || 0) * i.qtd);
-function metricas(vs) { const fat = sum(vs, v => v.total), custo = sum(vs, custoVenda), n = vs.length; return { fat, n, ticket: n ? fat / n : 0, custo, lucro: fat - custo, margem: pct(fat - custo, fat) }; }
+function metricas(vs, devolucoes = []) {
+  const vendas = sum(vs, v => v.total), fat = vendas - sum(devolucoes, d => d.total);
+  const custo = sum(vs, custoVenda) - sum(devolucoes, custoDevolvido), n = vs.length;
+  return { fat, n, ticket: n ? vendas / n : 0, custo, lucro: fat - custo, margem: pct(fat - custo, fat) };
+}
 function addMov(p, tipo, delta, obs = '', ref = '') {
   p.estoque += delta;
   state.mov.push({ id: nextId('mov'), data: nowISO(), prodId: p.id, nome: p.nome, tipo, qtd: delta, saldo: p.estoque, obs, ref, userId: user ? user.id : null });
@@ -709,12 +745,12 @@ function whats(fone, msg) {
 }
 
 function barChart(data, opts = {}) {
-  const max = Math.max(1, ...data.map(d => d.value));
-  return `<div class="bars" style="${opts.h ? 'height:' + opts.h + 'px' : ''}">${data.map(d => `<div class="bar ${d.hl ? 'today' : ''}" title="${esc(d.title || d.label)}: ${brl(d.value)}"><em>${d.value ? brlShort(d.value) : ''}</em><div class="track"><i style="height:${Math.max(1.5, d.value / max * 100)}%"></i></div><span>${esc(d.label)}</span></div>`).join('')}</div>`;
+  const max = Math.max(1, ...data.map(d => Math.abs(d.value)));
+  return `<div class="bars" style="${opts.h ? 'height:' + opts.h + 'px' : ''}">${data.map(d => `<div class="bar ${d.hl ? 'today' : ''} ${d.value < 0 ? 'neg' : ''}" title="${esc(d.title || d.label)}: ${brl(d.value)}"><em>${d.value ? brlShort(d.value) : ''}</em><div class="track"><i style="height:${Math.max(1.5, Math.abs(d.value) / max * 100)}%${d.value < 0 ? ';background:#df5260' : ''}"></i></div><span>${esc(d.label)}</span></div>`).join('')}</div>`;
 }
 function hbars(rows) {
-  const max = Math.max(1, ...rows.map(r => r.v));
-  return rows.map(r => `<div class="hbar"><span>${esc(r.l)}</span><div class="tr"><i style="width:${r.v / max * 100}%"></i></div><b class="right num">${brl(r.v)}</b></div>`).join('') || '<div class="empty">Sem dados no período.</div>';
+  const max = Math.max(1, ...rows.map(r => Math.abs(r.v)));
+  return rows.map(r => `<div class="hbar"><span>${esc(r.l)}</span><div class="tr"><i style="width:${Math.abs(r.v) / max * 100}%${r.v < 0 ? ';background:#df5260' : ''}"></i></div><b class="right num">${brl(r.v)}</b></div>`).join('') || '<div class="empty">Sem dados no período.</div>';
 }
 
 // ===================== eventos globais =====================
@@ -873,10 +909,11 @@ FORMS.login = () => {
 function saudacao() { const h = new Date().getHours(); return h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite'; }
 VIEWS.dashboard = {
   title: 'Início', render() {
-    const hoje = dayKey(); const m = metricas(vendasNoPeriodo(hoje, hoje));
-    const ontem = metricas(vendasNoPeriodo(addDays(hoje, -1), addDays(hoje, -1)));
+    const hoje = dayKey(), diaAnterior = addDays(hoje, -1);
+    const m = metricas(vendasNoPeriodo(hoje, hoje), devolucoesNoPeriodo(hoje, hoje));
+    const ontem = metricas(vendasNoPeriodo(diaAnterior, diaAnterior), devolucoesNoPeriodo(diaAnterior, diaAnterior));
     const cx = caixaAberto();
-    const dias = []; for (let i = 6; i >= 0; i--) { const k = addDays(hoje, -i); dias.push({ label: i === 0 ? 'Hoje' : DIAS[keyDate(k).getDay()], value: sum(vendasNoPeriodo(k, k), v => v.total), title: fmtKey(k), hl: i === 0 }); }
+    const dias = []; for (let i = 6; i >= 0; i--) { const k = addDays(hoje, -i); dias.push({ label: i === 0 ? 'Hoje' : DIAS[keyDate(k).getDay()], value: faturamentoNoPeriodo(k, k), title: fmtKey(k), hl: i === 0 }); }
     const baixo = state.produtos.filter(p => p.ativo && p.estoque <= p.estoqueMin).sort((a, b) => a.estoque - b.estoque);
     const ultimas = state.vendas.slice(-6).reverse();
     const osAt = state.os.filter(osAtiva);
@@ -941,7 +978,7 @@ ACT.limparExemplo = async () => {
 };
 
 // ===================== PDV (VENDER) =====================
-const newCart = () => ({ itens: [], clienteId: null, desconto: 0, osId: null, orcId: null });
+const newCart = () => ({ itens: [], clienteId: null, desconto: 0, osId: null, orcId: null, trocaId: null });
 let pdv = newCart();
 const pdvUI = { busca: '', cat: 'Todas' };
 const lineTotal = i => i.preco * i.qtd - (i.desc || 0);
@@ -982,6 +1019,7 @@ function pdvCart() {
   const c = pdv.clienteId ? cliById(pdv.clienteId) : null;
   const os = pdv.osId ? state.os.find(o => o.id === pdv.osId) : null;
   return `<div class="cart-head"><div class="cart-client" data-act="pdvCliente"><span class="avatar">${c ? esc(initials(c.nome)) : icon('users').replace('class="i"', 'class="i" style="width:16px;height:16px"')}</span><div style="min-width:0"><b>${c ? esc(c.nome) : 'Consumidor final'}</b><small>${c ? (saldoFiado(c.id) > 0 ? 'Deve ' + brl(saldoFiado(c.id)) + ' no crediário' : esc(c.telefone || 'Cliente')) : 'Clique para escolher o cliente (F6)'}</small></div></div>${os ? `<span class="os-tag">OS nº ${pad(os.num, 4)}</span>` : ''}${pdv.orcId ? `<span class="os-tag">Orçamento nº ${pad(pdv.orcId, 4)}</span>` : ''}</div>
+  ${pdv.trocaId ? `<div class="alert">Venda de substituição da troca nº ${pad(state.devolucoes.find(d => d.id === pdv.trocaId)?.vendaNum || 0, 6)}</div>` : ''}
   <div class="cart-lines">${pdv.itens.length ? pdv.itens.map(i => `<div class="cart-line${i.key === cartNovo ? ' novo' : ''}">
       <div class="cl-info">${i.prodId && prodById(i.prodId) ? fotoTag(prodById(i.prodId).foto, 'cart') : ''}<div><div class="cl-name" data-act="cartEdit" data-key="${i.key}" title="Clique para editar preço, quantidade ou desconto">${esc(i.nome)}</div>
       <div class="cl-sub">${brl(i.preco)}${i.qtd > 1 ? ' × ' + i.qtd : ''}${i.desc ? ` · <span class="pos">−${brl(i.desc)}</span>` : ''}</div>
@@ -1271,7 +1309,7 @@ function concluirVenda() {
     }),
     subtotal: t.subtotal, descItens: t.descItens, desconto: t.desconto, total: t.total,
     pagamentos: pay.lista.map(p => ({ ...p })), troco: pago - t.total,
-    clienteId: pdv.clienteId, userId: user.id, caixaId: cx.id, status: 'ok', osId: pdv.osId, orcId: pdv.orcId,
+    clienteId: pdv.clienteId, userId: user.id, caixaId: cx.id, status: 'ok', osId: pdv.osId, orcId: pdv.orcId, trocaId: pdv.trocaId,
     garantiaDias: os ? os.garantiaDias : state.config.garantiaVenda,
   };
   v.itens.forEach(i => { if (i.prodId) { const p = prodById(i.prodId); if (p) addMov(p, 'venda', -i.qtd, i.imei ? 'IMEI ' + i.imei : '', 'Venda nº ' + pad(v.num, 6)); } });
@@ -1315,17 +1353,30 @@ ACT.whatsVenda = el => { const v = state.vendas.find(x => x.id === +el.dataset.i
 function caixaResumo(c) {
   const vendas = state.vendas.filter(v => v.caixaId === c.id && v.status === 'ok');
   const f = { dinheiro: 0, pix: 0, debito: 0, credito: 0, crediario: 0 };
-  vendas.forEach(v => { v.pagamentos.forEach(p => { f[p.forma] += p.valor; }); f.dinheiro -= v.troco || 0; });
+  const antecipado = { debito: 0, credito: 0 };
+  vendas.forEach(v => { v.pagamentos.forEach(p => {
+    f[p.forma] += p.valor;
+    if (p.forma === 'credito') antecipado.credito += Math.max(0, (p.cobrado || p.valor) - p.valor);
+  }); f.dinheiro -= v.troco || 0; });
   let sup = 0, sang = 0, est = 0; const rec = { dinheiro: 0, pix: 0, debito: 0, credito: 0 };
   c.movs.forEach(m => { if (m.tipo === 'suprimento') sup += m.valor; else if (m.tipo === 'sangria') sang += m.valor; else if (m.tipo === 'estorno') est += m.valor; else if (m.tipo === 'recebimento') rec[m.forma] += m.valor; });
-  const esperado = { dinheiro: c.fundo + f.dinheiro + rec.dinheiro + sup - sang - est, pix: f.pix + rec.pix, debito: f.debito + rec.debito, credito: f.credito + rec.credito };
-  return { vendas, nVendas: vendas.length, totalVendas: sum(vendas, v => v.total), vendasForma: f, rec, recTotal: sum(Object.values(rec)), sup, sang, est, esperado };
+  const devolucoes = state.devolucoes.filter(d => d.caixaId === c.id);
+  const devolvido = Object.fromEntries(Object.keys(f).map(forma => [
+    forma, sum(devolucoes, d => sum(d.pagamentos.filter(p => p.forma === forma), p => p.valor)),
+  ]));
+  const esperado = { dinheiro: c.fundo + f.dinheiro + rec.dinheiro + sup - sang - est - devolvido.dinheiro,
+    pix: f.pix + rec.pix - devolvido.pix, debito: f.debito + rec.debito - devolvido.debito,
+    credito: f.credito + rec.credito + antecipado.credito - devolvido.credito };
+  return { vendas, nVendas: vendas.length, totalVendas: sum(vendas, v => v.total) - sum(devolucoes, d => d.total), vendasForma: f, rec, recTotal: sum(Object.values(rec)), sup, sang, est, esperado };
 }
 const MOVCX = { suprimento: ['Suprimento', 'blue'], sangria: ['Sangria', 'orange'], estorno: ['Estorno', 'red'], recebimento: ['Receb. crediário', 'green'] };
 function caixaMovsTable(c) {
   const rows = [{ data: c.abertura, html: `<td>${fmtH(c.abertura)}</td><td>${badge('Abertura', 'gray')}</td><td>Fundo de troco</td><td>Dinheiro</td><td class="right num">${brl(c.fundo)}</td>` }];
   state.vendas.filter(v => v.caixaId === c.id).forEach(v => rows.push({ data: v.data, act: `data-act="vendaDet" data-id="${v.id}"`, html: `<td>${fmtH(v.data)}</td><td>${v.status === 'ok' ? badge('Venda', 'gray') : badge('Cancelada', 'red')}</td><td>Nº ${pad(v.num, 6)}${v.clienteId ? ' · ' + esc((cliById(v.clienteId) || {}).nome || '') : ''}</td><td>${v.pagamentos.map(p => FORMAS[p.forma]).join(' + ')}</td><td class="right num">${brl(v.total)}</td>` }));
   c.movs.forEach(m => rows.push({ data: m.data, html: `<td>${fmtH(m.data)}</td><td>${badge(...MOVCX[m.tipo])}</td><td>${esc(m.obs || '')}</td><td>${FORMAS[m.forma || 'dinheiro']}</td><td class="right num ${m.tipo === 'sangria' || m.tipo === 'estorno' ? 'neg' : ''}">${m.tipo === 'sangria' || m.tipo === 'estorno' ? '−' : ''}${brl(m.valor)}</td>` }));
+  state.devolucoes.filter(d => d.caixaId === c.id).forEach(d => rows.push({ data: d.data,
+    act: `data-act="vendaDet" data-id="${d.vendaId}"`,
+    html: `<td>${fmtH(d.data)}</td><td>${badge('Devolução', 'red')}</td><td>Venda nº ${pad(d.vendaNum, 6)}</td><td>${d.pagamentos.map(p => FORMAS[p.forma]).join(' + ')}</td><td class="right num neg">−${brl(d.total)}</td>` }));
   rows.sort((a, b) => b.data.localeCompare(a.data));
   return `<div class="tbl-wrap"><table class="t"><thead><tr><th>Hora</th><th>Tipo</th><th>Descrição</th><th>Forma</th><th class="right">Valor</th></tr></thead><tbody>${rows.map(r => `<tr ${r.act ? 'class="click" ' + r.act : ''}>${r.html}</tr>`).join('')}</tbody></table></div>`;
 }
@@ -1339,13 +1390,13 @@ VIEWS.caixa = {
       const r = caixaResumo(c);
       top = `<div class="toolbar"><div><b>Caixa nº ${c.id}</b> <span class="muted">· aberto em ${fmtDT(c.abertura)} por ${esc((userById(c.userId) || {}).nome || '-')}</span></div><div class="sp"></div>
         <button class="btn" data-act="caixaMov" data-tipo="suprimento">+ Suprimento</button><button class="btn" data-act="caixaMov" data-tipo="sangria">− Sangria</button>
-        <button class="btn" data-act="printCaixa" data-id="${c.id}">Imprimir parcial</button><button class="btn dark" data-act="fecharCaixaModal">Fechar caixa</button></div>
+        ${isAdmin() ? `<button class="btn" data-act="conciliarCaixa" data-id="${c.id}">Conciliar Pix e cartões</button>` : ''}<button class="btn" data-act="printCaixa" data-id="${c.id}">Imprimir parcial</button><button class="btn dark" data-act="fecharCaixaModal">Fechar caixa</button></div>
       <div class="grid g4">${kpi('Dinheiro na gaveta', brl(r.esperado.dinheiro), 'Fundo de troco ' + brl(c.fundo), 'dark')}${kpi('Pix', brl(r.esperado.pix))}${kpi('Cartão de débito', brl(r.esperado.debito))}${kpi('Cartão de crédito', brl(r.esperado.credito))}</div>
       <div class="grid g4 mt">${kpi('Vendas neste caixa', r.nVendas, 'Total ' + brl(r.totalVendas))}${kpi('Vendido no crediário', brl(r.vendasForma.crediario), 'Não entra na gaveta')}${kpi('Recebido de crediário', brl(r.recTotal))}${kpi('Sangrias / suprimentos', brl(r.sang + r.est), 'Suprimentos ' + brl(r.sup))}</div>
       <div class="card mt"><div class="card-h"><h3>Movimentações deste caixa</h3></div>${caixaMovsTable(c)}</div>`;
     }
     return top + `<div class="card mt"><div class="card-h"><h3>Caixas anteriores</h3></div>${hist.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Nº</th><th>Abertura</th><th>Fechamento</th><th>Operador</th><th class="right">Vendas</th><th class="right">Dinheiro esperado</th><th class="right">Contado</th><th class="right">Diferença</th><th></th></tr></thead><tbody>
-      ${hist.map(x => { const d = (x.contado ? x.contado.dinheiro : 0) - (x.esperado ? x.esperado.dinheiro : 0); return `<tr><td>${x.id}</td><td>${fmtDT(x.abertura)}</td><td>${fmtDT(x.fechamento)}</td><td>${esc((userById(x.userId) || {}).nome || '-')}</td><td class="right num">${brl(caixaResumo(x).totalVendas)}</td><td class="right num">${brl(x.esperado ? x.esperado.dinheiro : 0)}</td><td class="right num">${brl(x.contado ? x.contado.dinheiro : 0)}</td><td class="right num ${d > 0 ? 'pos' : d < 0 ? 'neg' : ''}">${d > 0 ? '+' : ''}${brl(d)}</td><td class="right"><button class="btn sm" data-act="printCaixa" data-id="${x.id}">Imprimir</button></td></tr>`; }).join('')}
+      ${hist.map(x => { const d = (x.contado ? x.contado.dinheiro : 0) - (x.esperado ? x.esperado.dinheiro : 0); return `<tr><td>${x.id}</td><td>${fmtDT(x.abertura)}</td><td>${fmtDT(x.fechamento)}</td><td>${esc((userById(x.userId) || {}).nome || '-')}</td><td class="right num">${brl(caixaResumo(x).totalVendas)}</td><td class="right num">${brl(x.esperado ? x.esperado.dinheiro : 0)}</td><td class="right num">${brl(x.contado ? x.contado.dinheiro : 0)}</td><td class="right num ${d > 0 ? 'pos' : d < 0 ? 'neg' : ''}">${d > 0 ? '+' : ''}${brl(d)}</td><td class="right">${isAdmin() ? `<button class="btn sm" data-act="conciliarCaixa" data-id="${x.id}">Conciliar</button>` : ''}<button class="btn sm" data-act="printCaixa" data-id="${x.id}">Imprimir</button></td></tr>`; }).join('')}
     </tbody></table></div>` : '<div class="empty">Nenhum caixa fechado ainda.</div>'}</div>`;
   }
 };
@@ -1370,26 +1421,78 @@ FORMS.caixaMov = f => {
   c.movs.push({ tipo, valor: v, forma: 'dinheiro', obs: f.obs.value.trim() || (tipo === 'sangria' ? 'Sangria' : 'Suprimento'), data: nowISO(), userId: user.id });
   save(); closeModal(); toast(tipo === 'sangria' ? 'Sangria registrada' : 'Suprimento registrado', 'ok'); render();
 };
-ACT.fecharCaixaModal = () => {
-  const c = caixaAberto(); const r = caixaResumo(c); const fs = ['dinheiro', 'pix', 'debito', 'credito'];
-  openModal({ title: 'Fechar caixa', size: 'md', html: `<form data-form="fecharCaixa"><div class="modal-b"><p class="muted">Conte o dinheiro da gaveta e confira o extrato do Pix e o relatório da maquininha.</p>
-    <table class="t"><thead><tr><th>Forma</th><th class="right">Esperado</th><th class="right" style="width:150px">Conferido</th><th class="right">Diferença</th></tr></thead><tbody>
-    ${fs.map(k => `<tr><td>${FORMAS[k]}</td><td class="right num">${brl(r.esperado[k])}</td><td><input class="money" name="${k}" data-in="fcCalc" data-esp="${r.esperado[k]}" inputmode="decimal" autocomplete="off" value="${k === 'dinheiro' ? '' : moneyIn(r.esperado[k])}" placeholder="${moneyIn(r.esperado[k])}" ${k === 'dinheiro' ? 'autofocus' : ''}></td><td class="right num" id="fc-d-${k}">—</td></tr>`).join('')}
-    </tbody></table><div class="form-grid mt">${fld('Observações do fechamento', 'obs', '', 'c12')}</div></div>${foot('Fechar caixa')}</form>`,
-    onOpen: bg => $$('[data-in=fcCalc]', bg).forEach(el => IN.fcCalc(el))
-  });
+const MEIOS_CONCILIACAO = ['pix', 'debito', 'credito'];
+function conciliacaoCampos(c, esperado) {
+  return `<div class="tbl-wrap"><table class="t"><thead><tr><th>Forma</th><th>Esperado</th><th>Recebido líquido</th><th>Taxas</th><th>Pendente</th><th>Situação</th></tr></thead><tbody>
+  ${MEIOS_CONCILIACAO.map(forma => {
+    const registro = c.conciliacao?.[forma];
+    return `<tr data-conciliacao="${forma}" data-esperado="${esperado[forma]}"><td>${FORMAS[forma]}</td><td>${brl(esperado[forma])}</td>
+    ${[['recebido', 'Recebido líquido'], ['taxas', 'Taxas'], ['pendente', 'Pendente']].map(([campo, label]) =>
+      `<td><input aria-label="${label} ${FORMAS[forma]}" name="${forma}_${campo}" inputmode="decimal" data-in="conciliacao" value="${registro ? moneyIn(registro[campo]) : ''}" placeholder="—"></td>`).join('')}
+    <td data-conciliacao-estado>Não conferido</td></tr>`;
+  }).join('')}</tbody></table></div>`;
+}
+function lerConciliacaoLinha(row) {
+  const campos = $$('input', row).map(el => el.value.trim());
+  if (campos.every(v => !v)) return null;
+  if (campos.some(v => v && !/^-?(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{1,2})?$|^-?\d+\.\d{1,2}$/.test(v))) return false;
+  const [recebido, taxas, pendente] = campos.map(parseMoney);
+  if (![recebido, taxas, pendente].every(Number.isSafeInteger) || taxas < 0 || pendente < 0) return false;
+  const esperado = +row.dataset.esperado;
+  return { recebido, taxas, pendente, esperado, diferenca: recebido + taxas + pendente - esperado };
+}
+function conciliacaoTexto(r) {
+  if (r === false) return 'Valor inválido';
+  if (!r) return 'Não conferido';
+  if (r.diferenca) return 'Diferença ' + brl(r.diferenca) + (r.pendente ? ' · Pendente' : '');
+  return r.pendente ? 'Recebimento pendente' : 'Conferido';
+}
+IN.conciliacao = el => {
+  const row = el.closest('[data-conciliacao]');
+  $('[data-conciliacao-estado]', row).textContent = conciliacaoTexto(lerConciliacaoLinha(row));
 };
-IN.fcCalc = el => {
-  const d = $('#fc-d-' + el.name); if (!d) return;
-  if (el.value.trim() === '') { d.textContent = '—'; d.className = 'right num'; return; }
-  const diff = parseMoney(el.value) - +el.dataset.esp;
-  d.textContent = (diff > 0 ? '+' : '') + brl(diff); d.className = 'right num ' + (diff > 0 ? 'pos' : diff < 0 ? 'neg' : '');
+function lerConciliacao(f) {
+  const linhas = $$('[data-conciliacao]', f).map(row => [row.dataset.conciliacao, lerConciliacaoLinha(row)]);
+  return linhas.some(([, r]) => r === false) ? null : Object.fromEntries(linhas);
+}
+function conciliacaoAbrir(c, fechar) {
+  const esperado = c.status === 'fechado' ? c.esperado || caixaResumo(c).esperado : caixaResumo(c).esperado;
+  openModal({ title: fechar ? 'Fechar caixa' : 'Conciliação de Pix e cartões', size: 'lg',
+    html: `<form data-form="${fechar ? 'fecharCaixa' : 'conciliacaoCaixa'}" data-id="${c.id}"><div class="modal-b">
+      <p class="muted">Use o extrato e o relatório da maquininha. Deixe a linha em branco se ainda não conferiu. Registre o valor líquido recebido, taxas descontadas e a parcela prevista que ainda falta receber.</p>
+      ${fechar ? `<div class="form-grid">${moneyFld('Dinheiro contado *', 'dinheiro', 0, 'c6', 'required autofocus')}<p class="muted c6">Esperado na gaveta ${brl(esperado.dinheiro)}</p></div>` : ''}
+      ${conciliacaoCampos(c, esperado)}
+      ${fechar ? `<div class="form-grid mt">${fld('Observações do fechamento', 'obs', '', 'c12')}</div>` : ''}
+    </div>${foot(fechar ? 'Fechar caixa' : 'Salvar conciliação')}</form>`,
+    onOpen: bg => $$('[data-conciliacao]', bg).forEach(row => IN.conciliacao($('input', row))),
+  });
+}
+ACT.fecharCaixaModal = () => { const c = caixaAberto(); if (c) conciliacaoAbrir(c, true); };
+ACT.conciliarCaixa = el => {
+  const caixa = state.caixas.find(c => c.id === +el.dataset.id);
+  if (caixa && isAdmin()) conciliacaoAbrir(caixa, false);
+};
+FORMS.conciliacaoCaixa = f => {
+  const c = state.caixas.find(c => c.id === +f.dataset.id);
+  const conciliacao = lerConciliacao(f);
+  if (!c || !isAdmin()) return;
+  if (!conciliacao) return toast('Confira os valores da conciliação.', 'warn');
+  Object.assign(c, { conciliacao, conciliadoEm: nowISO(), conciliadoPor: user.id });
+  save(); closeModal(); render(); toast('Conciliação registrada.', 'ok');
 };
 FORMS.fecharCaixa = f => {
-  const c = caixaAberto(); const d = formData(f); const r = caixaResumo(c);
-  if (!d.dinheiro.trim()) return toast('Informe o dinheiro contado na gaveta', 'warn');
-  const contado = {}; ['dinheiro', 'pix', 'debito', 'credito'].forEach(k => { contado[k] = d[k].trim() === '' ? r.esperado[k] : parseMoney(d[k]); });
-  Object.assign(c, { contado, esperado: r.esperado, fechamento: nowISO(), fechadoPor: user.id, obsFech: d.obs, status: 'fechado' });
+  const c = caixaAberto(); const d = formData(f);
+  if (!c || c.id !== +f.dataset.id) return toast('Este caixa não está mais aberto.', 'warn');
+  const r = caixaResumo(c);
+  if (!/^\d+(?:[,.]\d{1,2})?$/.test(d.dinheiro.trim())) return toast('Informe o dinheiro contado na gaveta', 'warn');
+  const conciliacao = lerConciliacao(f);
+  if (!conciliacao) return toast('Confira os valores da conciliação.', 'warn');
+  if (MEIOS_CONCILIACAO.some(k => conciliacao[k] && conciliacao[k].esperado !== r.esperado[k])) {
+    return toast('Os totais do caixa mudaram. Reabra o fechamento para conferir.', 'warn');
+  }
+  const contado = { dinheiro: parseMoney(d.dinheiro), ...Object.fromEntries(MEIOS_CONCILIACAO.map(k => [k, conciliacao[k]?.recebido ?? null])) };
+  Object.assign(c, { contado, esperado: r.esperado, conciliacao, conciliadoEm: nowISO(), conciliadoPor: user.id,
+    fechamento: nowISO(), fechadoPor: user.id, obsFech: d.obs, status: 'fechado' });
   save(); closeModal(); render();
   openModal({ title: 'Caixa fechado', size: 'sm', html: `<div class="modal-b center"><div class="ok-ico">✓</div><h2>Caixa nº ${c.id} fechado</h2><p class="muted">Vendas: ${brl(r.totalVendas)} · Dinheiro conferido: ${brl(contado.dinheiro)}</p></div><div class="modal-f col"><button class="btn primary" data-act="printCaixa" data-id="${c.id}">Imprimir relatório de fechamento</button><button class="btn" data-act="closeModal">OK</button></div>` });
 };
@@ -1402,7 +1505,12 @@ function caixaRelHTML(c) {
   ${Object.keys(FORMAS).map(k => `<div class="row"><span>&nbsp; ${FORMAS[k]}</span><span>${brl(k === 'dinheiro' ? r.vendasForma.dinheiro : r.vendasForma[k])}</span></div>`).join('')}
   <div class="row"><span>Receb. crediário</span><span>${brl(r.recTotal)}</span></div><div class="row"><span>Fundo de troco</span><span>${brl(c.fundo)}</span></div>
   <div class="row"><span>Suprimentos</span><span>${brl(r.sup)}</span></div><div class="row"><span>Sangrias/estornos</span><span>-${brl(r.sang + r.est)}</span></div><div class="hr"></div>
-  <div class="b">CONFERÊNCIA</div>${fs.map(k => `<div class="row"><span>${FORMAS[k]}</span><span>esp. ${brl(r.esperado[k])}${c.contado ? ` | cont. ${brl(c.contado[k])}` : ''}</span></div>`).join('')}
+  <div class="b">CONFERÊNCIA</div>${fs.map(k => {
+    const conf = c.conciliacao?.[k]; const esp = c.esperado?.[k] ?? r.esperado[k];
+    const detalhes = conf ? `${conciliacaoTexto(conf)} · líquido ${brl(conf.recebido)} · taxas ${brl(conf.taxas)} · pendente ${brl(conf.pendente)}` :
+      k === 'dinheiro' && c.contado ? 'Contado ' + brl(c.contado.dinheiro) : 'Não conferido';
+    return `<div class="row"><span>${FORMAS[k]}</span><span>esp. ${brl(esp)}</span></div><div>${detalhes}</div>`;
+  }).join('')}
   ${c.contado ? `<div class="row b"><span>Diferença dinheiro</span><span>${brl(c.contado.dinheiro - r.esperado.dinheiro)}</span></div>` : ''}
   ${c.obsFech ? `<div>Obs: ${esc(c.obsFech)}</div>` : ''}<div class="hr"></div><div class="b">ITENS VENDIDOS</div>
   ${Object.entries(prods).map(([n, q]) => `<div class="row"><span>${esc(n)}</span><span>${q}</span></div>`).join('') || '<div>Nenhum</div>'}
@@ -2035,7 +2143,8 @@ function osNovo(clienteId = null) {
 ACT.osAbrir = el => { const o = state.os.find(x => x.id === +el.dataset.id); if (!o) return; osDraft = clone(o); osModal(); };
 function osModal() {
   [ph3d.rx, ph3d.ry] = PH_VIEWS.front;
-  const sessao = osSessao = { fotos: new Map(), abort: new AbortController(), ocupado: '', usb: null, baseFotos: Object.fromEntries(Object.keys(OS_FASES).map(f => [f, osFotos(osDraft, f)])) };
+  const sessao = osSessao = { fotos: new Map(), abort: new AbortController(), ocupado: '', usb: null,
+    baseStatus: osDraft.status, baseFotos: Object.fromEntries(Object.keys(OS_FASES).map(f => [f, osFotos(osDraft, f)])) };
   openModal({
     title: osDraft.id ? `Ordem de serviço nº ${pad(osDraft.num, 4)}` : 'Nova ordem de serviço', size: 'xl',
     html: `<div class="modal-b" id="os-body">${osBody()}</div><div class="modal-f" id="os-foot">${osFooter()}</div>`,
@@ -2353,7 +2462,7 @@ function osBody() {
 function osFooter() {
   const o = osDraft;
   const ocupado = osSessao?.ocupado;
-  return `${o.id ? `<button class="btn" data-act="osDocs" ${ocupado ? 'disabled' : ''}>${icon('doc').replace('class="i"', 'class="i" style="width:16px;height:16px"')} Imprimir documentos</button><button class="btn" data-act="osWhats" ${ocupado ? 'disabled' : ''}>Avisar no WhatsApp</button>` : ''}<div class="sp"></div><button class="btn" data-act="closeModal">Fechar</button>${o.id && osAtiva(o) ? `<button class="btn ok" data-act="osCobrar" ${ocupado ? 'disabled' : ''}>Cobrar e entregar</button>` : ''}<button class="btn primary" data-act="osSalvar" ${ocupado ? 'disabled' : ''}>${ocupado || (o.id ? 'Salvar' : 'Abrir OS')}</button>`;
+  return `${o.id ? `<button class="btn" data-act="osDocs" ${ocupado ? 'disabled' : ''}>${icon('doc').replace('class="i"', 'class="i" style="width:16px;height:16px"')} Imprimir documentos</button><button class="btn" data-act="osWhats" ${ocupado ? 'disabled' : ''}>Avisar no WhatsApp</button>${isAdmin() && srv.on ? `<button class="btn" data-act="osPortal" ${ocupado ? 'disabled' : ''}>Link do cliente</button>` : ''}` : ''}<div class="sp"></div><button class="btn" data-act="closeModal">Fechar</button>${o.id && osAtiva(o) ? `<button class="btn ok" data-act="osCobrar" ${ocupado ? 'disabled' : ''}>Cobrar e entregar</button>` : ''}<button class="btn primary" data-act="osSalvar" ${ocupado ? 'disabled' : ''}>${ocupado || (o.id ? 'Salvar' : 'Abrir OS')}</button>`;
 }
 function osSync() {
   const b = $('#os-body'); if (!b) return;
@@ -2564,12 +2673,17 @@ function osPersist() {
     const idx = state.os.findIndex(x => x.id === o.id); const old = state.os[idx];
     if (!old) { toast('Esta OS saiu da lista. Abra novamente antes de salvar.', 'warn'); return null; }
     if (osSessao) o.fotos = osJuntarFotos(o, old, osSessao.baseFotos);
+    if (osSessao && o.status === osSessao.baseStatus) o.status = old.status;
+    o.historico = [...(old.historico || [])];
     if (old.status !== o.status) { o.historico.push({ data: nowISO(), status: o.status, userId: user.id }); if (o.status === 'Entregue' && !o.entregueEm) o.entregueEm = nowISO(); }
     saved = clone(o); state.os[idx] = saved;
   }
   if (saved.diagId) { const d = (state.diagnosticos || []).find(x => x.id === saved.diagId); if (d) d.osId = saved.id; }
   osDraft = clone(saved);
-  if (osSessao) osSessao.baseFotos = Object.fromEntries(Object.keys(OS_FASES).map(f => [f, osFotos(saved, f)]));
+  if (osSessao) {
+    osSessao.baseStatus = saved.status;
+    osSessao.baseFotos = Object.fromEntries(Object.keys(OS_FASES).map(f => [f, osFotos(saved, f)]));
+  }
   save(); return saved;
 }
 ACT.osSalvar = () => {
@@ -2586,6 +2700,49 @@ ACT.osWhats = () => { const o = osPersist(); if (!o) return; osRerender(); osRev
 ACT.osPrintId = el => printHTML(osPrintHTML(state.os.find(o => o.id === +el.dataset.id)), 'a4');
 ACT.osCupomId = el => printHTML(osCupomHTML(state.os.find(o => o.id === +el.dataset.id)));
 ACT.osWhatsId = el => osRevisarWhats(state.os.find(x => x.id === +el.dataset.id));
+ACT.osPortal = () => {
+  const osId = osDraft.id;
+  const portal = state.portaisOS.find(p => p.osId === osId && p.expira > nowISO());
+  openModal({ title: 'Link de acompanhamento', size: 'sm', html: `<div class="modal-b">
+    <p>O link mostra o andamento e o orçamento e vale por 30 dias. Para aceitar respostas, salve a OS como <b>Aguardando aprovação</b>.</p>
+    ${portal?.decisao ? `<p>Última resposta do cliente: <b>${portal.decisao.tipo === 'aprovar' ? 'Aprovado' : 'Recusado'}</b> em ${fmtDT(portal.decisao.data)}.</p>` : ''}
+    ${portal ? '<p>Gerar outro link invalida o anterior.</p>' : ''}</div>
+    <div class="modal-f">${portal ? `<button class="btn link-danger" data-act="osRevogarPortal" data-id="${osId}">Revogar link</button>` : ''}
+    <button class="btn primary" data-act="osGerarPortal" data-id="${osId}">Salvar OS e gerar link</button></div>` });
+};
+ACT.osGerarPortal = async el => {
+  const o = osPersist();
+  if (!o || o.id !== +el.dataset.id) return;
+  el.disabled = true;
+  try {
+    const { url, acesso } = await operarLoja('os-link', { osId: o.id }, true);
+    const telefone = cliById(o.clienteId)?.telefone;
+    closeModal();
+    openModal({ title: 'Link do cliente', size: 'sm', html: `<div class="modal-b">
+      <p>Acesso: ${esc(acesso)}.</p><input aria-label="Link do cliente" id="os-link-gerado" readonly value="${esc(url)}">
+      </div><div class="modal-f"><button class="btn" data-act="copiarPortal">Copiar link</button>
+      ${telefone && acesso !== 'somente neste PC' ? `<button class="btn primary" data-act="whatsPortal" data-id="${o.id}">Abrir no WhatsApp</button>` : ''}
+      <button class="btn" data-act="closeModal">Fechar</button></div>` });
+  } catch (e) { toast(e.message, 'warn'); } finally { el.disabled = false; }
+};
+ACT.copiarPortal = async () => {
+  const campo = $('#os-link-gerado');
+  campo.select();
+  try { await navigator.clipboard.writeText(campo.value); toast('Link copiado.', 'ok'); }
+  catch { toast('Link selecionado. Use Ctrl+C para copiar.', 'warn'); }
+};
+ACT.whatsPortal = el => {
+  const o = osById(+el.dataset.id);
+  const telefone = o && cliById(o.clienteId)?.telefone;
+  if (telefone) whats(telefone, `Acompanhe a ordem de serviço nº ${pad(o.num, 4)}: ${$('#os-link-gerado').value}`);
+};
+ACT.osRevogarPortal = async el => {
+  if (!await confirmDialog('Revogar o link do cliente?', { ok: 'Revogar' })) return;
+  try {
+    await operarLoja('os-link/revogar', { osId: +el.dataset.id }, true);
+    closeModal(); toast('Link revogado.', 'ok');
+  } catch (e) { toast(e.message, 'warn'); }
+};
 function osRevisarWhats(o) {
   const c = o && cliById(o.clienteId);
   if (!c?.telefone) return toast('Cadastre o telefone do cliente primeiro.', 'warn');
@@ -2763,6 +2920,61 @@ ACT.exportVendas = () => {
   download(`vendas-${vendUI.de}-a-${vendUI.ate}.csv`, toCSV(rows));
 };
 ACT.vendaDet = el => vendaDetalhe(+el.dataset.id);
+const devolucoesDaVenda = id => state.devolucoes.filter(d => d.vendaId === id);
+function devolucoesResumo(id) {
+  return devolucoesDaVenda(id).map(d => {
+    const troca = d.tipo === 'troca';
+    const nova = troca && state.vendas.find(v => v.trocaId === d.id && v.status === 'ok');
+    return `<div class="list-item"><div class="grow"><b>${troca ? 'Troca' : 'Devolução'} de ${fmtDT(d.data)}</b>
+    <small>${esc(d.motivo)} · ${d.itens.map(i => `${i.qtd} × ${esc(i.nome)}`).join(', ')}</small>
+    <small>${d.pagamentos.map(p => `${FORMAS[p.forma]} ${brl(p.valor)}`).join(' · ')}</small></div><b>${brl(d.total)}</b>
+    ${nova ? `<button class="btn sm" data-act="vendaDet" data-id="${nova.id}">Venda da troca nº ${pad(nova.num, 6)}</button>` :
+      troca && isAdmin() ? `<button class="btn sm" data-act="venderTroca" data-id="${d.id}">Abrir venda da troca</button>` : ''}</div>`;
+  }).join('');
+}
+ACT.venderTroca = el => {
+  if (!isAdmin()) return;
+  const troca = state.devolucoes.find(d => d.id === el.dataset.id && d.tipo === 'troca');
+  const venda = troca && state.vendas.find(v => v.id === troca.vendaId);
+  if (!venda || state.vendas.some(v => v.status === 'ok' && v.trocaId === troca.id)) return toast('A troca já tem uma venda vinculada.', 'warn');
+  if (pdv.itens.length || pdv.osId || pdv.orcId) return toast('Conclua o carrinho atual antes de lançar a venda da troca.', 'warn');
+  pdv = { ...newCart(), trocaId: troca.id, clienteId: venda.clienteId };
+  closeAllModals(); view = 'pdv'; render(); toast('Selecione os produtos de substituição e finalize a nova venda.', 'ok');
+};
+ACT.devolverItens = async el => {
+  const vendaId = +el.dataset.id;
+  el.disabled = true;
+  try {
+    const { itens } = await operarLoja('devolucao/itens', { vendaId });
+    const disponiveis = itens.filter(i => i.qtd > i.devolvido);
+    if (!disponiveis.length) return toast('Todos os itens desta venda já foram devolvidos.', 'warn');
+    openModal({ title: 'Devolver itens da venda', size: 'lg', html: `<form data-form="devolucao" data-id="${vendaId}" data-operacao="${idOperacao()}">
+      <div class="modal-b"><p>Selecione as quantidades e marque quais unidades voltarão ao estoque.</p>
+      <div class="tbl-wrap"><table class="t"><thead><tr><th>Item</th><th>Disponível</th><th>Devolver</th><th>Repor estoque</th></tr></thead><tbody>
+      ${disponiveis.map(i => `<tr data-indice="${i.indice}"><td>${esc(i.nome)}</td><td>${i.qtd - i.devolvido}</td><td><input aria-label="Quantidade de ${esc(i.nome)}" name="quantidade" type="number" min="0" max="${i.qtd - i.devolvido}" step="1" value="0"></td>
+        <td><input aria-label="Repor ${esc(i.nome)} no estoque" name="repor" type="checkbox" ${i.produto ? 'checked' : 'disabled'}></td></tr>`).join('')}
+      </tbody></table></div>
+      <div class="form-grid">${sel('Operação', 'tipo', [['devolucao', 'Devolução'], ['troca', 'Troca com nova venda']], 'devolucao', 'c4')}
+      ${fld('Motivo *', 'motivo', '', 'c8', 'maxlength="200" required')}</div>
+      <p class="hint">O estorno é registrado no PDV. Na troca, faça também a nova venda vinculada. Confirme os movimentos no banco ou na maquininha.</p>
+      </div>${foot('Revisar devolução')}</form>` });
+  } catch (e) { toast(e.message, 'warn'); } finally { el.disabled = false; }
+};
+FORMS.devolucao = async f => {
+  const itens = $$('tr[data-indice]', f).map(row => ({ indice: +row.dataset.indice,
+    qtd: +$('[name="quantidade"]', row).value, repor: $('[name="repor"]', row).checked })).filter(i => i.qtd > 0);
+  const pedido = { vendaId: +f.dataset.id, id: f.dataset.operacao, itens, motivo: f.motivo.value.trim(), tipo: f.tipo.value };
+  const botao = $('button[type="submit"], .btn.primary', f);
+  botao.disabled = true;
+  try {
+    const previa = await operarLoja('devolucao/previa', pedido);
+    const texto = previa.pagamentos.map(p => `${FORMAS[p.forma]} ${brl(p.valor)}`).join(' · ');
+    if (!await confirmDialog(`Registrar devolução de ${brl(previa.total)}?${texto ? ' Meios: ' + texto : ''}`, { ok: 'Registrar devolução' })) return;
+    const { registro } = await operarLoja('devolucao', { ...pedido, totalConfirmado: previa.total, formasConfirmadas: previa.pagamentos }, true);
+    closeAllModals(); render(); toast(registro.tipo === 'troca' ? 'Retorno da troca registrado.' : 'Devolução registrada.', 'ok');
+    if (registro.tipo === 'troca') ACT.venderTroca({ dataset: { id: registro.id } });
+  } catch (e) { toast(e.message, 'warn'); } finally { botao.disabled = false; }
+};
 function vendaDetalhe(id) {
   const v = state.vendas.find(x => x.id === id); const c = v.clienteId ? cliById(v.clienteId) : null;
   openModal({ title: `Venda nº ${pad(v.num, 6)} ${v.status === 'ok' ? '' : badge('Cancelada', 'red')}`, size: 'lg', html: `<div class="modal-b">
@@ -2773,10 +2985,12 @@ function vendaDetalhe(id) {
     </tbody><tfoot>${v.desconto ? `<tr><td colspan="4">Desconto na venda</td><td class="right num">−${brl(v.desconto)}</td></tr>` : ''}<tr><td colspan="4">Total</td><td class="right num">${brl(v.total)}</td></tr></tfoot></table>
     <div class="grid g2 mt"><div class="card" style="box-shadow:none;border:1px solid var(--line)"><div class="card-h"><h3>Pagamento</h3></div>${v.pagamentos.map(p => `<div class="list-item"><div class="grow">${FORMAS[p.forma]}${p.parcelas > 1 ? ` · ${p.parcelas}x` : ''}</div><b class="num">${brl(p.valor)}</b></div>`).join('')}${v.troco ? `<div class="list-item"><div class="grow">Troco</div><b class="num">${brl(v.troco)}</b></div>` : ''}</div>
     ${isAdmin() ? `<div class="card" style="box-shadow:none;border:1px solid var(--line)"><div class="card-h"><h3>Resultado</h3></div><div class="list-item"><div class="grow">Custo dos produtos</div><b class="num">${valorPrivado(brl(custoVenda(v)))}</b></div><div class="list-item"><div class="grow">Lucro bruto</div><b class="num pos">${valorPrivado(brl(v.total - custoVenda(v)))}</b></div><div class="list-item"><div class="grow">Margem</div><b>${valorPrivado(fmtPct(pct(v.total - custoVenda(v), v.total)))}</b></div></div>` : ''}</div>
-  </div><div class="modal-f"><button class="btn" data-act="printVenda" data-id="${v.id}">Imprimir comprovante</button>${garBtn(v)}${c && c.telefone ? `<button class="btn" data-act="whatsVenda" data-id="${v.id}">Enviar no WhatsApp</button>` : ''}<div class="sp"></div>${isAdmin() && v.status === 'ok' ? `<button class="btn link-danger" data-act="cancelarVenda" data-id="${v.id}">Cancelar venda</button>` : ''}<button class="btn primary" data-act="closeModal">Fechar</button></div>` });
+  ${devolucoesResumo(v.id)}
+  </div><div class="modal-f"><button class="btn" data-act="printVenda" data-id="${v.id}">Imprimir comprovante</button>${garBtn(v)}${c && c.telefone ? `<button class="btn" data-act="whatsVenda" data-id="${v.id}">Enviar no WhatsApp</button>` : ''}<div class="sp"></div>${isAdmin() && v.status === 'ok' ? `<button class="btn" data-act="devolverItens" data-id="${v.id}">Devolver itens</button>${devolucoesDaVenda(v.id).length ? '' : `<button class="btn link-danger" data-act="cancelarVenda" data-id="${v.id}">Cancelar venda</button>`}` : ''}<button class="btn primary" data-act="closeModal">Fechar</button></div>` });
 }
 ACT.cancelarVenda = async el => {
   const v = state.vendas.find(x => x.id === +el.dataset.id);
+  if (devolucoesDaVenda(v.id).length) return toast('Use a devolução por item para o saldo restante.', 'warn');
   const motivo = await promptDialog('Cancelar venda nº ' + pad(v.num, 6), 'Motivo do cancelamento *', { ok: 'Cancelar venda', danger: true });
   if (motivo === null) return;
   if (!motivo.trim()) return toast('Informe o motivo', 'warn');
@@ -2813,7 +3027,8 @@ VIEWS.financeiro = {
     const pago = sum(list.filter(d => d.pago), d => d.valor), pend = sum(list.filter(d => !d.pago), d => d.valor);
     const venc = list.filter(d => !d.pago && d.vencimento < hoje);
     const [y, m] = finUI.mes.split('-').map(Number);
-    const fat = metricas(vendasNoPeriodo(`${finUI.mes}-01`, `${finUI.mes}-31`));
+    const inicio = `${finUI.mes}-01`, fim = `${finUI.mes}-31`;
+    const fat = metricas(vendasNoPeriodo(inicio, fim), devolucoesNoPeriodo(inicio, fim));
     return tabs + `<div class="toolbar"><input type="month" value="${finUI.mes}" data-ch="finMes"><span class="muted">${MESES[m - 1]} de ${y}</span><div class="sp"></div><button class="btn primary" data-act="despesaModal">+ Nova conta / despesa</button></div>
     <div class="grid g4">${kpi('Despesas do mês', brl(pago + pend))}${kpi('Pagas', brl(pago))}${kpi('A pagar', brl(pend), venc.length ? `<span class="neg">${venc.length} vencida(s)</span>` : '')}${kpi('Lucro do mês', valorPrivado(brl(fat.lucro - pago)), valorPrivado(`Lucro bruto ${brl(fat.lucro)} − despesas pagas`), 'dark')}</div>
     <div class="card mt">${list.length ? `<table class="t"><thead><tr><th>Vencimento</th><th>Descrição</th><th>Categoria</th><th class="right">Valor</th><th>Situação</th><th></th></tr></thead><tbody>${list.map(d => `<tr><td class="${!d.pago && d.vencimento < hoje ? 'overdue' : ''}">${fmtKey(d.vencimento)}</td><td><b>${esc(d.desc)}</b>${d.obs ? `<small>${esc(d.obs)}</small>` : ''}</td><td>${esc(d.categoria)}</td><td class="right num">${brl(d.valor)}</td><td>${d.pago ? badge('Paga ' + (d.pagoEm ? fmtD(d.pagoEm) : ''), 'green') : d.vencimento < hoje ? badge('Vencida', 'red') : badge('A pagar', 'orange')}</td><td><div class="acts">${d.pago ? '' : `<button class="btn sm ok" data-act="despPagar" data-id="${d.id}">Pagar</button>`}<button class="btn sm" data-act="despesaModal" data-id="${d.id}">Editar</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nenhuma conta neste mês.</div>'}</div>`;
@@ -2866,7 +3081,8 @@ function periodoRange(p) {
   }
 }
 function relatorio(de, ate) {
-  const vs = vendasNoPeriodo(de, ate); const m = metricas(vs);
+  const vs = vendasNoPeriodo(de, ate), devolucoes = devolucoesNoPeriodo(de, ate);
+  const m = metricas(vs, devolucoes);
   const forma = { dinheiro: 0, pix: 0, debito: 0, credito: 0, crediario: 0 };
   const cat = {}, prod = {}, vend = {}; let servicos = 0, descontos = 0;
   vs.forEach(v => {
@@ -2891,6 +3107,21 @@ function relatorio(de, ate) {
     });
     const u = (userById(v.userId) || {}).nome || '—'; const vv = vend[u] = vend[u] || { v: 0, n: 0 }; vv.v += v.total; vv.n++;
   });
+  for (const d of devolucoes) {
+    for (const meio of d.pagamentos) forma[meio.forma] -= meio.valor;
+    for (const item of d.itens) {
+      const p = item.prodId ? prodById(item.prodId) : null;
+      const nomeCategoria = p ? p.categoria : 'Serviços / avulsos';
+      const c = cat[nomeCategoria] ||= { v: 0, q: 0, c: 0 };
+      const k = item.prodId ? 'p' + item.prodId : 'a' + item.nome;
+      const pr = prod[k] ||= { nome: item.nome, prodId: item.prodId, v: 0, q: 0, c: 0, semCusto: 0 };
+      const custoReposto = item.repor ? item.custo * item.qtd : 0;
+      c.v -= item.valor; c.q -= item.qtd; c.c -= custoReposto;
+      pr.v -= item.valor; pr.q -= item.qtd; pr.c -= custoReposto;
+      if (item.repor && !temCustoRegistrado(item)) pr.semCusto += item.qtd;
+      if (!item.prodId) servicos -= item.valor;
+    }
+  }
   const desp = state.despesas.filter(d => { if (!d.pago) return false; const k = d.pagoEm ? dayKey(d.pagoEm) : d.vencimento; return k >= de && k <= ate; });
   const despTot = sum(desp, d => d.valor);
   const osEnt = state.os.filter(o => o.entregueEm && dayKey(o.entregueEm) >= de && dayKey(o.entregueEm) <= ate).length;
@@ -2898,9 +3129,21 @@ function relatorio(de, ate) {
   const canc = state.vendas.filter(v => v.status === 'cancelada' && dayKey(v.data) >= de && dayKey(v.data) <= ate);
   const nd = Math.round((keyDate(ate) - keyDate(de)) / 864e5) + 1;
   let serie = [];
-  if (nd <= 62) { for (let k = de; k <= ate; k = addDays(k, 1)) { const dd = keyDate(k); serie.push({ label: nd <= 14 ? DIAS[dd.getDay()] + ' ' + dd.getDate() : String(dd.getDate()), title: fmtKey(k), value: sum(vs.filter(v => dayKey(v.data) === k), v => v.total) }); } }
-  else { const mm = {}; vs.forEach(v => { const k = dayKey(v.data).slice(0, 7); mm[k] = (mm[k] || 0) + v.total; }); for (let k = de.slice(0, 7); k <= ate.slice(0, 7);) { const [yy, mo] = k.split('-').map(Number); serie.push({ label: MESES[mo - 1] + (de.slice(0, 4) !== ate.slice(0, 4) ? '/' + String(yy).slice(2) : ''), value: mm[k] || 0 }); k = mo === 12 ? `${yy + 1}-01` : `${yy}-${pad(mo + 1)}`; } }
-  return { vs, m, forma, cat, prod, vend, servicos, descontos, despTot, lucroLiq: m.lucro - despTot, osEnt, osAb, canc, serie, nd };
+  if (nd <= 62) { for (let k = de; k <= ate; k = addDays(k, 1)) { const dd = keyDate(k); serie.push({ label: nd <= 14 ? DIAS[dd.getDay()] + ' ' + dd.getDate() : String(dd.getDate()), title: fmtKey(k), value: faturamentoNoPeriodo(k, k) }); } }
+  else {
+    const mm = {};
+    for (const registro of [...vs, ...devolucoes]) {
+      const k = dayKey(registro.data).slice(0, 7);
+      mm[k] = (mm[k] || 0) + (registro.vendaId == null ? registro.total : -registro.total);
+    }
+    for (let k = de.slice(0, 7); k <= ate.slice(0, 7);) {
+      const [yy, mo] = k.split('-').map(Number);
+      serie.push({ label: MESES[mo - 1] + (de.slice(0, 4) !== ate.slice(0, 4) ? '/' + String(yy).slice(2) : ''), value: mm[k] || 0 });
+      k = mo === 12 ? `${yy + 1}-01` : `${yy}-${pad(mo + 1)}`;
+    }
+  }
+  return { vs, m, forma, cat, prod, vend, servicos, descontos, despTot, lucroLiq: m.lucro - despTot,
+    osEnt, osAb, canc, serie, nd, devolucoes, totalDevolvido: sum(devolucoes, d => d.total) };
 }
 function relProdutosTabela(produtos, imprimir = false) {
   const lista = Object.values(produtos).filter(p => p.prodId)
@@ -2915,6 +3158,31 @@ function relProdutosTabela(produtos, imprimir = false) {
       <tbody>${lista.map(p => `<tr><td>${esc(p.nome)}${!imprimir && p.semCusto ? `<div class="muted small">Custo a confirmar em ${p.semCusto} un.</div>` : ''}</td><td class="${num}">${p.q}</td><td class="${num}">${brl(p.v)}</td>${imprimir ? '' : `<td class="${num}">${valorPrivado((p.semCusto ? 'Parcial · ' : '') + brl(p.c))}</td><td class="${num}">${valorPrivado(p.semCusto ? '—' : brl(p.v - p.c))}</td><td class="${num}">${valorPrivado(p.semCusto || !p.v ? '—' : fmtPct(pct(p.v - p.c, p.v)))}</td>`}</tr>`).join('')}</tbody>
     </table></div>`;
 }
+const AUDITORIA_CAMPOS = { custo: 'Custo', preco: 'Preço', estoque: 'Estoque', desconto: 'Desconto', total: 'Total',
+  status: 'Situação', motivo: 'Motivo' };
+function auditoriaValores(valores) {
+  if (!valores) return '—';
+  return Object.entries(valores).map(([campo, valor]) => {
+    const exibicao = valor == null ? '—' : ['preco', 'total', 'custo', 'desconto'].includes(campo) ? brl(valor) : esc(valor);
+    return `<div>${esc(AUDITORIA_CAMPOS[campo] || campo)}: ${campo === 'custo' ? valorPrivado(exibicao) : exibicao}</div>`;
+  }).join('');
+}
+ACT.auditoriaLoja = async el => {
+  const pagina = +el.dataset.pagina || 0;
+  el.disabled = true;
+  try {
+    const { eventos, anterior, seguinte } = await operarLoja('auditoria', { pagina });
+    if (el.closest('.modal-bg')) closeModal();
+    openModal({ title: 'Histórico de alterações', size: 'lg', html: `<div class="modal-b">
+      ${eventos.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Data</th><th>Operador</th><th>Ação</th><th>Antes</th><th>Depois</th></tr></thead><tbody>
+      ${eventos.map(e => `<tr><td>${fmtDT(e.data)}</td><td>${esc(e.operador)}</td><td><b>${esc(e.acao)}</b><small>${esc(e.referencia)}</small></td>
+        <td>${auditoriaValores(e.antes)}</td><td>${auditoriaValores(e.depois)}</td></tr>`).join('')}</tbody></table></div>`
+      : '<div class="empty">Nenhuma alteração registrada.</div>'}</div><div class="modal-f">
+      ${anterior ? `<button class="btn" data-act="auditoriaLoja" data-pagina="${pagina - 1}">Mais recentes</button>` : ''}
+      ${seguinte ? `<button class="btn" data-act="auditoriaLoja" data-pagina="${pagina + 1}">Mais antigas</button>` : ''}
+      <button class="btn primary" data-act="closeModal">Fechar</button></div>` });
+  } catch (e) { toast(e.message, 'warn'); } finally { el.disabled = false; }
+};
 VIEWS.relatorios = {
   title: 'Relatórios', admin: true, render() {
     const [de, ate] = periodoRange(relUI.periodo); const r = relatorio(de, ate);
@@ -2923,10 +3191,12 @@ VIEWS.relatorios = {
     const topL = Object.values(r.prod).filter(p => !p.semCusto).sort((a, b) => (b.v - b.c) - (a.v - a.c)).slice(0, 10);
     return `<div class="toolbar"><div class="tabs">${P.map(([k, l]) => `<button class="tab ${relUI.periodo === k ? 'on' : ''}" data-act="relPer" data-p="${k}">${l}</button>`).join('')}</div>
       ${relUI.periodo === 'custom' ? `<input type="date" value="${de}" data-ch="relDe"><span class="muted">até</span><input type="date" value="${ate}" data-ch="relAte">` : `<span class="muted">${fmtKey(de)}${de !== ate ? ' a ' + fmtKey(ate) : ''}</span>`}
-      <div class="sp"></div><button class="btn" data-act="relPrint">Imprimir relatório</button></div>
+      <div class="sp"></div><button class="btn" data-act="auditoriaLoja">Histórico de alterações</button><button class="btn" data-act="relPrint">Imprimir relatório</button></div>
     <div class="grid g4">${kpi('Faturamento', brl(r.m.fat), `${r.m.n} vendas · ticket ${brl(r.m.ticket)}`, 'dark')}${kpi('Lucro bruto', valorPrivado(brl(r.m.lucro)), valorPrivado('Margem ' + fmtPct(r.m.margem)))}${kpi('Despesas pagas', brl(r.despTot))}${kpi('Lucro líquido', valorPrivado(brl(r.lucroLiq)), 'Lucro bruto − despesas')}</div>
     <div class="grid g4 mt">${kpi('Custo das mercadorias', valorPrivado(brl(r.m.custo)))}${kpi('Descontos concedidos', brl(r.descontos))}${kpi('Receita de serviços', brl(r.servicos), `${r.osAb} OS abertas · ${r.osEnt} entregues`)}${kpi('Vendas canceladas', r.canc.length, brl(sum(r.canc, v => v.total)))}</div>
     <section class="card mt"><div class="card-h"><h3>Resultado por produto</h3></div>${relProdutosTabela(r.prod)}</section>
+    ${r.devolucoes.length ? `<div class="card mt"><div class="card-h"><h3>Devoluções do período</h3></div>
+      <p>${r.devolucoes.length} registro(s) · ${brl(r.totalDevolvido)} em estornos</p></div>` : ''}
     <div class="card mt"><div class="card-h"><h3>Faturamento ${r.nd <= 62 ? 'por dia' : 'por mês'}</h3></div>${barChart(r.serie, { h: 220 })}</div>
     <div class="grid g2 mt">
       <div class="card"><div class="card-h"><h3>Por forma de pagamento</h3></div>${hbars(Object.entries(r.forma).filter(([, v]) => v).map(([k, v]) => ({ l: FORMAS[k], v })))}</div>

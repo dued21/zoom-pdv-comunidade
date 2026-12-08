@@ -21,6 +21,12 @@ O Zoom PDV Comunidade é gratuito, em português e de código aberto. Foi feito 
 - 🩺 **Bancada de reparo** com diagnóstico, identificação por USB com ferramentas opcionais e uma central de referências de reparo.
 - 🔬 **Microscópio USB** com zoom digital, rotação, captura de imagem e visor no celular por QR Code na rede local.
 
+### Operações da loja
+
+- **Vendas → Devolver itens** permite registrar um estorno parcial, escolher quais unidades retornam ao estoque e lançar uma venda vinculada quando houver troca.
+- **Caixa → Conciliar Pix e cartões** registra os recebimentos líquidos, as taxas, os valores pendentes e as diferenças. A conferência pode ser concluída depois do fechamento.
+- **Relatórios → Histórico de alterações** mostra quem registrou mudanças de preço, custo ou estoque, descontos, cancelamentos e devoluções, com valores antes e depois quando disponíveis.
+
 <a id="telas"></a>
 
 ## 📸 Por dentro do aplicativo
@@ -54,6 +60,12 @@ Feche a instância aberta e inicie pelo atalho **Microscópio em rede** no menu 
 ### 🔌 Diagnóstico USB
 
 O diagnóstico USB usa ferramentas opcionais. Para Android, instale [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) e disponibilize o ADB no PATH. Para iPhone no Windows, instale [libimobiledevice](https://libimobiledevice.org/) e defina `ZOOM_IPHONE_TOOLS` com a pasta que contém `idevice_id.exe`, `ideviceinfo.exe` e suas bibliotecas.
+
+### 🔗 Link de acompanhamento da assistência
+
+Abra uma ordem de serviço salva e escolha **Link do cliente**. O link permite acompanhar a OS e responder ao orçamento quando a situação for **Aguardando aprovação**. Ele expira em 30 dias e pode ser revogado no mesmo menu.
+
+No modo padrão, o link funciona neste computador. Para usar na rede da loja, rode o servidor com `ZOOM_PORTAL_LAN=1` ou abra pelo atalho **Microscópio em rede**. Para compartilhar pela internet, configure `ZOOM_PORTAL_PORTA` com uma porta local livre e `ZOOM_PORTAL_URL` com a origem HTTPS do portal. Encaminhe o acesso público para a porta exclusiva do portal, vinculada a `127.0.0.1`. Ela atende apenas links de acompanhamento e aprovação.
 
 ### 💬 Atende IA
 
