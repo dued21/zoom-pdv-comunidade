@@ -1817,13 +1817,51 @@ function conciliacaoTexto(r) {
   if (r.diferenca) return 'Diferença ' + brl(r.diferenca) + (r.pendente ? ' · Pendente' : '');
   return r.pendente ? 'Recebimento pendente' : 'Conferido';
 }
+function parcelaConciliacaoHTML(parcela = {}) {
+  return `<div class="row-flex mb" data-parcela-cartao>
+    <input type="date" aria-label="Data de repasse" data-data-cartao value="${esc(parcela.data || '')}">
+    <input inputmode="decimal" aria-label="Valor de repasse" data-valor-cartao placeholder="0,00" value="${esc(parcela.valor ? moneyIn(parcela.valor) : '')}">
+    <button type="button" class="btn sm" data-act="removerRepasseCartao">Remover</button>
+  </div>`;
+}
+ACT.adicionarRepasseCartao = el => {
+  const lista = $('[data-parcelas-cartao]', el.closest('details'));
+  if (lista.childElementCount >= 36) return toast('O limite é de 36 repasses por meio de pagamento.', 'warn');
+  lista.insertAdjacentHTML('beforeend', parcelaConciliacaoHTML());
+  $('[data-data-cartao]', lista.lastElementChild).focus();
+};
+ACT.removerRepasseCartao = el => el.closest('[data-parcela-cartao]').remove();
+function agendasCartaoHTML(c) {
+  return ['debito', 'credito'].map(forma => {
+    const agenda = c.conciliacao?.[forma]?.agenda || [];
+    return `<details class="sect" data-agenda-cartao="${forma}" ${agenda.length ? 'open' : ''}>
+      <summary>Datas de repasse · ${FORMAS[forma]}</summary>
+      <div class="mt" data-parcelas-cartao>${agenda.map(parcelaConciliacaoHTML).join('')}</div>
+      <button type="button" class="btn sm" data-act="adicionarRepasseCartao">+ Repasse</button>
+    </details>`;
+  }).join('');
+}
 IN.conciliacao = el => {
   const row = el.closest('[data-conciliacao]');
   $('[data-conciliacao-estado]', row).textContent = conciliacaoTexto(lerConciliacaoLinha(row));
 };
 function lerConciliacao(f) {
   const linhas = $$('[data-conciliacao]', f).map(row => [row.dataset.conciliacao, lerConciliacaoLinha(row)]);
-  return linhas.some(([, r]) => r === false) ? null : Object.fromEntries(linhas);
+  if (linhas.some(([, r]) => r === false)) return null;
+  for (const [forma, registro] of linhas) {
+    if (forma === 'pix') continue;
+    const agenda = $$('[data-agenda-cartao="' + forma + '"] [data-parcela-cartao]', f).map(linha => ({
+      data: $('[data-data-cartao]', linha).value, valor: $('[data-valor-cartao]', linha).value.trim(),
+    })).filter(p => p.data || p.valor).map(p => {
+      const valor = /^\d+(?:[,.]\d{1,2})?$|^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(p.valor) ? parseMoney(p.valor) : null;
+      return { data: p.data, valor };
+    });
+    if (!agenda.length) continue;
+    try { resultadoLoja.validarAgendaCartao(registro?.pendente, agenda); }
+    catch (e) { toast(e.message, 'warn'); return null; }
+    registro.agenda = agenda;
+  }
+  return Object.fromEntries(linhas);
 }
 function conciliacaoAbrir(c, fechar) {
   const esperado = c.status === 'fechado' ? c.esperado || caixaResumo(c).esperado : caixaResumo(c).esperado;
@@ -1832,6 +1870,8 @@ function conciliacaoAbrir(c, fechar) {
       <p class="muted">Use o extrato e o relatório da maquininha. Deixe a linha em branco se ainda não conferiu. Registre o valor líquido recebido, taxas descontadas e a parcela prevista que ainda falta receber.</p>
       ${fechar ? `<div class="form-grid">${moneyFld('Dinheiro contado *', 'dinheiro', 0, 'c6', 'required autofocus')}<p class="muted c6">Esperado na gaveta ${brl(esperado.dinheiro)}</p></div>` : ''}
       ${conciliacaoCampos(c, esperado)}
+      <p class="muted small mt">Use as datas e os valores de repasse do extrato da maquininha. O saldo sem data aparece separado na projeção.</p>
+      ${agendasCartaoHTML(c)}
       ${fechar ? `<div class="form-grid mt">${fld('Observações do fechamento', 'obs', '', 'c12')}</div>` : ''}
     </div>${foot(fechar ? 'Fechar caixa' : 'Salvar conciliação')}</form>`,
     onOpen: bg => $$('[data-conciliacao]', bg).forEach(row => IN.conciliacao($('input', row))),
@@ -3794,19 +3834,21 @@ function relatorio(de, ate) {
     lucroLiq: m.lucro - despTot - taxasRateadas,
     osEnt, osAb, canc, serie, nd, devolucoes, totalDevolvido: sum(devolucoes, d => d.total) };
 }
-function relProdutosTabela(produtos, imprimir = false) {
+function relProdutosTabela(produtos, imprimir = false, incluirFinanceiro = false) {
   const lista = Object.values(produtos).filter(p => p.prodId)
     .sort((a, b) => b.v - a.v || a.nome.localeCompare(b.nome, 'pt-BR'));
   if (!lista.length) return '<div class="empty">Nenhum produto vendido neste período.</div>';
   const num = imprimir ? 'r' : 'right num';
+  const comFinanceiro = !imprimir || incluirFinanceiro;
+  const mostrar = imprimir ? valor => valor : valorPrivado;
   const temPendencias = lista.some(p => p.semCusto);
   return `
     ${!imprimir && temPendencias ? '<p class="muted small">Há vendas antigas com custo sem confirmação. Os resultados desses produtos e os totais gerais de lucro podem estar incompletos.</p>' : ''}
     <div class="${imprimir ? '' : 'tbl-wrap'}"><table class="${imprimir ? '' : 't'}">
-      <thead><tr><th>Produto</th><th class="${num}">Qtd. líquida</th><th class="${num}">Receita após descontos e estornos</th>${imprimir ? '' : `<th class="${num}">Estornos</th><th class="${num}">Custo dos vendidos</th><th class="${num}">Taxas rateadas</th><th class="${num}">Resultado após taxas</th><th class="${num}">Margem</th>`}</tr></thead>
+      <thead><tr><th>Produto</th><th class="${num}">Qtd. líquida</th><th class="${num}">Receita após descontos e estornos</th>${comFinanceiro ? `<th class="${num}">Estornos</th><th class="${num}">Custo dos vendidos</th><th class="${num}">Taxas rateadas</th><th class="${num}">Resultado após taxas</th><th class="${num}">Margem</th>` : ''}</tr></thead>
       <tbody>${lista.map(p => {
         const resultado = p.v - p.c - p.taxas;
-        return `<tr><td>${esc(p.nome)}${!imprimir && p.semCusto ? `<div class="muted small">Custo a confirmar em ${p.semCusto} un.</div>` : ''}</td><td class="${num}">${p.q}</td><td class="${num}">${brl(p.v)}</td>${imprimir ? '' : `<td class="${num}">${brl(p.estornos)}</td><td class="${num}">${valorPrivado((p.semCusto ? 'Parcial · ' : '') + brl(p.c))}</td><td class="${num}">${valorPrivado(p.taxaPendente ? 'Parcial · ' + brl(p.taxas) : brl(p.taxas))}</td><td class="${num}">${valorPrivado(p.semCusto || p.taxaPendente ? '—' : brl(resultado))}</td><td class="${num}">${valorPrivado(p.semCusto || p.taxaPendente || !p.v ? '—' : fmtPct(pct(resultado, p.v)))}</td>`}</tr>`;
+        return `<tr><td>${esc(p.nome)}${comFinanceiro && p.semCusto ? `<div class="muted small">Custo a confirmar em ${p.semCusto} un.</div>` : ''}</td><td class="${num}">${p.q}</td><td class="${num}">${brl(p.v)}</td>${comFinanceiro ? `<td class="${num}">${brl(p.estornos)}</td><td class="${num}">${mostrar((p.semCusto ? 'Parcial · ' : '') + brl(p.c))}</td><td class="${num}">${mostrar(p.taxaPendente ? 'Parcial · ' + brl(p.taxas) : brl(p.taxas))}</td><td class="${num}">${mostrar(p.semCusto || p.taxaPendente ? '—' : brl(resultado))}</td><td class="${num}">${mostrar(p.semCusto || p.taxaPendente || !p.v ? '—' : fmtPct(pct(resultado, p.v)))}</td>` : ''}</tr>`;
       }).join('')}</tbody>
     </table></div>`;
 }
@@ -3866,12 +3908,14 @@ ACT.relPer = el => { relUI.periodo = el.dataset.p; if (relUI.periodo === 'custom
 CH.relDe = el => { if (el.value) { relUI.de = el.value; render(); } };
 CH.relAte = el => { if (el.value) { relUI.ate = el.value; render(); } };
 ACT.relPrint = () => {
+  if (!isAdmin()) return;
+  const incluirFinanceiro = verFinanceiro();
   const [de, ate] = periodoRange(relUI.periodo); const r = relatorio(de, ate);
   printHTML(`${lojaHeaderA4('Relatório de vendas', fmtKey(de) + (de !== ate ? ' a ' + fmtKey(ate) : ''))}
   <div class="g4">${[['Faturamento', brl(r.m.fat)], ['Vendas', r.m.n], ['Ticket médio', brl(r.m.ticket)]].map(([k, v]) => `<div class="box"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('')}</div>
   <h2>Formas de pagamento</h2><table><tbody>${Object.entries(r.forma).map(([k, v]) => `<tr><td>${FORMAS[k]}</td><td class="r">${brl(v)}</td></tr>`).join('')}</tbody></table>
   <h2>Categorias</h2><table><thead><tr><th>Categoria</th><th class="r">Qtd</th><th class="r">Faturamento</th></tr></thead><tbody>${Object.entries(r.cat).map(([k, c]) => `<tr><td>${esc(k)}</td><td class="r">${c.q}</td><td class="r">${brl(c.v)}</td></tr>`).join('')}</tbody></table>
-   <h2>Resultado por produto</h2>${relProdutosTabela(r.prod, true)}
+   <h2>Resultado por produto</h2>${relProdutosTabela(r.prod, true, incluirFinanceiro)}
   <p class="small muted">Emitido em ${fmtDT(nowISO())} por ${esc(user.nome)}.</p>`, 'a4');
 };
 

@@ -1,6 +1,7 @@
 'use strict';
 const resultadoLoja = (() => {
   const formas = new Set(['pix', 'debito', 'credito']);
+  const cartoes = ['debito', 'credito'];
   const dinheiro = n => Number.isSafeInteger(n) && n > 0 ? n : 0;
 
   function ratear(total, pesos) {
@@ -69,6 +70,47 @@ const resultadoLoja = (() => {
     }
     return resultado;
   }
-  return { ratear, taxasPorVenda };
+  function validarAgendaCartao(pendente, agenda) {
+    if (!Array.isArray(agenda) || agenda.length > 36 || !Number.isSafeInteger(pendente) || pendente < 0) {
+      throw new RangeError('Confira o saldo e as datas de repasse do cartão.');
+    }
+    let total = 0;
+    for (const parcela of agenda) {
+      const data = parcela?.data, valor = parcela?.valor;
+      if (typeof data !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(data) || !Number.isFinite(Date.parse(data)) ||
+          new Date(data).toISOString().slice(0, 10) !== data || !dinheiro(valor)) {
+        throw new RangeError('Informe uma data de repasse válida e um valor positivo.');
+      }
+      total += valor;
+      if (!Number.isSafeInteger(total) || total > pendente) throw new RangeError('A agenda supera o saldo pendente do cartão.');
+    }
+    return total;
+  }
+
+  function recebiveisCartao(caixas) {
+    const agenda = [];
+    let semData = 0, emRevisao = 0;
+    for (const c of caixas) {
+      for (const forma of cartoes) {
+        const reg = c.conciliacao?.[forma];
+        const pendente = dinheiro(reg?.pendente);
+        if (!pendente) continue;
+        if (![reg.esperado, reg.recebido, reg.taxas].every(Number.isSafeInteger) || reg.taxas < 0 ||
+            reg.recebido + reg.taxas + pendente !== reg.esperado) {
+          emRevisao += pendente;
+          continue;
+        }
+        try {
+          const linhas = reg.agenda || [];
+          semData += pendente - validarAgendaCartao(pendente, linhas);
+          for (const parcela of linhas) agenda.push({ ...parcela, caixaId: c.id, forma });
+        } catch {
+          emRevisao += pendente;
+        }
+      }
+    }
+    return { agenda, semData, emRevisao };
+  }
+  return { ratear, taxasPorVenda, validarAgendaCartao, recebiveisCartao };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = resultadoLoja;

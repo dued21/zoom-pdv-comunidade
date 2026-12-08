@@ -462,6 +462,7 @@ ACT.pixRetomar = async el => {
 function projecaoFinanceira(hoje) {
   const fim = addDays(hoje, 29);
   const parcelas = state.clientes.flatMap(c => crediarioLoja.pendencias(state.fiado, c.id)).filter(p => p.saldo > 0);
+  const cartoes = resultadoLoja.recebiveisCartao(state.caixas);
   const despesas = state.despesas.filter(d => !d.pago);
   const valores = new Map();
   function acumular(data, entrada, saida) {
@@ -471,16 +472,19 @@ function projecaoFinanceira(hoje) {
     valores.set(data, dia);
   }
   for (const p of parcelas) acumular(p.vencimento, p.saldo, 0);
+  for (const p of cartoes.agenda) acumular(p.data, p.valor, 0);
   for (const d of despesas) acumular(d.vencimento, 0, d.valor);
   const dias = [...valores.entries()].sort(([a], [b]) => a.localeCompare(b));
   const receber = sum(dias, ([, d]) => d.entrada), pagar = sum(dias, ([, d]) => d.saida);
   const atrasadas = sum(parcelas.filter(p => p.vencimento && p.vencimento < hoje), p => p.saldo);
   const semData = sum(parcelas.filter(p => !p.vencimento), p => p.saldo);
   const pagarVencido = sum(despesas.filter(d => d.vencimento && d.vencimento < hoje), d => d.valor);
+  const cartoesVencidos = sum(cartoes.agenda.filter(p => p.data < hoje), p => p.valor);
   let acumulado = 0;
-  return `<p class="muted">De ${fmtKey(hoje)} até ${fmtKey(fim)}. Inclui parcelas do crediário e contas a pagar com vencimento no período.</p>
+  return `<p class="muted">De ${fmtKey(hoje)} até ${fmtKey(fim)}. Inclui parcelas do crediário, repasses de cartão com data informada e contas a pagar no período.</p>
     <div class="grid g3">${kpi('A receber', valorPrivado(brl(receber)))}${kpi('A pagar', valorPrivado(brl(pagar)))}${kpi('Variação projetada', valorPrivado(brl(receber - pagar)), '', 'dark')}</div>
     <p class="muted mt">Crediário vencido ${valorPrivado(brl(atrasadas))} · sem vencimento ${valorPrivado(brl(semData))} · contas vencidas ${valorPrivado(brl(pagarVencido))}</p>
+    <p class="muted">Cartão com repasse vencido ${valorPrivado(brl(cartoesVencidos))} · sem data ${valorPrivado(brl(cartoes.semData))} · em revisão ${valorPrivado(brl(cartoes.emRevisao))}</p>
     <div class="card mt">${dias.length ? `<table class="t"><thead><tr><th>Vencimento</th><th class="right">Entradas</th><th class="right">Saídas</th><th class="right">Variação acumulada</th></tr></thead>
     <tbody>${dias.map(([data, dia]) => {
       acumulado += dia.entrada - dia.saida;
@@ -601,12 +605,23 @@ ACT.relIdadeEstoque = () => {
 };
 
 ACT.relCSV = () => {
+  if (!isAdmin()) return;
+  const incluirFinanceiro = verFinanceiro();
   const [inicio, fim] = periodoRange(relUI.periodo);
   const r = relatorio(inicio, fim);
   const lista = [['Produto', 'Quantidade líquida', 'Receita líquida (R$)']];
+  if (incluirFinanceiro) lista[0].push('Custo dos vendidos (R$)', 'Taxas rateadas (R$)', 'Resultado após taxas (R$)', 'Situação do resultado');
+  const monetario = n => (n / 100).toFixed(2).replace('.', ',');
   const seguro = texto => /^[\s\u0000-\u001f]*[=+@-]/.test(texto) ? "'" + texto : texto;
   for (const produto of Object.values(r.prod).filter(p => p.prodId)) {
-    lista.push([seguro(produto.nome), produto.q, (produto.v / 100).toFixed(2).replace('.', ',')]);
+    const linha = [seguro(produto.nome), produto.q, monetario(produto.v)];
+    if (incluirFinanceiro) {
+      const parcial = produto.semCusto || produto.taxaPendente;
+      const situacao = [produto.semCusto && 'Custo a confirmar', produto.taxaPendente && 'Taxas a confirmar'].filter(Boolean);
+      linha.push(monetario(produto.c), monetario(produto.taxas),
+        parcial ? '' : monetario(produto.v - produto.c - produto.taxas), situacao.join(' · ') || 'Apurado');
+    }
+    lista.push(linha);
   }
   const conteudo = lista.map(l => l.map(v => '"' + String(v).replaceAll('"', '""') + '"').join(';')).join('\r\n');
   download(`relatorio-${inicio}-${fim}.csv`, '\uFEFF' + conteudo);

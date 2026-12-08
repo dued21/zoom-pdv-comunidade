@@ -57,6 +57,7 @@ if (!cfg.chave || !cfg.bancoId) {
 
 // banco de dados SQLite em dados\zoom-pdv.db (traz o estado.json antigo sozinho na primeira vez)
 const db = require('./banco').criar({ dados: DADOS, backups: BACKUPS });
+const { validarAgendaCartao } = require('./resultado-loja');
 const segredosOS = require('./segredos-os').criar(path.join(DADOS, 'segredos-os.pem'));
 const salvarEstado = (state, operacao, operador) => {
   segredosOS.proteger(state, db.state, operador);
@@ -562,6 +563,17 @@ async function api(req, res, rota) {
       if (ativo && corpo.forcar && operador.papel !== 'admin') return enviar(res, 403, { erro: 'Somente um administrador pode restaurar um estado do banco.' });
       if (!ativo && corpo.state.config) corpo.state.config.controleOperadores = db.state?.config?.controleOperadores;
       const aprovacoes = permissoes.validarMudancas(db.state, corpo.state, operador, controle, corpo.aprovacoes);
+      try {
+        for (const caixa of corpo.state.caixas || []) {
+          for (const forma of ['credito', 'debito']) {
+            const registro = caixa.conciliacao?.[forma];
+            if (registro && Object.hasOwn(registro, 'agenda')) validarAgendaCartao(registro.pendente, registro.agenda);
+          }
+        }
+      } catch (e) {
+        if (e instanceof RangeError) return enviar(res, 422, { erro: e.message });
+        throw e;
+      }
       const data = new Date().toISOString();
       operacoesLoja.aplicarAuditoria(db.state, corpo.state, operador?.id ?? corpo.operadorId, data);
       carrinhosLoja.aplicarVendas(db.state, corpo.state, { data, aba: req.headers['x-zoom-aba'] });

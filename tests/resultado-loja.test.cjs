@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { ratear, taxasPorVenda } = require('../zoom-pdv/resultado-loja');
+const { ratear, taxasPorVenda, validarAgendaCartao, recebiveisCartao } = require('../zoom-pdv/resultado-loja');
 
 test('rateio preserva centavos e segue os pagamentos da conciliação', () => {
   const caixas = [{ id: 1, movs: [{ tipo: 'recebimento', forma: 'pix', valor: 1000 }],
@@ -40,4 +40,20 @@ test('conciliação antiga ou incompleta não define taxa zero para a venda', ()
   assert.deepEqual(taxasPorVenda([caixa], [venda], []).get(1), { valor: 0, pendente: true });
   caixa.conciliacao.credito = { esperado: 1000, recebido: 900, taxas: 100, pendente: 0 };
   assert.deepEqual(taxasPorVenda([caixa], [venda], []).get(1), { valor: 100, pendente: true });
+});
+
+test('repasse de cartão diferencia valor agendado, sem data e em revisão', () => {
+  const caixas = [{ id: 1, conciliacao: {
+    credito: { esperado: 12000, recebido: 3000, taxas: 300, pendente: 8700,
+      agenda: [{ data: '2028-02-29', valor: 5000 }] },
+    debito: { esperado: 2500, recebido: 1400, taxas: 100, pendente: 900,
+      agenda: [{ data: '2028-03-03', valor: 900 }] },
+  } }, { id: 2, conciliacao: { credito: { esperado: 500, recebido: 0, taxas: 0, pendente: 500 } } }];
+  assert.deepEqual(recebiveisCartao(caixas), {
+    agenda: [{ data: '2028-02-29', valor: 5000, caixaId: 1, forma: 'credito' }], semData: 4200, emRevisao: 900,
+  });
+  assert.throws(() => validarAgendaCartao(100, [{ data: '2028-02-30', valor: 50 }]), /data de repasse/);
+  assert.throws(() => validarAgendaCartao(100, [{ data: '2028-02-29', valor: 101 }]), /supera o saldo/);
+  assert.throws(() => validarAgendaCartao(100, [{ data: '2028-02-29', valor: -1 }]), /valor positivo/);
+  assert.equal(validarAgendaCartao(100, [{ data: '2028-02-29', valor: 40 }, { data: '2028-03-05', valor: 60 }]), 100);
 });
