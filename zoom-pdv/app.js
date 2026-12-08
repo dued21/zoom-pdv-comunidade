@@ -553,6 +553,8 @@ const caixaAberto = () => state.caixas.find(c => c.status === 'aberto');
 const osAtiva = o => o.status !== 'Entregue' && o.status !== 'Cancelada';
 const saldoFiado = id => sum(state.fiado.filter(f => f.clienteId === id), f => f.tipo === 'debito' ? f.valor : -f.valor);
 const vendasNoPeriodo = (de, ate) => state.vendas.filter(v => { if (v.status !== 'ok') return false; const k = dayKey(v.data); return k >= de && k <= ate; });
+const temCustoRegistrado = i => Number.isSafeInteger(i.custo) &&
+  (i.custo > 0 || (i.custo === 0 && i.custoInformado === true));
 const custoVenda = v => sum(v.itens, i => (i.custo || 0) * i.qtd);
 function metricas(vs) { const fat = sum(vs, v => v.total), custo = sum(vs, custoVenda), n = vs.length; return { fat, n, ticket: n ? fat / n : 0, custo, lucro: fat - custo, margem: pct(fat - custo, fat) }; }
 function addMov(p, tipo, delta, obs = '', ref = '') {
@@ -990,10 +992,10 @@ function addToCart(p, qtd = 1) {
   if (!p) return false;
   const noCart = sum(pdv.itens.filter(i => i.prodId === p.id), i => i.qtd);
   if (!state.config.permitirSemEstoque && noCart + qtd > p.estoque) { toast(`Estoque insuficiente de ${p.nome} (disponível: ${Math.max(0, p.estoque - noCart)})`, 'bad'); return false; }
-  if (p.imei) { for (let k = 0; k < qtd; k++) pdv.itens.push({ key: uid(), prodId: p.id, nome: p.nome, qtd: 1, preco: p.preco, custo: p.custo, desc: 0, imei: '', imeiReq: true }); cartNovo = pdv.itens[pdv.itens.length - 1].key; }
+  if (p.imei) { for (let k = 0; k < qtd; k++) pdv.itens.push({ key: uid(), prodId: p.id, nome: p.nome, qtd: 1, preco: p.preco, custo: p.custo, custoInformado: p.custoInformado === true, desc: 0, imei: '', imeiReq: true }); cartNovo = pdv.itens[pdv.itens.length - 1].key; }
   else {
-    const ex = pdv.itens.find(i => i.prodId === p.id && !i.imeiReq && i.preco === p.preco);
-    if (ex) { ex.qtd += qtd; cartNovo = ex.key; } else { const it = { key: uid(), prodId: p.id, nome: p.nome, qtd, preco: p.preco, custo: p.custo, desc: 0, imei: '' }; pdv.itens.push(it); cartNovo = it.key; }
+    const ex = pdv.itens.find(i => i.prodId === p.id && !i.imeiReq && i.preco === p.preco && i.custo === p.custo && temCustoRegistrado(i) === temCustoRegistrado(p));
+    if (ex) { ex.qtd += qtd; cartNovo = ex.key; } else { const it = { key: uid(), prodId: p.id, nome: p.nome, qtd, preco: p.preco, custo: p.custo, custoInformado: p.custoInformado === true, desc: 0, imei: '' }; pdv.itens.push(it); cartNovo = it.key; }
   }
   renderCart(); return true;
 }
@@ -1236,7 +1238,7 @@ function concluirVenda() {
     itens: pdv.itens.map(i => {
       const p = i.prodId ? prodById(i.prodId) : null;
       const garantiaDias = os ? os.garantiaDias : p ? (p.garantiaDias != null ? p.garantiaDias : state.config.garantiaVenda) : 0;
-      return { prodId: i.prodId, nome: i.nome, qtd: i.qtd, preco: i.preco, custo: i.custo || 0, desc: i.desc || 0, imei: i.imei || '', garantiaDias };
+      return { prodId: i.prodId, nome: i.nome, qtd: i.qtd, preco: i.preco, custo: i.custo || 0, custoInformado: i.custoInformado === true, desc: i.desc || 0, imei: i.imei || '', garantiaDias };
     }),
     subtotal: t.subtotal, descItens: t.descItens, desconto: t.desconto, total: t.total,
     pagamentos: pay.lista.map(p => ({ ...p })), troco: pago - t.total,
@@ -1429,8 +1431,9 @@ function prodModal(id) {
     <div class="form-grid">
     ${fld('Nome do produto *', 'nome', p.nome, 'c8', 'required autofocus placeholder="Ex.: Samsung Galaxy A15 128GB Azul"')}${sel('Categoria', 'categoria', state.categorias, p.categoria, 'c4')}
     ${fld('Marca', 'marca', p.marca, 'c4')}${fld('Código interno', 'codigo', p.codigo, 'c4', 'placeholder="automático"')}${fld('Código de barras (EAN)', 'barras', p.barras, 'c4', 'placeholder="passe o leitor aqui"')}
-    ${moneyFld('Preço de custo', 'custo', p.custo, 'c3', 'data-in="prodCalc"')}${fld('Markup %', 'markup', mk, 'c3', 'inputmode="decimal" data-in="prodCalc" placeholder="ex.: 60"')}${moneyFld('Preço de venda *', 'preco', p.preco, 'c3', 'data-in="prodCalc"')}
+    ${moneyFld('Custo unitário (R$) *', 'custo', temCustoRegistrado(p) ? String(p.custo) : '', 'c3', 'required data-in="prodCalc"')}${fld('Markup %', 'markup', mk, 'c3', 'inputmode="decimal" data-in="prodCalc" placeholder="ex.: 60"')}${moneyFld('Preço de venda *', 'preco', p.preco, 'c3', 'data-in="prodCalc"')}
     <div class="field c3"><label>Margem de lucro</label><div id="prod-margem" style="padding:9px 0;font-weight:600">${p.preco ? fmtPct(pct(p.preco - p.custo, p.preco)) + ' · ' + brl(p.preco - p.custo) : '—'}</div></div>
+    <p class="hint c12">Informe quanto você pagou por uma unidade. Digite 0,00 se o produto realmente teve custo zero.</p>
     ${id ? `<div class="field c3"><label>Estoque atual</label><div style="padding:9px 0"><b>${p.estoque}</b> <button type="button" class="btn sm ghost" data-act="estMov" data-id="${id}">ajustar</button></div></div>` : fld('Estoque inicial', 'estoque', 0, 'c3', 'type="number" step="1" min="0"')}
     ${fld('Estoque mínimo', 'estoqueMin', p.estoqueMin, 'c3', 'type="number" step="1" min="0"')}
     <div class="c6" style="display:flex;flex-direction:column;justify-content:flex-end">${chk('Controlar IMEI / nº de série na venda (celulares)', 'imei', p.imei, '')}${chk('Produto ativo (aparece na venda)', 'ativo', p.ativo !== false, '')}</div>
@@ -1494,11 +1497,14 @@ FORMS.produto = f => {
   if (!d.nome.trim()) return toast('Informe o nome', 'warn');
   const preco = parseMoney(d.preco);
   if (preco <= 0) return toast('Informe o preço de venda', 'warn');
+  const custo = parseMoney(d.custo);
+  if (!/^\d+(?:[,.]\d{1,2})?$|^\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(d.custo.trim()) ||
+      !Number.isSafeInteger(custo)) return toast('Informe um custo unitário válido', 'warn');
   const codigo = d.codigo.trim(), barras = d.barras.trim();
   if (codigo && state.produtos.some(p => p.id !== id && norm(p.codigo) === norm(codigo))) return toast('Já existe produto com esse código', 'bad');
   if (barras && state.produtos.some(p => p.id !== id && p.barras === barras)) return toast('Já existe produto com esse código de barras', 'bad');
   if (fotoEnviando) return toast('Espere a foto terminar de enviar', 'warn');
-  const data = { foto: d.foto || '', nome: d.nome.trim(), categoria: d.categoria, marca: d.marca.trim(), barras, custo: parseMoney(d.custo), preco, estoqueMin: parseInt(d.estoqueMin, 10) || 0, imei: d.imei, ativo: d.ativo, obs: d.obs, garantiaDias: String(d.garantiaDias).trim() === '' ? null : Math.max(0, parseInt(d.garantiaDias, 10) || 0) };
+  const data = { foto: d.foto || '', nome: d.nome.trim(), categoria: d.categoria, marca: d.marca.trim(), barras, custo, custoInformado: true, preco, estoqueMin: parseInt(d.estoqueMin, 10) || 0, imei: d.imei, ativo: d.ativo, obs: d.obs, garantiaDias: String(d.garantiaDias).trim() === '' ? null : Math.max(0, parseInt(d.garantiaDias, 10) || 0) };
   if (id) { const p = prodById(id); Object.assign(p, data, { codigo: codigo || p.codigo }); delete p.exemplo; }
   else {
     const nid = nextId('produtos');
@@ -1532,7 +1538,7 @@ FORMS.estMov = f => {
   if (isNaN(q) || q < 0 || (q === 0 && d.tipo !== 'ajuste')) return toast('Quantidade inválida', 'warn');
   const delta = d.tipo === 'entrada' ? q : d.tipo === 'saida' ? -q : q - p.estoque;
   if (delta === 0) return toast('O estoque já está nessa quantidade', 'warn');
-  if (d.tipo === 'entrada' && d.custo.trim()) p.custo = parseMoney(d.custo);
+  if (d.tipo === 'entrada' && d.custo.trim()) { p.custo = parseMoney(d.custo); p.custoInformado = true; }
   addMov(p, d.tipo, delta, d.obs.trim()); save(); closeAllModals(); toast('Estoque atualizado', 'ok'); render();
 };
 // entrada de mercadoria (várias linhas)
@@ -1559,7 +1565,7 @@ function entSync() {
   entDraft.rows = $$('.ent-row', b).map(r => ({ prodId: r.querySelector('[name=prod]').value, qtd: r.querySelector('[name=qtd]').value, custo: r.querySelector('[name=custo]').value }));
 }
 const entRerender = () => { $('#ent-body').innerHTML = entBody(); };
-CH.entProd = el => { entSync(); const r = entDraft.rows[+el.dataset.i]; const p = prodById(+el.value); if (p && !r.custo) r.custo = moneyIn(p.custo); entRerender(); };
+CH.entProd = el => { entSync(); const r = entDraft.rows[+el.dataset.i]; const p = prodById(+el.value); if (p && !r.custo && temCustoRegistrado(p)) r.custo = moneyIn(p.custo); entRerender(); };
 IN.entCalc = () => { entSync(); $('#ent-tot').textContent = brl(sum(entDraft.rows, r => (parseInt(r.qtd, 10) || 0) * parseMoney(r.custo))); };
 ACT.entAdd = () => { entSync(); entDraft.rows.push({ prodId: '', qtd: '1', custo: '' }); entRerender(); };
 ACT.entDel = el => { entSync(); entDraft.rows.splice(+el.dataset.i, 1); if (!entDraft.rows.length) entDraft.rows.push({ prodId: '', qtd: '1', custo: '' }); entRerender(); };
@@ -1568,13 +1574,13 @@ ACT.entSalvar = () => {
   const rows = entDraft.rows.filter(r => r.prodId && parseInt(r.qtd, 10) > 0);
   if (!rows.length) return toast('Adicione pelo menos um produto com quantidade', 'warn');
   const obs = ['Entrada', entDraft.fornecedor && 'de ' + entDraft.fornecedor, entDraft.nota && 'NF ' + entDraft.nota].filter(Boolean).join(' ');
-  rows.forEach(r => { const p = prodById(+r.prodId); if (!p) return; if (r.custo.trim()) p.custo = parseMoney(r.custo); addMov(p, 'entrada', parseInt(r.qtd, 10), obs); });
+  rows.forEach(r => { const p = prodById(+r.prodId); if (!p) return; if (r.custo.trim()) { p.custo = parseMoney(r.custo); p.custoInformado = true; } addMov(p, 'entrada', parseInt(r.qtd, 10), obs); });
   save(); closeModal(); toast(`Entrada lançada: ${rows.length} produto(s)`, 'ok'); render();
 };
 // importar / exportar
 const CSV_HEAD = ['codigo', 'nome', 'categoria', 'marca', 'barras', 'custo', 'preco', 'estoque', 'estoque_minimo'];
 ACT.exportProd = () => {
-  const rows = [CSV_HEAD, ...state.produtos.map(p => [p.codigo, p.nome, p.categoria, p.marca, p.barras, moneyIn(p.custo), moneyIn(p.preco), p.estoque, p.estoqueMin])];
+  const rows = [CSV_HEAD, ...state.produtos.map(p => [p.codigo, p.nome, p.categoria, p.marca, p.barras, temCustoRegistrado(p) ? moneyIn(p.custo) : '', moneyIn(p.preco), p.estoque, p.estoqueMin])];
   download(`produtos-${dayKey()}.csv`, toCSV(rows));
 };
 ACT.pickCSV = async () => {
@@ -1595,7 +1601,7 @@ CH.importCSV = async el => {
       const cat = g('categoria') || 'Acessórios';
       if (!state.categorias.includes(cat)) state.categorias.push(cat);
       let p = g('codigo') ? state.produtos.find(x => norm(x.codigo) === norm(g('codigo'))) : null;
-      const data = { nome: g('nome'), categoria: cat, marca: g('marca'), barras: g('barras'), custo: parseMoney(g('custo')), preco: parseMoney(g('preco')), estoqueMin: parseInt(g('min'), 10) || 0 };
+      const data = { nome: g('nome'), categoria: cat, marca: g('marca'), barras: g('barras'), custo: g('custo') ? parseMoney(g('custo')) : (p?.custo || 0), custoInformado: g('custo') ? true : p?.custoInformado === true, preco: parseMoney(g('preco')), estoqueMin: parseInt(g('min'), 10) || 0 };
       if (p) { Object.assign(p, data); const e = parseInt(g('estoque'), 10); if (!isNaN(e) && e !== p.estoque) addMov(p, 'ajuste', e - p.estoque, 'Importação de planilha'); atual++; }
       else { const id = nextId('produtos'); p = { id, codigo: g('codigo') || pad(id, 5), estoque: 0, imei: cat === 'Smartphones', ativo: true, obs: '', criado: nowISO(), ...data }; state.produtos.push(p); const e = parseInt(g('estoque'), 10) || 0; if (e) addMov(p, 'entrada', e, 'Importação de planilha'); novos++; }
     });
@@ -2330,7 +2336,7 @@ function osSync() {
   o.pecas = $$('.os-peca', b).map(r => {
     const pid = +r.querySelector('[name=p_prod]').value || null; const p = pid ? prodById(pid) : null;
     const hc = r.querySelector('[name=p_custo]');
-    return { prodId: p ? p.id : null, desc: r.querySelector('[name=p_desc]').value, qtd: Math.max(1, parseInt(r.querySelector('[name=p_qtd]').value, 10) || 1), valor: parseMoney(r.querySelector('[name=p_valor]').value), custo: p ? p.custo : (hc ? +hc.value || 0 : 0) };
+    return { prodId: p ? p.id : null, desc: r.querySelector('[name=p_desc]').value, qtd: Math.max(1, parseInt(r.querySelector('[name=p_qtd]').value, 10) || 1), valor: parseMoney(r.querySelector('[name=p_valor]').value), custo: p ? p.custo : (hc ? +hc.value || 0 : 0), custoInformado: p?.custoInformado === true };
   });
   o.desconto = parseMoney(v('desconto')); o.status = v('status'); o.tecnico = v('tecnico'); o.previsao = v('previsao'); o.garantiaDias = parseInt(v('garantiaDias'), 10) || 0;
 }
@@ -2673,7 +2679,7 @@ ACT.osCobrar = async () => {
   if (pdv.itens.length && pdv.osId !== o.id && !(await confirmDialog('O carrinho da tela de venda tem itens. Substituir pelos itens desta OS?', { ok: 'Substituir' }))) return;
   pdv = newCart(); pdv.clienteId = o.clienteId; pdv.osId = o.id;
   o.servicos.forEach(s => pdv.itens.push({ key: uid(), prodId: null, nome: `Serviço: ${s.desc || 'reparo'}`, qtd: 1, preco: s.valor, custo: 0, desc: 0, imei: '' }));
-  o.pecas.forEach(p => pdv.itens.push({ key: uid(), prodId: p.prodId, nome: p.desc || ((prodById(p.prodId) || {}).nome) || 'Peça', qtd: p.qtd, preco: p.valor, custo: p.custo || 0, desc: 0, imei: '' }));
+  o.pecas.forEach(p => pdv.itens.push({ key: uid(), prodId: p.prodId, nome: p.desc || ((prodById(p.prodId) || {}).nome) || 'Peça', qtd: p.qtd, preco: p.valor, custo: p.custo || 0, custoInformado: p.custoInformado === true, desc: 0, imei: '' }));
   if (!pdv.itens.length) pdv.itens.push({ key: uid(), prodId: null, nome: `Serviço OS nº ${pad(o.num, 4)}`, qtd: 1, preco: 0, custo: 0, desc: 0, imei: '' });
   pdv.desconto = o.desconto || 0;
   closeAllModals(); view = 'pdv'; render(); toast(`OS nº ${pad(o.num, 4)} enviada para a tela de venda`, 'ok');
@@ -2828,12 +2834,22 @@ function relatorio(de, ate) {
   vs.forEach(v => {
     v.pagamentos.forEach(p => { forma[p.forma] += p.valor; }); forma.dinheiro -= v.troco || 0;
     descontos += v.descItens + v.desconto;
-    const liq = v.subtotal - v.descItens; const fator = liq > 0 ? v.total / liq : 0;
+    const liquidoItens = sum(v.itens, lineTotal);
+    let liquidoAcumulado = 0, receitaDistribuida = 0;
     v.itens.forEach(i => {
-      const val = lineTotal(i) * fator; const p = i.prodId ? prodById(i.prodId) : null;
+      liquidoAcumulado += lineTotal(i);
+      const receitaAteAqui = liquidoItens > 0 ? Math.round(v.total * (liquidoAcumulado / liquidoItens)) : 0;
+      const val = receitaAteAqui - receitaDistribuida;
+      receitaDistribuida = receitaAteAqui;
+      const p = i.prodId ? prodById(i.prodId) : null;
       const cn = p ? p.categoria : 'Serviços / avulsos'; if (!i.prodId) servicos += val;
       const c = cat[cn] = cat[cn] || { v: 0, q: 0, c: 0 }; c.v += val; c.q += i.qtd; c.c += (i.custo || 0) * i.qtd;
-      const k = i.prodId ? 'p' + i.prodId : 'a' + i.nome; const pr = prod[k] = prod[k] || { nome: i.nome, v: 0, q: 0, c: 0 }; pr.v += val; pr.q += i.qtd; pr.c += (i.custo || 0) * i.qtd;
+      const k = i.prodId ? 'p' + i.prodId : 'a' + i.nome;
+      const pr = prod[k] = prod[k] || { nome: i.nome, prodId: i.prodId, v: 0, q: 0, c: 0, semCusto: 0 };
+      pr.v += val;
+      pr.q += i.qtd;
+      pr.c += (i.custo || 0) * i.qtd;
+      if (i.prodId && !temCustoRegistrado(i)) pr.semCusto += i.qtd;
     });
     const u = (userById(v.userId) || {}).nome || '—'; const vv = vend[u] = vend[u] || { v: 0, n: 0 }; vv.v += v.total; vv.n++;
   });
@@ -2848,17 +2864,31 @@ function relatorio(de, ate) {
   else { const mm = {}; vs.forEach(v => { const k = dayKey(v.data).slice(0, 7); mm[k] = (mm[k] || 0) + v.total; }); for (let k = de.slice(0, 7); k <= ate.slice(0, 7);) { const [yy, mo] = k.split('-').map(Number); serie.push({ label: MESES[mo - 1] + (de.slice(0, 4) !== ate.slice(0, 4) ? '/' + String(yy).slice(2) : ''), value: mm[k] || 0 }); k = mo === 12 ? `${yy + 1}-01` : `${yy}-${pad(mo + 1)}`; } }
   return { vs, m, forma, cat, prod, vend, servicos, descontos, despTot, lucroLiq: m.lucro - despTot, osEnt, osAb, canc, serie, nd };
 }
+function relProdutosTabela(produtos, imprimir = false) {
+  const lista = Object.values(produtos).filter(p => p.prodId)
+    .sort((a, b) => b.v - a.v || a.nome.localeCompare(b.nome, 'pt-BR'));
+  if (!lista.length) return '<div class="empty">Nenhum produto vendido neste período.</div>';
+  const num = imprimir ? 'r' : 'right num';
+  const temPendencias = lista.some(p => p.semCusto);
+  return `
+    ${temPendencias ? '<p class="muted small">Há vendas antigas com custo sem confirmação. Os resultados desses produtos e os totais gerais de lucro podem estar incompletos.</p>' : ''}
+    <div class="${imprimir ? '' : 'tbl-wrap'}"><table class="${imprimir ? '' : 't'}">
+      <thead><tr><th>Produto</th><th class="${num}">Qtd. vendida</th><th class="${num}">Receita após descontos</th><th class="${num}">Custo dos vendidos</th><th class="${num}">Lucro bruto</th><th class="${num}">Margem</th></tr></thead>
+      <tbody>${lista.map(p => `<tr><td>${esc(p.nome)}${p.semCusto ? `<div class="muted small">Custo a confirmar em ${p.semCusto} un.</div>` : ''}</td><td class="${num}">${p.q}</td><td class="${num}">${brl(p.v)}</td><td class="${num}">${p.semCusto ? 'Parcial · ' : ''}${brl(p.c)}</td><td class="${num} ${p.semCusto ? '' : (p.v - p.c < 0 ? 'neg' : 'pos')}">${p.semCusto ? '—' : brl(p.v - p.c)}</td><td class="${num}">${p.semCusto || !p.v ? '—' : fmtPct(pct(p.v - p.c, p.v))}</td></tr>`).join('')}</tbody>
+    </table></div>`;
+}
 VIEWS.relatorios = {
   title: 'Relatórios', admin: true, render() {
     const [de, ate] = periodoRange(relUI.periodo); const r = relatorio(de, ate);
     const P = [['hoje', 'Hoje'], ['ontem', 'Ontem'], ['7d', '7 dias'], ['30d', '30 dias'], ['mes', 'Este mês'], ['mesAnt', 'Mês passado'], ['ano', 'Este ano'], ['custom', 'Personalizado']];
     const topQ = Object.values(r.prod).sort((a, b) => b.q - a.q).slice(0, 10);
-    const topL = Object.values(r.prod).sort((a, b) => (b.v - b.c) - (a.v - a.c)).slice(0, 10);
+    const topL = Object.values(r.prod).filter(p => !p.semCusto).sort((a, b) => (b.v - b.c) - (a.v - a.c)).slice(0, 10);
     return `<div class="toolbar"><div class="tabs">${P.map(([k, l]) => `<button class="tab ${relUI.periodo === k ? 'on' : ''}" data-act="relPer" data-p="${k}">${l}</button>`).join('')}</div>
       ${relUI.periodo === 'custom' ? `<input type="date" value="${de}" data-ch="relDe"><span class="muted">até</span><input type="date" value="${ate}" data-ch="relAte">` : `<span class="muted">${fmtKey(de)}${de !== ate ? ' a ' + fmtKey(ate) : ''}</span>`}
       <div class="sp"></div><button class="btn" data-act="relPrint">Imprimir relatório</button></div>
     <div class="grid g4">${kpi('Faturamento', brl(r.m.fat), `${r.m.n} vendas · ticket ${brl(r.m.ticket)}`, 'dark')}${kpi('Lucro bruto', brl(r.m.lucro), 'Margem ' + fmtPct(r.m.margem))}${kpi('Despesas pagas', brl(r.despTot))}${kpi('Lucro líquido', `<span class="${r.lucroLiq < 0 ? 'neg' : ''}">${brl(r.lucroLiq)}</span>`, 'Lucro bruto − despesas')}</div>
     <div class="grid g4 mt">${kpi('Custo das mercadorias', brl(r.m.custo))}${kpi('Descontos concedidos', brl(r.descontos))}${kpi('Receita de serviços', brl(r.servicos), `${r.osAb} OS abertas · ${r.osEnt} entregues`)}${kpi('Vendas canceladas', r.canc.length, brl(sum(r.canc, v => v.total)))}</div>
+    <section class="card mt"><div class="card-h"><h3>Resultado por produto</h3></div>${relProdutosTabela(r.prod)}</section>
     <div class="card mt"><div class="card-h"><h3>Faturamento ${r.nd <= 62 ? 'por dia' : 'por mês'}</h3></div>${barChart(r.serie, { h: 220 })}</div>
     <div class="grid g2 mt">
       <div class="card"><div class="card-h"><h3>Por forma de pagamento</h3></div>${hbars(Object.entries(r.forma).filter(([, v]) => v).map(([k, v]) => ({ l: FORMAS[k], v })))}</div>
@@ -2875,12 +2905,11 @@ CH.relDe = el => { if (el.value) { relUI.de = el.value; render(); } };
 CH.relAte = el => { if (el.value) { relUI.ate = el.value; render(); } };
 ACT.relPrint = () => {
   const [de, ate] = periodoRange(relUI.periodo); const r = relatorio(de, ate);
-  const top = Object.values(r.prod).sort((a, b) => b.v - a.v).slice(0, 20);
   printHTML(`${lojaHeaderA4('Relatório de vendas', fmtKey(de) + (de !== ate ? ' a ' + fmtKey(ate) : ''))}
   <div class="g4">${[['Faturamento', brl(r.m.fat)], ['Vendas', r.m.n], ['Ticket médio', brl(r.m.ticket)], ['Lucro bruto', brl(r.m.lucro)], ['Custo mercadorias', brl(r.m.custo)], ['Despesas pagas', brl(r.despTot)], ['Lucro líquido', brl(r.lucroLiq)], ['Margem bruta', fmtPct(r.m.margem)]].map(([k, v]) => `<div class="box"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('')}</div>
   <h2>Formas de pagamento</h2><table><tbody>${Object.entries(r.forma).map(([k, v]) => `<tr><td>${FORMAS[k]}</td><td class="r">${brl(v)}</td></tr>`).join('')}</tbody></table>
   <h2>Categorias</h2><table><thead><tr><th>Categoria</th><th class="r">Qtd</th><th class="r">Faturamento</th><th class="r">Lucro</th></tr></thead><tbody>${Object.entries(r.cat).map(([k, c]) => `<tr><td>${esc(k)}</td><td class="r">${c.q}</td><td class="r">${brl(c.v)}</td><td class="r">${brl(c.v - c.c)}</td></tr>`).join('')}</tbody></table>
-  <h2>Produtos</h2><table><thead><tr><th>Produto</th><th class="r">Qtd</th><th class="r">Faturamento</th><th class="r">Lucro</th></tr></thead><tbody>${top.map(p => `<tr><td>${esc(p.nome)}</td><td class="r">${p.q}</td><td class="r">${brl(p.v)}</td><td class="r">${brl(p.v - p.c)}</td></tr>`).join('')}</tbody></table>
+   <h2>Resultado por produto</h2>${relProdutosTabela(r.prod, true)}
   <p class="small muted">Emitido em ${fmtDT(nowISO())} por ${esc(user.nome)}.</p>`, 'a4');
 };
 
@@ -3215,8 +3244,8 @@ ACT.orcVender = async () => {
   pdv = newCart(); pdv.clienteId = o.clienteId; pdv.orcId = o.id; pdv.desconto = o.desconto || 0;
   o.itens.forEach(i => {
     const p = i.prodId ? prodById(i.prodId) : null;
-    if (p && p.imei) { for (let k = 0; k < i.qtd; k++) pdv.itens.push({ key: uid(), prodId: p.id, nome: i.nome, qtd: 1, preco: i.preco, custo: p.custo, desc: 0, imei: '', imeiReq: true }); }
-    else pdv.itens.push({ key: uid(), prodId: p ? p.id : null, nome: i.nome, qtd: i.qtd, preco: i.preco, custo: p ? p.custo : 0, desc: 0, imei: '' });
+    if (p && p.imei) { for (let k = 0; k < i.qtd; k++) pdv.itens.push({ key: uid(), prodId: p.id, nome: i.nome, qtd: 1, preco: i.preco, custo: p.custo, custoInformado: p.custoInformado === true, desc: 0, imei: '', imeiReq: true }); }
+    else pdv.itens.push({ key: uid(), prodId: p ? p.id : null, nome: i.nome, qtd: i.qtd, preco: i.preco, custo: p ? p.custo : 0, custoInformado: p?.custoInformado === true, desc: 0, imei: '' });
   });
   const falta = o.itens.filter(i => { const p = i.prodId && prodById(i.prodId); return p && p.estoque < i.qtd; });
   closeAllModals(); view = 'pdv'; render();
