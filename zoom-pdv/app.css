@@ -783,3 +783,10 @@ img.foto.cart { width: 40px; height: 40px; border-radius: 9px; flex: none; }
   .pfoto { height: 104px; }
   .pcard.com-foto { min-height: 226px; }
 }
+
+
+/* Visibilidade de valores internos e impressão pelo navegador. */
+[data-finance-value][hidden], [data-finance-mask][hidden] { display: none !important; }
+@media print {
+  [data-finance-value], [data-finance-input], [data-act="toggleFinanceiro"] { display: none !important; }
+}

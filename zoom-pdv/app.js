@@ -549,6 +549,33 @@ const prodById = id => state.produtos.find(p => p.id === id);
 const cliById = id => state.clientes.find(c => c.id === id);
 const userById = id => state.users.find(u => u.id === id);
 const isAdmin = () => !!user && user.papel === 'admin';
+let financeiroVisivel = false;
+let financeiroTimer;
+const verFinanceiro = () => isAdmin() && financeiroVisivel;
+const financeiroOculto = () => verFinanceiro() ? '' : 'hidden';
+const valorPrivado = valor => `<span data-finance-value ${financeiroOculto()}>${valor}</span><span class="muted" data-finance-mask ${verFinanceiro() ? 'hidden' : ''} aria-label="Valor oculto">••••</span>`;
+const entradaPrivada = () => `data-finance-input type="${verFinanceiro() ? 'text' : 'password'}"`;
+const textoFinanceiro = () => verFinanceiro() ? 'Ocultar custo e lucro' : 'Mostrar custo e lucro';
+function definirFinanceiroVisivel(visivel) {
+  clearTimeout(financeiroTimer);
+  financeiroVisivel = Boolean(visivel && isAdmin());
+  if (financeiroVisivel) financeiroTimer = setTimeout(() => definirFinanceiroVisivel(false), 60000);
+  $$('[data-finance-value]').forEach(el => { el.hidden = !financeiroVisivel; });
+  $$('[data-finance-mask]').forEach(el => { el.hidden = financeiroVisivel; });
+  $$('[data-finance-input]').forEach(el => { el.type = financeiroVisivel ? 'text' : 'password'; });
+  const botao = $('[data-act="toggleFinanceiro"]');
+  if (botao) {
+    botao.textContent = textoFinanceiro();
+    botao.setAttribute('aria-pressed', String(financeiroVisivel));
+  }
+}
+window.addEventListener('blur', () => definirFinanceiroVisivel(false));
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && financeiroVisivel) definirFinanceiroVisivel(false);
+}, { capture: true });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) definirFinanceiroVisivel(false);
+});
 const caixaAberto = () => state.caixas.find(c => c.status === 'aberto');
 const osAtiva = o => o.status !== 'Entregue' && o.status !== 'Cancelada';
 const saldoFiado = id => sum(state.fiado.filter(f => f.clienteId === id), f => f.tipo === 'debito' ? f.valor : -f.valor);
@@ -622,7 +649,7 @@ const fld = (label, name, v, cls = 'c12', attrs = '') => `<div class="field ${cl
 const area = (label, name, v, cls = 'c12', attrs = '') => `<div class="field ${cls}"><label>${label}</label><textarea name="${name}" rows="3" ${attrs}>${esc(v ?? '')}</textarea></div>`;
 const sel = (label, name, opts, v, cls = 'c12', attrs = '') => `<div class="field ${cls}"><label>${label}</label><select name="${name}" ${attrs}>${opts.map(o => { const [val, txt] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(val)}" ${String(val) === String(v ?? '') ? 'selected' : ''}>${esc(txt)}</option>`; }).join('')}</select></div>`;
 const chk = (label, name, v, cls = 'c12') => `<label class="chk ${cls}"><input type="checkbox" name="${name}" ${v ? 'checked' : ''}><span>${label}</span></label>`;
-const moneyFld = (label, name, v, cls = 'c6', attrs = '') => fld(label, name, v ? moneyIn(v) : '', cls, `class="money" inputmode="decimal" placeholder="0,00" autocomplete="off" ${attrs}`);
+const moneyFld = (label, name, v, cls = 'c6', attrs = '') => fld(label, name, v ? moneyIn(v) : '', cls, `class="money" inputmode="decimal" placeholder="0,00" autocomplete="off" ${name === 'custo' ? entradaPrivada() : ''} ${attrs}`);
 function formData(f) { const o = {}; for (const el of f.elements) { if (!el.name) continue; o[el.name] = el.type === 'checkbox' ? el.checked : el.value; } return o; }
 const foot = (okLabel = 'Salvar', extra = '') => `<div class="modal-f">${extra}<div class="sp"></div><button type="button" class="btn" data-act="closeModal">Cancelar</button><button class="btn primary">${okLabel}</button></div>`;
 
@@ -754,6 +781,7 @@ function render() {
     <span id="save-ind"></span>
     <button class="pill ${cx ? 'ok' : ''}" data-act="nav" data-v="caixa"><i class="dot"></i>${cx ? 'Caixa aberto' : 'Caixa fechado'}</button>
     <span class="clock" id="clock"></span>
+    ${isAdmin() ? `<button class="btn sm" data-act="toggleFinanceiro" aria-pressed="${verFinanceiro()}" title="A exibição dura até um minuto e é encerrada ao sair da janela">${textoFinanceiro()}</button>` : ''}
     ${temaBtn()}
     <button class="icon-btn" data-act="ajuda" title="Atalhos de teclado (F1)">?</button>
   </header><section class="content ${V.cls || ''}${view !== ultimaView ? ' entra' : ''}" id="content">${V.render()}</section></main>`;
@@ -798,7 +826,8 @@ ACT.abrirWhatsIA = () => {
     toast('O WhatsApp IA está desligado. Feche e abra o Zoom PDV para ligar.', 'warn');
   });
 };
-ACT.logout = () => { user = null; try { sessionStorage.removeItem('zoom-pdv-user'); } catch (e) { } closeAllModals(); render(); };
+ACT.toggleFinanceiro = () => definirFinanceiroVisivel(!verFinanceiro());
+ACT.logout = () => { definirFinanceiroVisivel(false); user = null; try { sessionStorage.removeItem('zoom-pdv-user'); } catch (e) { } closeAllModals(); render(); };
 ACT.ajuda = () => openModal({
   title: 'Atalhos de teclado', size: 'sm', html: `<div class="modal-b kbd-list">
   <div><span>Ir para a tela de venda</span><kbd>F10</kbd></div>
@@ -866,7 +895,7 @@ VIEWS.dashboard = {
     <div class="grid g4">
       ${kpi('Faturamento hoje', brl(m.fat), dif === null ? 'Ontem: ' + brl(ontem.fat) : `<span class="${dif >= 0 ? 'pos' : 'neg'}">${dif >= 0 ? '▲' : '▼'} ${fmtPct(Math.abs(dif))}</span> em relação a ontem`, 'dark')}
       ${kpi('Vendas hoje', m.n, 'Ticket médio ' + brl(m.ticket))}
-      ${isAdmin() ? kpi('Lucro bruto hoje', brl(m.lucro), 'Margem ' + fmtPct(m.margem)) : kpi('Caixa', cx ? 'Aberto' : 'Fechado', cx ? 'desde ' + fmtH(cx.abertura) : '')}
+      ${isAdmin() ? kpi('Lucro bruto hoje', valorPrivado(brl(m.lucro)), valorPrivado('Margem ' + fmtPct(m.margem))) : kpi('Caixa', cx ? 'Aberto' : 'Fechado', cx ? 'desde ' + fmtH(cx.abertura) : '')}
       ${kpi('Assistência em andamento', osAt.length, osAt.filter(o => o.status === 'Pronta').length + ' pronta(s) para retirada')}
     </div>
     <div class="grid g-dash mt">
@@ -1399,10 +1428,10 @@ function prodTable() {
   if (!list.length) return '<div class="empty">Nenhum produto encontrado.</div>';
   return `<div class="tbl-wrap"><table class="t"><thead><tr><th>Código</th><th>Produto</th><th>Categoria</th><th class="right">Custo</th><th class="right">Preço</th><th class="right">Margem</th><th class="right">Estoque</th><th></th></tr></thead><tbody>
   ${list.map(p => `<tr class="click ${p.ativo ? '' : 'off'}" data-act="prodEdit" data-id="${p.id}"><td class="num">${esc(p.codigo)}</td><td><div class="prod-nome">${fotoTag(p.foto, 'mini') || `<span class="foto mini vazia">${icon('camera')}</span>`}<div><b>${esc(p.nome)}</b><small>${esc([p.marca, p.barras].filter(Boolean).join(' · '))}${p.imei ? ' · controla IMEI' : ''}</small></div></div></td><td><span class="tag" style="${catStyle(p.categoria)}">${esc(p.categoria)}</span></td>
-    <td class="right num">${brl(p.custo)}</td><td class="right num b">${brl(p.preco)}</td><td class="right num">${fmtPct(pct(p.preco - p.custo, p.preco))}</td>
+    <td class="right num">${valorPrivado(brl(p.custo))}</td><td class="right num b">${brl(p.preco)}</td><td class="right num">${valorPrivado(fmtPct(pct(p.preco - p.custo, p.preco)))}</td>
     <td class="right">${p.estoque <= 0 ? badge(p.estoque, 'red') : p.estoque <= p.estoqueMin ? badge(p.estoque, 'orange') : `<b>${p.estoque}</b>`}</td>
     <td><div class="acts"><button class="btn sm" data-act="estMov" data-id="${p.id}">Estoque</button><button class="btn sm" data-act="prodHist" data-id="${p.id}">Histórico</button></div></td></tr>`).join('')}
-  </tbody><tfoot><tr><td colspan="3">${list.length} produto(s)</td><td colspan="5" class="right muted">Em estoque: ${sum(list, p => Math.max(0, p.estoque))} un. · custo ${brl(sum(list, p => Math.max(0, p.estoque) * p.custo))}</td></tr></tfoot></table></div>`;
+  </tbody><tfoot><tr><td colspan="3">${list.length} produto(s)</td><td colspan="5" class="right muted">Em estoque: ${sum(list, p => Math.max(0, p.estoque))} un. · custo ${valorPrivado(brl(sum(list, p => Math.max(0, p.estoque) * p.custo)))}</td></tr></tfoot></table></div>`;
 }
 VIEWS.produtos = {
   title: 'Produtos', render() {
@@ -1431,8 +1460,8 @@ function prodModal(id) {
     <div class="form-grid">
     ${fld('Nome do produto *', 'nome', p.nome, 'c8', 'required autofocus placeholder="Ex.: Samsung Galaxy A15 128GB Azul"')}${sel('Categoria', 'categoria', state.categorias, p.categoria, 'c4')}
     ${fld('Marca', 'marca', p.marca, 'c4')}${fld('Código interno', 'codigo', p.codigo, 'c4', 'placeholder="automático"')}${fld('Código de barras (EAN)', 'barras', p.barras, 'c4', 'placeholder="passe o leitor aqui"')}
-    ${moneyFld('Custo unitário (R$) *', 'custo', temCustoRegistrado(p) ? String(p.custo) : '', 'c3', 'required data-in="prodCalc"')}${fld('Markup %', 'markup', mk, 'c3', 'inputmode="decimal" data-in="prodCalc" placeholder="ex.: 60"')}${moneyFld('Preço de venda *', 'preco', p.preco, 'c3', 'data-in="prodCalc"')}
-    <div class="field c3"><label>Margem de lucro</label><div id="prod-margem" style="padding:9px 0;font-weight:600">${p.preco ? fmtPct(pct(p.preco - p.custo, p.preco)) + ' · ' + brl(p.preco - p.custo) : '—'}</div></div>
+    ${moneyFld('Custo unitário (R$) *', 'custo', temCustoRegistrado(p) ? String(p.custo) : '', 'c3', 'required data-in="prodCalc"')}${fld('Markup %', 'markup', mk, 'c3', `inputmode="decimal" data-in="prodCalc" placeholder="ex.: 60" autocomplete="off" ${entradaPrivada()}`)}${moneyFld('Preço de venda *', 'preco', p.preco, 'c3', 'data-in="prodCalc"')}
+    <div class="field c3"><label>Margem de lucro</label><div id="prod-margem" style="padding:9px 0;font-weight:600">${valorPrivado(p.preco ? fmtPct(pct(p.preco - p.custo, p.preco)) + ' · ' + brl(p.preco - p.custo) : '—')}</div></div>
     <p class="hint c12">Informe quanto você pagou por uma unidade. Digite 0,00 se o produto realmente teve custo zero.</p>
     ${id ? `<div class="field c3"><label>Estoque atual</label><div style="padding:9px 0"><b>${p.estoque}</b> <button type="button" class="btn sm ghost" data-act="estMov" data-id="${id}">ajustar</button></div></div>` : fld('Estoque inicial', 'estoque', 0, 'c3', 'type="number" step="1" min="0"')}
     ${fld('Estoque mínimo', 'estoqueMin', p.estoqueMin, 'c3', 'type="number" step="1" min="0"')}
@@ -1490,7 +1519,7 @@ IN.prodCalc = el => {
   if (el.name === 'markup') { const m = parseFloat(String(el.value).replace(',', '.')); if (!isNaN(m) && custo) f.preco.value = moneyIn(Math.round(custo * (1 + m / 100))); }
   const preco = parseMoney(f.preco.value);
   if (el.name !== 'markup') f.markup.value = custo ? ((preco / custo - 1) * 100).toFixed(0) : '';
-  $('#prod-margem').textContent = preco ? fmtPct(pct(preco - custo, preco)) + ' · ' + brl(preco - custo) : '—';
+  $('#prod-margem [data-finance-value]').textContent = preco ? fmtPct(pct(preco - custo, preco)) + ' · ' + brl(preco - custo) : '—';
 };
 FORMS.produto = f => {
   const d = formData(f); const id = +f.dataset.id || null;
@@ -1554,10 +1583,10 @@ function entBody() {
   return `<div class="form-grid">${fld('Fornecedor', 'fornecedor', entDraft.fornecedor, 'c8')}${fld('Nº da nota / pedido', 'nota', entDraft.nota, 'c4')}</div>
   <table class="t mt"><thead><tr><th>Produto</th><th style="width:90px">Qtd</th><th style="width:130px">Custo unit.</th><th class="right" style="width:110px">Subtotal</th><th style="width:36px"></th></tr></thead><tbody>
   ${entDraft.rows.map((r, i) => `<tr class="ent-row"><td><select name="prod" data-ch="entProd" data-i="${i}"><option value="">Selecione…</option>${prods.map(p => `<option value="${p.id}" ${String(p.id) === String(r.prodId) ? 'selected' : ''}>${esc(p.nome)} (est. ${p.estoque})</option>`).join('')}</select></td>
-    <td><input name="qtd" type="number" min="1" value="${esc(r.qtd)}" data-in="entCalc"></td><td><input name="custo" class="money" inputmode="decimal" value="${esc(r.custo)}" placeholder="0,00" data-in="entCalc"></td>
-    <td class="right num">${brl((parseInt(r.qtd, 10) || 0) * parseMoney(r.custo))}</td><td><button class="icon-btn" data-act="entDel" data-i="${i}">×</button></td></tr>`).join('')}
+    <td><input name="qtd" type="number" min="1" value="${esc(r.qtd)}" data-in="entCalc"></td><td><input name="custo" class="money" inputmode="decimal" autocomplete="off" ${entradaPrivada()} value="${esc(r.custo)}" placeholder="0,00" data-in="entCalc"></td>
+    <td class="right num">${valorPrivado(brl((parseInt(r.qtd, 10) || 0) * parseMoney(r.custo)))}</td><td><button class="icon-btn" data-act="entDel" data-i="${i}">×</button></td></tr>`).join('')}
   </tbody></table><button class="btn sm ghost mt" data-act="entAdd">+ Adicionar produto</button>
-  <div class="os-tot"><span class="muted">Total da entrada</span><b id="ent-tot">${brl(tot)}</b></div><p class="hint">O custo informado atualiza o preço de custo do produto.</p>`;
+  <div class="os-tot"><span class="muted">Total da entrada</span><b id="ent-tot">${valorPrivado(brl(tot))}</b></div><p class="hint">O custo informado atualiza o preço de custo do produto.</p>`;
 }
 function entSync() {
   const b = $('#ent-body'); if (!b) return;
@@ -1566,7 +1595,7 @@ function entSync() {
 }
 const entRerender = () => { $('#ent-body').innerHTML = entBody(); };
 CH.entProd = el => { entSync(); const r = entDraft.rows[+el.dataset.i]; const p = prodById(+el.value); if (p && !r.custo && temCustoRegistrado(p)) r.custo = moneyIn(p.custo); entRerender(); };
-IN.entCalc = () => { entSync(); $('#ent-tot').textContent = brl(sum(entDraft.rows, r => (parseInt(r.qtd, 10) || 0) * parseMoney(r.custo))); };
+IN.entCalc = () => { entSync(); $('#ent-tot [data-finance-value]').textContent = brl(sum(entDraft.rows, r => (parseInt(r.qtd, 10) || 0) * parseMoney(r.custo))); };
 ACT.entAdd = () => { entSync(); entDraft.rows.push({ prodId: '', qtd: '1', custo: '' }); entRerender(); };
 ACT.entDel = el => { entSync(); entDraft.rows.splice(+el.dataset.i, 1); if (!entDraft.rows.length) entDraft.rows.push({ prodId: '', qtd: '1', custo: '' }); entRerender(); };
 ACT.entSalvar = () => {
@@ -1581,6 +1610,11 @@ ACT.entSalvar = () => {
 const CSV_HEAD = ['codigo', 'nome', 'categoria', 'marca', 'barras', 'custo', 'preco', 'estoque', 'estoque_minimo'];
 ACT.exportProd = () => {
   const rows = [CSV_HEAD, ...state.produtos.map(p => [p.codigo, p.nome, p.categoria, p.marca, p.barras, temCustoRegistrado(p) ? moneyIn(p.custo) : '', moneyIn(p.preco), p.estoque, p.estoqueMin])];
+  if (!verFinanceiro()) {
+    const colunaCusto = CSV_HEAD.indexOf('custo');
+    rows[0] = CSV_HEAD.filter((_, index) => index !== colunaCusto);
+    rows.slice(1).forEach(row => row.splice(colunaCusto, 1));
+  }
   download(`produtos-${dayKey()}.csv`, toCSV(rows));
 };
 ACT.pickCSV = async () => {
@@ -1630,13 +1664,13 @@ VIEWS.estoque = {
       const list = state.produtos.filter(p => p.ativo && p.estoque <= p.estoqueMin).sort((a, b) => a.categoria.localeCompare(b.categoria) || a.nome.localeCompare(b.nome));
       const sug = p => Math.max(p.estoqueMin * 2 - p.estoque, 1);
       body = `<div class="toolbar"><span class="muted">Produtos no estoque mínimo ou abaixo. A sugestão de compra leva o estoque ao dobro do mínimo.</span><div class="sp"></div>${list.length ? '<button class="btn" data-act="copiarRepor">Copiar lista para o fornecedor</button><button class="btn primary" data-act="entradaModal">Lançar entrada</button>' : ''}</div>
-      <div class="card">${list.length ? `<table class="t"><thead><tr><th>Produto</th><th>Categoria</th><th class="right">Estoque</th><th class="right">Mínimo</th><th class="right">Comprar</th><th class="right">Custo estimado</th></tr></thead><tbody>${list.map(p => `<tr class="click" data-act="estMov" data-id="${p.id}"><td><b>${esc(p.nome)}</b></td><td>${esc(p.categoria)}</td><td class="right ${p.estoque <= 0 ? 'neg b' : ''}">${p.estoque}</td><td class="right">${p.estoqueMin}</td><td class="right b">${sug(p)}</td><td class="right num">${brl(sug(p) * p.custo)}</td></tr>`).join('')}</tbody><tfoot><tr><td colspan="5">Total estimado da compra</td><td class="right num">${brl(sum(list, p => sug(p) * p.custo))}</td></tr></tfoot></table>` : '<div class="empty">Nenhum produto precisa de reposição.</div>'}</div>`;
+      <div class="card">${list.length ? `<table class="t"><thead><tr><th>Produto</th><th>Categoria</th><th class="right">Estoque</th><th class="right">Mínimo</th><th class="right">Comprar</th><th class="right">Custo estimado</th></tr></thead><tbody>${list.map(p => `<tr class="click" data-act="estMov" data-id="${p.id}"><td><b>${esc(p.nome)}</b></td><td>${esc(p.categoria)}</td><td class="right ${p.estoque <= 0 ? 'neg b' : ''}">${p.estoque}</td><td class="right">${p.estoqueMin}</td><td class="right b">${sug(p)}</td><td class="right num">${valorPrivado(brl(sug(p) * p.custo))}</td></tr>`).join('')}</tbody><tfoot><tr><td colspan="5">Total estimado da compra</td><td class="right num">${valorPrivado(brl(sum(list, p => sug(p) * p.custo)))}</td></tr></tfoot></table>` : '<div class="empty">Nenhum produto precisa de reposição.</div>'}</div>`;
     } else {
       const ps = state.produtos.filter(p => p.ativo && p.estoque > 0);
       const cats = {}; ps.forEach(p => { const c = cats[p.categoria] = cats[p.categoria] || { q: 0, custo: 0, venda: 0 }; c.q += p.estoque; c.custo += p.estoque * p.custo; c.venda += p.estoque * p.preco; });
       const tc = sum(ps, p => p.estoque * p.custo), tv = sum(ps, p => p.estoque * p.preco);
-      body = `<div class="grid g4">${kpi('Unidades em estoque', sum(ps, p => p.estoque))}${kpi('Valor de custo', brl(tc), '', 'dark')}${kpi('Valor de venda', brl(tv))}${kpi('Lucro potencial', brl(tv - tc), 'Margem ' + fmtPct(pct(tv - tc, tv)))}</div>
-      <div class="card mt"><table class="t"><thead><tr><th>Categoria</th><th class="right">Unidades</th><th class="right">Custo</th><th class="right">Venda</th><th class="right">Lucro potencial</th></tr></thead><tbody>${Object.entries(cats).sort((a, b) => b[1].custo - a[1].custo).map(([k, c]) => `<tr><td>${esc(k)}</td><td class="right">${c.q}</td><td class="right num">${brl(c.custo)}</td><td class="right num">${brl(c.venda)}</td><td class="right num pos">${brl(c.venda - c.custo)}</td></tr>`).join('')}</tbody></table></div>`;
+      body = `<div class="grid g4">${kpi('Unidades em estoque', sum(ps, p => p.estoque))}${kpi('Valor de custo', valorPrivado(brl(tc)), '', 'dark')}${kpi('Valor de venda', brl(tv))}${kpi('Lucro potencial', valorPrivado(brl(tv - tc)), valorPrivado('Margem ' + fmtPct(pct(tv - tc, tv))))}</div>
+      <div class="card mt"><table class="t"><thead><tr><th>Categoria</th><th class="right">Unidades</th><th class="right">Custo</th><th class="right">Venda</th><th class="right">Lucro potencial</th></tr></thead><tbody>${Object.entries(cats).sort((a, b) => b[1].custo - a[1].custo).map(([k, c]) => `<tr><td>${esc(k)}</td><td class="right">${c.q}</td><td class="right num">${valorPrivado(brl(c.custo))}</td><td class="right num">${brl(c.venda)}</td><td class="right num pos">${valorPrivado(brl(c.venda - c.custo))}</td></tr>`).join('')}</tbody></table></div>`;
     }
     return `<div class="tabs" style="margin-bottom:16px">${tabs.map(([k, l]) => `<button class="tab ${estUI.tab === k ? 'on' : ''}" data-act="estTab" data-t="${k}">${l}</button>`).join('')}</div>${body}`;
   }
@@ -2722,6 +2756,10 @@ ACT.vendRange = el => { vendUI.ate = dayKey(); vendUI.de = addDays(vendUI.ate, -
 ACT.exportVendas = () => {
   const rows = [['numero', 'data', 'cliente', 'itens', 'subtotal', 'descontos', 'total', 'custo', 'lucro', 'pagamento', 'atendente', 'status']];
   vendasFiltradas().reverse().forEach(v => rows.push([v.num, fmtDT(v.data), v.clienteId ? (cliById(v.clienteId) || {}).nome : 'Consumidor final', v.itens.map(i => `${i.qtd}x ${i.nome}`).join(' | '), moneyIn(v.subtotal), moneyIn(v.descItens + v.desconto), moneyIn(v.total), moneyIn(custoVenda(v)), moneyIn(v.total - custoVenda(v)), v.pagamentos.map(p => FORMAS[p.forma] + ' ' + moneyIn(p.valor)).join(' + '), (userById(v.userId) || {}).nome, v.status]));
+  if (!verFinanceiro()) {
+    const colunaCusto = rows[0].indexOf('custo');
+    rows.forEach(row => row.splice(colunaCusto, 2));
+  }
   download(`vendas-${vendUI.de}-a-${vendUI.ate}.csv`, toCSV(rows));
 };
 ACT.vendaDet = el => vendaDetalhe(+el.dataset.id);
@@ -2734,7 +2772,7 @@ function vendaDetalhe(id) {
     ${v.itens.map(i => `<tr><td>${esc(i.nome)}${i.imei ? `<small>IMEI/série: ${esc(i.imei)}</small>` : ''}</td><td class="right">${i.qtd}</td><td class="right num">${brl(i.preco)}</td><td class="right num">${i.desc ? brl(i.desc) : '—'}</td><td class="right num">${brl(lineTotal(i))}</td></tr>`).join('')}
     </tbody><tfoot>${v.desconto ? `<tr><td colspan="4">Desconto na venda</td><td class="right num">−${brl(v.desconto)}</td></tr>` : ''}<tr><td colspan="4">Total</td><td class="right num">${brl(v.total)}</td></tr></tfoot></table>
     <div class="grid g2 mt"><div class="card" style="box-shadow:none;border:1px solid var(--line)"><div class="card-h"><h3>Pagamento</h3></div>${v.pagamentos.map(p => `<div class="list-item"><div class="grow">${FORMAS[p.forma]}${p.parcelas > 1 ? ` · ${p.parcelas}x` : ''}</div><b class="num">${brl(p.valor)}</b></div>`).join('')}${v.troco ? `<div class="list-item"><div class="grow">Troco</div><b class="num">${brl(v.troco)}</b></div>` : ''}</div>
-    ${isAdmin() ? `<div class="card" style="box-shadow:none;border:1px solid var(--line)"><div class="card-h"><h3>Resultado</h3></div><div class="list-item"><div class="grow">Custo dos produtos</div><b class="num">${brl(custoVenda(v))}</b></div><div class="list-item"><div class="grow">Lucro bruto</div><b class="num pos">${brl(v.total - custoVenda(v))}</b></div><div class="list-item"><div class="grow">Margem</div><b>${fmtPct(pct(v.total - custoVenda(v), v.total))}</b></div></div>` : ''}</div>
+    ${isAdmin() ? `<div class="card" style="box-shadow:none;border:1px solid var(--line)"><div class="card-h"><h3>Resultado</h3></div><div class="list-item"><div class="grow">Custo dos produtos</div><b class="num">${valorPrivado(brl(custoVenda(v)))}</b></div><div class="list-item"><div class="grow">Lucro bruto</div><b class="num pos">${valorPrivado(brl(v.total - custoVenda(v)))}</b></div><div class="list-item"><div class="grow">Margem</div><b>${valorPrivado(fmtPct(pct(v.total - custoVenda(v), v.total)))}</b></div></div>` : ''}</div>
   </div><div class="modal-f"><button class="btn" data-act="printVenda" data-id="${v.id}">Imprimir comprovante</button>${garBtn(v)}${c && c.telefone ? `<button class="btn" data-act="whatsVenda" data-id="${v.id}">Enviar no WhatsApp</button>` : ''}<div class="sp"></div>${isAdmin() && v.status === 'ok' ? `<button class="btn link-danger" data-act="cancelarVenda" data-id="${v.id}">Cancelar venda</button>` : ''}<button class="btn primary" data-act="closeModal">Fechar</button></div>` });
 }
 ACT.cancelarVenda = async el => {
@@ -2777,7 +2815,7 @@ VIEWS.financeiro = {
     const [y, m] = finUI.mes.split('-').map(Number);
     const fat = metricas(vendasNoPeriodo(`${finUI.mes}-01`, `${finUI.mes}-31`));
     return tabs + `<div class="toolbar"><input type="month" value="${finUI.mes}" data-ch="finMes"><span class="muted">${MESES[m - 1]} de ${y}</span><div class="sp"></div><button class="btn primary" data-act="despesaModal">+ Nova conta / despesa</button></div>
-    <div class="grid g4">${kpi('Despesas do mês', brl(pago + pend))}${kpi('Pagas', brl(pago))}${kpi('A pagar', brl(pend), venc.length ? `<span class="neg">${venc.length} vencida(s)</span>` : '')}${kpi('Lucro do mês', brl(fat.lucro - pago), `Lucro bruto ${brl(fat.lucro)} − despesas pagas`, 'dark')}</div>
+    <div class="grid g4">${kpi('Despesas do mês', brl(pago + pend))}${kpi('Pagas', brl(pago))}${kpi('A pagar', brl(pend), venc.length ? `<span class="neg">${venc.length} vencida(s)</span>` : '')}${kpi('Lucro do mês', valorPrivado(brl(fat.lucro - pago)), valorPrivado(`Lucro bruto ${brl(fat.lucro)} − despesas pagas`), 'dark')}</div>
     <div class="card mt">${list.length ? `<table class="t"><thead><tr><th>Vencimento</th><th>Descrição</th><th>Categoria</th><th class="right">Valor</th><th>Situação</th><th></th></tr></thead><tbody>${list.map(d => `<tr><td class="${!d.pago && d.vencimento < hoje ? 'overdue' : ''}">${fmtKey(d.vencimento)}</td><td><b>${esc(d.desc)}</b>${d.obs ? `<small>${esc(d.obs)}</small>` : ''}</td><td>${esc(d.categoria)}</td><td class="right num">${brl(d.valor)}</td><td>${d.pago ? badge('Paga ' + (d.pagoEm ? fmtD(d.pagoEm) : ''), 'green') : d.vencimento < hoje ? badge('Vencida', 'red') : badge('A pagar', 'orange')}</td><td><div class="acts">${d.pago ? '' : `<button class="btn sm ok" data-act="despPagar" data-id="${d.id}">Pagar</button>`}<button class="btn sm" data-act="despesaModal" data-id="${d.id}">Editar</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nenhuma conta neste mês.</div>'}</div>`;
   }
 };
@@ -2871,10 +2909,10 @@ function relProdutosTabela(produtos, imprimir = false) {
   const num = imprimir ? 'r' : 'right num';
   const temPendencias = lista.some(p => p.semCusto);
   return `
-    ${temPendencias ? '<p class="muted small">Há vendas antigas com custo sem confirmação. Os resultados desses produtos e os totais gerais de lucro podem estar incompletos.</p>' : ''}
+    ${!imprimir && temPendencias ? '<p class="muted small">Há vendas antigas com custo sem confirmação. Os resultados desses produtos e os totais gerais de lucro podem estar incompletos.</p>' : ''}
     <div class="${imprimir ? '' : 'tbl-wrap'}"><table class="${imprimir ? '' : 't'}">
-      <thead><tr><th>Produto</th><th class="${num}">Qtd. vendida</th><th class="${num}">Receita após descontos</th><th class="${num}">Custo dos vendidos</th><th class="${num}">Lucro bruto</th><th class="${num}">Margem</th></tr></thead>
-      <tbody>${lista.map(p => `<tr><td>${esc(p.nome)}${p.semCusto ? `<div class="muted small">Custo a confirmar em ${p.semCusto} un.</div>` : ''}</td><td class="${num}">${p.q}</td><td class="${num}">${brl(p.v)}</td><td class="${num}">${p.semCusto ? 'Parcial · ' : ''}${brl(p.c)}</td><td class="${num} ${p.semCusto ? '' : (p.v - p.c < 0 ? 'neg' : 'pos')}">${p.semCusto ? '—' : brl(p.v - p.c)}</td><td class="${num}">${p.semCusto || !p.v ? '—' : fmtPct(pct(p.v - p.c, p.v))}</td></tr>`).join('')}</tbody>
+      <thead><tr><th>Produto</th><th class="${num}">Qtd. vendida</th><th class="${num}">Receita após descontos</th>${imprimir ? '' : `<th class="${num}">Custo dos vendidos</th><th class="${num}">Lucro bruto</th><th class="${num}">Margem</th>`}</tr></thead>
+      <tbody>${lista.map(p => `<tr><td>${esc(p.nome)}${!imprimir && p.semCusto ? `<div class="muted small">Custo a confirmar em ${p.semCusto} un.</div>` : ''}</td><td class="${num}">${p.q}</td><td class="${num}">${brl(p.v)}</td>${imprimir ? '' : `<td class="${num}">${valorPrivado((p.semCusto ? 'Parcial · ' : '') + brl(p.c))}</td><td class="${num}">${valorPrivado(p.semCusto ? '—' : brl(p.v - p.c))}</td><td class="${num}">${valorPrivado(p.semCusto || !p.v ? '—' : fmtPct(pct(p.v - p.c, p.v)))}</td>`}</tr>`).join('')}</tbody>
     </table></div>`;
 }
 VIEWS.relatorios = {
@@ -2886,17 +2924,17 @@ VIEWS.relatorios = {
     return `<div class="toolbar"><div class="tabs">${P.map(([k, l]) => `<button class="tab ${relUI.periodo === k ? 'on' : ''}" data-act="relPer" data-p="${k}">${l}</button>`).join('')}</div>
       ${relUI.periodo === 'custom' ? `<input type="date" value="${de}" data-ch="relDe"><span class="muted">até</span><input type="date" value="${ate}" data-ch="relAte">` : `<span class="muted">${fmtKey(de)}${de !== ate ? ' a ' + fmtKey(ate) : ''}</span>`}
       <div class="sp"></div><button class="btn" data-act="relPrint">Imprimir relatório</button></div>
-    <div class="grid g4">${kpi('Faturamento', brl(r.m.fat), `${r.m.n} vendas · ticket ${brl(r.m.ticket)}`, 'dark')}${kpi('Lucro bruto', brl(r.m.lucro), 'Margem ' + fmtPct(r.m.margem))}${kpi('Despesas pagas', brl(r.despTot))}${kpi('Lucro líquido', `<span class="${r.lucroLiq < 0 ? 'neg' : ''}">${brl(r.lucroLiq)}</span>`, 'Lucro bruto − despesas')}</div>
-    <div class="grid g4 mt">${kpi('Custo das mercadorias', brl(r.m.custo))}${kpi('Descontos concedidos', brl(r.descontos))}${kpi('Receita de serviços', brl(r.servicos), `${r.osAb} OS abertas · ${r.osEnt} entregues`)}${kpi('Vendas canceladas', r.canc.length, brl(sum(r.canc, v => v.total)))}</div>
+    <div class="grid g4">${kpi('Faturamento', brl(r.m.fat), `${r.m.n} vendas · ticket ${brl(r.m.ticket)}`, 'dark')}${kpi('Lucro bruto', valorPrivado(brl(r.m.lucro)), valorPrivado('Margem ' + fmtPct(r.m.margem)))}${kpi('Despesas pagas', brl(r.despTot))}${kpi('Lucro líquido', valorPrivado(brl(r.lucroLiq)), 'Lucro bruto − despesas')}</div>
+    <div class="grid g4 mt">${kpi('Custo das mercadorias', valorPrivado(brl(r.m.custo)))}${kpi('Descontos concedidos', brl(r.descontos))}${kpi('Receita de serviços', brl(r.servicos), `${r.osAb} OS abertas · ${r.osEnt} entregues`)}${kpi('Vendas canceladas', r.canc.length, brl(sum(r.canc, v => v.total)))}</div>
     <section class="card mt"><div class="card-h"><h3>Resultado por produto</h3></div>${relProdutosTabela(r.prod)}</section>
     <div class="card mt"><div class="card-h"><h3>Faturamento ${r.nd <= 62 ? 'por dia' : 'por mês'}</h3></div>${barChart(r.serie, { h: 220 })}</div>
     <div class="grid g2 mt">
       <div class="card"><div class="card-h"><h3>Por forma de pagamento</h3></div>${hbars(Object.entries(r.forma).filter(([, v]) => v).map(([k, v]) => ({ l: FORMAS[k], v })))}</div>
       <div class="card"><div class="card-h"><h3>Por categoria</h3></div>${hbars(Object.entries(r.cat).sort((a, b) => b[1].v - a[1].v).map(([k, c]) => ({ l: k, v: c.v })))}</div>
       <div class="card"><div class="card-h"><h3>Mais vendidos (quantidade)</h3></div>${topQ.length ? `<table class="t"><tbody>${topQ.map((p, i) => `<tr><td class="muted">${i + 1}</td><td>${esc(p.nome)}</td><td class="right b">${p.q}</td><td class="right num">${brl(p.v)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Sem vendas.</div>'}</div>
-      <div class="card"><div class="card-h"><h3>Mais lucrativos</h3></div>${topL.length ? `<table class="t"><tbody>${topL.map((p, i) => `<tr><td class="muted">${i + 1}</td><td>${esc(p.nome)}</td><td class="right num pos b">${brl(p.v - p.c)}</td><td class="right muted">${fmtPct(pct(p.v - p.c, p.v))}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Sem vendas.</div>'}</div>
+      <div class="card" data-finance-value ${financeiroOculto()}><div class="card-h"><h3>Mais lucrativos</h3></div>${topL.length ? `<table class="t"><tbody>${topL.map((p, i) => `<tr><td class="muted">${i + 1}</td><td>${esc(p.nome)}</td><td class="right num pos b">${brl(p.v - p.c)}</td><td class="right muted">${fmtPct(pct(p.v - p.c, p.v))}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Sem vendas.</div>'}</div>
       <div class="card"><div class="card-h"><h3>Por atendente</h3></div>${Object.keys(r.vend).length ? `<table class="t"><thead><tr><th>Atendente</th><th class="right">Vendas</th><th class="right">Total</th><th class="right">Ticket</th></tr></thead><tbody>${Object.entries(r.vend).sort((a, b) => b[1].v - a[1].v).map(([k, x]) => `<tr><td>${esc(k)}</td><td class="right">${x.n}</td><td class="right num">${brl(x.v)}</td><td class="right num">${brl(x.v / x.n)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Sem vendas.</div>'}</div>
-      <div class="card"><div class="card-h"><h3>Categorias: lucro</h3></div>${Object.keys(r.cat).length ? `<table class="t"><thead><tr><th>Categoria</th><th class="right">Qtd</th><th class="right">Lucro</th><th class="right">Margem</th></tr></thead><tbody>${Object.entries(r.cat).sort((a, b) => (b[1].v - b[1].c) - (a[1].v - a[1].c)).map(([k, c]) => `<tr><td>${esc(k)}</td><td class="right">${c.q}</td><td class="right num">${brl(c.v - c.c)}</td><td class="right">${fmtPct(pct(c.v - c.c, c.v))}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Sem vendas.</div>'}</div>
+      <div class="card" data-finance-value ${financeiroOculto()}><div class="card-h"><h3>Categorias: lucro</h3></div>${Object.keys(r.cat).length ? `<table class="t"><thead><tr><th>Categoria</th><th class="right">Qtd</th><th class="right">Lucro</th><th class="right">Margem</th></tr></thead><tbody>${Object.entries(r.cat).sort((a, b) => (b[1].v - b[1].c) - (a[1].v - a[1].c)).map(([k, c]) => `<tr><td>${esc(k)}</td><td class="right">${c.q}</td><td class="right num">${brl(c.v - c.c)}</td><td class="right">${fmtPct(pct(c.v - c.c, c.v))}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Sem vendas.</div>'}</div>
     </div>`;
   }
 };
@@ -2906,9 +2944,9 @@ CH.relAte = el => { if (el.value) { relUI.ate = el.value; render(); } };
 ACT.relPrint = () => {
   const [de, ate] = periodoRange(relUI.periodo); const r = relatorio(de, ate);
   printHTML(`${lojaHeaderA4('Relatório de vendas', fmtKey(de) + (de !== ate ? ' a ' + fmtKey(ate) : ''))}
-  <div class="g4">${[['Faturamento', brl(r.m.fat)], ['Vendas', r.m.n], ['Ticket médio', brl(r.m.ticket)], ['Lucro bruto', brl(r.m.lucro)], ['Custo mercadorias', brl(r.m.custo)], ['Despesas pagas', brl(r.despTot)], ['Lucro líquido', brl(r.lucroLiq)], ['Margem bruta', fmtPct(r.m.margem)]].map(([k, v]) => `<div class="box"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('')}</div>
+  <div class="g4">${[['Faturamento', brl(r.m.fat)], ['Vendas', r.m.n], ['Ticket médio', brl(r.m.ticket)]].map(([k, v]) => `<div class="box"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('')}</div>
   <h2>Formas de pagamento</h2><table><tbody>${Object.entries(r.forma).map(([k, v]) => `<tr><td>${FORMAS[k]}</td><td class="r">${brl(v)}</td></tr>`).join('')}</tbody></table>
-  <h2>Categorias</h2><table><thead><tr><th>Categoria</th><th class="r">Qtd</th><th class="r">Faturamento</th><th class="r">Lucro</th></tr></thead><tbody>${Object.entries(r.cat).map(([k, c]) => `<tr><td>${esc(k)}</td><td class="r">${c.q}</td><td class="r">${brl(c.v)}</td><td class="r">${brl(c.v - c.c)}</td></tr>`).join('')}</tbody></table>
+  <h2>Categorias</h2><table><thead><tr><th>Categoria</th><th class="r">Qtd</th><th class="r">Faturamento</th></tr></thead><tbody>${Object.entries(r.cat).map(([k, c]) => `<tr><td>${esc(k)}</td><td class="r">${c.q}</td><td class="r">${brl(c.v)}</td></tr>`).join('')}</tbody></table>
    <h2>Resultado por produto</h2>${relProdutosTabela(r.prod, true)}
   <p class="small muted">Emitido em ${fmtDT(nowISO())} por ${esc(user.nome)}.</p>`, 'a4');
 };
