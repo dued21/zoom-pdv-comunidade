@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs/promises');
@@ -30,6 +31,7 @@ test('devolução atômica, auditoria e portal isolado com SQLite', { timeout: 2
     }
     assert.equal(conectado, true);
     const data = new Date().toISOString();
+    const tokenExpirado = 'd7'.repeat(24);
     const fixture = {
       config: { loja: { nome: 'Loja <b>Teste</b>' } }, seq: {},
       users: [{ id: 1, nome: 'Operadora Teste', pin: '8574', papel: 'admin' }, { id: 2, nome: 'Balcão', pin: '9852', papel: 'vendedor' }],
@@ -42,6 +44,8 @@ test('devolução atômica, auditoria e portal isolado com SQLite', { timeout: 2
         servicos: [{ desc: 'Troca de tela', valor: 10000 }], pecas: [{ desc: 'Tela <teste>', valor: 5000, custo: 2000, qtd: 1 }], desconto: 1000,
         clienteId: 1, laudo: 'Laudo confidencial', historico: [] }],
       clientes: [{ id: 1, nome: 'Nome confidencial', telefone: '11988887777' }],
+      portaisOS: [{ id: createHash('sha256').update(tokenExpirado).digest('hex'), osId: 2,
+        userId: 1, criado: '2025-01-01T00:00:00.000Z', expira: '2025-01-31T00:00:00.000Z' }],
     };
     assert.equal((await post('/api/migrar', fixture)).status, 200);
     let base = await snapshot();
@@ -75,7 +79,18 @@ test('devolução atômica, auditoria e portal isolado com SQLite', { timeout: 2
       && e.antes.custo === 500 && e.depois.custo === 550 && e.depois.estoque === 11));
     assert.ok(logs.eventos.some(e => e.acao === 'Retorno para troca'));
 
+    const expirado = publico + '/acompanhar/' + tokenExpirado;
+    assert.equal((await snapshot()).state.portaisOS.length, 1);
+    for (const req of [{}, { method: 'POST', body: new URLSearchParams({ decisao: 'aprovar', versao: '0'.repeat(64) }) }]) {
+      const resposta = await fetchComLimite(expirado, req);
+      assert.equal(resposta.status, 404);
+      assert.match(await resposta.text(), /Link indisponível ou expirado/);
+    }
+    assert.equal((await snapshot()).state.os[0].status, 'Aguardando aprovação');
+    const anterior = await loja('os-link', { osId: 2 }).then(r => r.json());
+    assert.equal((await fetchComLimite(publico + new URL(anterior.url).pathname)).status, 200);
     const link = await loja('os-link', { osId: 2 }).then(r => r.json());
+    assert.equal((await fetchComLimite(publico + new URL(anterior.url).pathname)).status, 404);
     assert.equal(new URL(link.url).origin, 'https://assistencia.example');
     const rota = new URL(link.url).pathname;
     assert.equal((await fetchComLimite(publico + '/api/estado')).status, 404);
