@@ -98,7 +98,21 @@ function criarControle() {
   function consumir(provas) {
     for (const p of provas) if (p) autorizacoes.delete(p.id);
   }
-  return { iniciar, sessao, sair: id => sessoes.delete(id), autorizar, verificar, consumir };
+  function revogarUsuario(userId) {
+    for (const [id, registro] of sessoes) {
+      if (registro.userId === userId) sessoes.delete(id);
+    }
+    for (const [id, prova] of autorizacoes) {
+      if (prova.userId === userId || prova.responsavel.id === userId) autorizacoes.delete(id);
+    }
+  }
+  function revogarTodas(exceto) {
+    const atual = sessoes.get(exceto);
+    sessoes.clear();
+    autorizacoes.clear();
+    if (atual) sessoes.set(exceto, atual);
+  }
+  return { iniciar, sessao, sair: id => sessoes.delete(id), autorizar, verificar, consumir, revogarUsuario, revogarTodas };
 }
 function camposPublicos(estado) {
   if (!estado) return estado;

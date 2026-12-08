@@ -475,7 +475,7 @@ async function operarLoja(rota, dados = {}, atualizar = false) {
     if (srv.pendente || srv.enviando) throw new Error('Aguarde o servidor salvar as alterações e tente novamente.');
   }
   const r = await api('/api/loja/' + rota, { method: 'POST', body: JSON.stringify({
-    ...dados, bancoId: srv.bancoId, operadorId: user.id, pin: controleAtivo() ? undefined : String(user.pin),
+    ...dados, bancoId: srv.bancoId, operadorId: user.id, pinOperador: controleAtivo() ? undefined : String(user.pin),
   }), signal: AbortSignal.timeout(15000) });
   const resposta = await r.json();
   if (!r.ok) {

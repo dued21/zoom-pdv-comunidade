@@ -272,7 +272,7 @@ async function apiOperacoesLoja(req, res, rota) {
     if (rota === '/api/loja/sessao/sair') { controle.sair(sessao); return enviar(res, 200, { ok: true }); }
     const gerenciado = permissoes.ativa(db.state);
     const operador = gerenciado ? controle.sessao(db.state, sessao, aparelho) :
-      permissoes.encontrarOperador(db.state, corpo.operadorId, corpo.pin);
+      permissoes.encontrarOperador(db.state, corpo.operadorId, corpo.pinOperador ?? corpo.pin);
     if (rota === '/api/loja/os-senha/revelar') {
       if (!['admin', 'tecnico'].includes(operador.papel)) {
         return enviar(res, 403, { erro: 'A senha do aparelho está disponível para administração e assistência técnica.' });
@@ -358,15 +358,28 @@ async function apiOperacoesLoja(req, res, rota) {
       return res.end(resposta.arquivo);
     }
     if (rota === '/api/loja/permissoes') {
+      const antes = permissoes.ativa(db.state);
       const novo = structuredClone(db.state);
       const politica = permissoes.salvarPolitica(novo, corpo, operador);
       salvarEstado(novo);
+      if (antes !== politica.ativo) {
+        const atual = politica.ativo && controle.sessao(novo, sessao, aparelho, false)?.id === operador.id ? sessao : undefined;
+        controle.revogarTodas(atual);
+      }
       return enviar(res, 200, { politica, rev: db.rev });
     }
     if (rota === '/api/loja/operador') {
+      const anterior = db.state.users.find(u => u.id === corpo.id);
       const novo = structuredClone(db.state);
       const id = permissoes.editarUsuario(novo, corpo, operador);
+      const atual = novo.users.find(u => u.id === id);
+      const mudouAcesso = anterior && (anterior.pin !== atual.pin || anterior.papel !== atual.papel ||
+        (anterior.ativo !== false) !== (atual.ativo !== false));
+      const resumo = u => u ? { nome: u.nome, perfil: u.papel, ativo: u.ativo !== false } : null;
+      operacoesLoja.registrarAuditoria(novo, mudouAcesso ? 'Permissão de operador alterada' : 'Cadastro de operador',
+        'Operador nº ' + id, operador, new Date().toISOString(), resumo(anterior), resumo(atual));
       salvarEstado(novo);
+      if (mudouAcesso) controle.revogarUsuario(id);
       return enviar(res, 200, { id, rev: db.rev });
     }
     if (rota === '/api/loja/auditoria') {
@@ -616,6 +629,11 @@ async function api(req, res, rota) {
 
   // daqui para baixo, só no próprio computador da loja
   if (!local) return enviar(res, 403, { erro: 'só no computador da loja' });
+  if (permissoes.ativa(db.state) && (rota === '/api/protecao' || rota.startsWith('/api/protecao/'))) {
+    const operador = controle.sessao(db.state, req.headers['x-zoom-sessao'], req.headers['x-aparelho'], false);
+    if (!operador) return enviar(res, 401, { erro: 'Entre como administrador para gerenciar a proteção do banco.' });
+    if (operador.papel !== 'admin') return enviar(res, 403, { erro: 'A proteção do banco é restrita a administradores.' });
+  }
   if (rota === '/api/info' && req.method === 'GET') {
     const agora = Date.now();
     for (const [k, a] of aparelhos) if (agora - a.visto > 30 * 60e3) aparelhos.delete(k);

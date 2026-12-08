@@ -50,8 +50,8 @@ test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeo
   });
   const terminou = once(processo, 'exit');
   const headers = { 'content-type': 'application/json', 'x-zoom': '1', 'x-aparelho': '1234567890abcdef' };
-  function api(rota, corpo, sessao, method = 'POST') {
-    return fetch(base + rota, { method, headers: { ...headers, ...(sessao ? { 'x-zoom-sessao': sessao } : {}) },
+  function api(rota, corpo, sessao, method = 'POST', aparelho = headers['x-aparelho']) {
+    return fetch(base + rota, { method, headers: { ...headers, 'x-aparelho': aparelho, ...(sessao ? { 'x-zoom-sessao': sessao } : {}) },
       body: corpo === undefined ? undefined : JSON.stringify(corpo), signal: AbortSignal.timeout(4000) });
   }
   const get = rota => api(rota, undefined, undefined, 'GET').then(r => r.json());
@@ -173,6 +173,27 @@ test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeo
     const depoisDoRetorno = await get('/api/estado');
     assert.equal(depoisDoRetorno.state.devolucoes.length, 1);
     assert.equal(depoisDoRetorno.state.devolucoes[0].aprovadoPor, 1);
+
+    const adminAtivo = (await entrar(1, '3875')).sessao;
+    const segundoDispositivo = 'vendedor-notebook-teste';
+    const segundo = await api('/api/loja/sessao/iniciar', { bancoId, operadorId: 2, pin: '5832' }, null, 'POST', segundoDispositivo).then(r => r.json());
+    assert.ok(segundo.sessao);
+    const lista = (sessao, aparelho) => api('/api/loja/carrinhos/listar', { bancoId }, sessao, 'POST', aparelho);
+    assert.equal((await lista(segundo.sessao, segundoDispositivo)).status, 200);
+    assert.equal((await api('/api/protecao', undefined, null, 'GET')).status, 401);
+    assert.equal((await api('/api/protecao/restauro', { testar: true }, vendedor)).status, 403);
+    assert.equal((await api('/api/protecao', undefined, adminAtivo, 'GET')).status, 200);
+    assert.equal((await loja('operador', { id: 2, acao: 'desativar' }, adminAtivo)).status, 200);
+    assert.equal((await lista(vendedor)).status, 401);
+    assert.equal((await lista(segundo.sessao, segundoDispositivo)).status, 401);
+    assert.equal((await loja('operador', { id: 2, nome: 'Balcão teste', papel: 'vendedor', ativo: true, pin: undefined }, adminAtivo)).status, 200);
+    assert.equal((await lista(vendedor)).status, 401);
+    assert.equal((await lista(segundo.sessao, segundoDispositivo)).status, 401);
+    const novaSessao = (await entrar(2, '5832')).sessao;
+    assert.equal((await lista(novaSessao)).status, 200);
+    assert.equal((await loja('operador', { id: 2, nome: 'Balcão teste', papel: 'vendedor', pin: '3285' }, adminAtivo)).status, 200);
+    assert.equal((await lista(novaSessao)).status, 401);
+    assert.equal((await lista((await entrar(2, '3285')).sessao)).status, 200);
   } finally {
     if (processo.exitCode === null && !processo.signalCode) processo.kill();
     await terminou;
