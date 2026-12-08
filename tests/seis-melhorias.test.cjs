@@ -73,7 +73,7 @@ test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeo
     const admin = { bancoId, operadorId: 1, pin: '3875' };
     const loja = (rota, c, sessao, credencial = admin) => api('/api/loja/' + rota, { ...credencial, ...c }, sessao);
     const entrar = (operadorId, pin) => loja('sessao/iniciar', { operadorId, pin }).then(r => r.json());
-    const fornecedor = (await loja('fornecedor', { nome: 'Distribuidora exemplo' }).then(r => r.json())).registro;
+    const fornecedor = (await loja('fornecedor', { nome: 'Distribuidora exemplo', contato: 'Compras', condicoes: '30 dias' }).then(r => r.json())).registro;
     const pedidoId = '01'.repeat(16);
     assert.equal((await loja('compras/criar', { id: pedidoId, fornecedorId: fornecedor.id, linhas: [{ prodId: 1, qtd: 10, custo: 2000 }] })).status, 200);
     const entrega = { id: '02'.repeat(16), pedidoId, linhas: [{ prodId: 1, qtd: 5, custo: 2000 }], nota: 'NF fictícia' };
@@ -90,9 +90,21 @@ test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeo
       movimento: catalogo[0].movimento }], obs: 'Contagem fictícia' };
     assert.equal((await loja('inventario/aplicar', contagem)).status, 200);
     assert.equal((await loja('inventario/aplicar', { ...contagem, id: '04'.repeat(16) })).status, 409);
-    const final = await loja('compras/receber', { ...entrega, id: '05'.repeat(16) }).then(r => r.json());
+    const final = await loja('compras/receber', { ...entrega, id: '05'.repeat(16), frete: 101, despesas: 19,
+      linhas: [{ prodId: 1, qtd: 5, custo: 2100 }] }).then(r => r.json());
     assert.equal(final.registro.status, 'Recebido');
     assert.equal(final.registro.linhas[0].recebido, 10);
+    assert.equal(final.registro.entregas[1].linhas[0].diferenca, 500);
+    assert.equal(final.registro.entregas[1].linhas[0].custoTotal, 10620);
+    const retornoCompra = { id: '11'.repeat(16), pedidoId, linhas: [{ prodId: 1, qtd: 1 }], motivo: 'Peça divergente' };
+    assert.equal((await loja('compras/devolver', retornoCompra)).status, 200);
+    assert.equal((await loja('compras/devolver', retornoCompra)).status, 200);
+    let devolucoesCompra = (await get('/api/estado')).state.pedidosCompra[0].devolucoesFornecedor;
+    assert.equal(devolucoesCompra.length, 1);
+    assert.equal(devolucoesCompra[0].credito, 2000);
+    assert.equal((await loja('compras/credito', { pedidoId, id: retornoCompra.id, ref: 'Crédito de teste' })).status, 200);
+    devolucoesCompra = (await get('/api/estado')).state.pedidosCompra[0].devolucoesFornecedor;
+    assert.equal(devolucoesCompra[0].status, 'Compensado');
 
     const regra = { preco: false, estoque: false, cancelar: false, desconto: 100, devolucao: 500 };
     assert.equal((await loja('permissoes', { ativo: true, regras: { vendedor: regra,

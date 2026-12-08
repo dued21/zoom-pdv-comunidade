@@ -17,7 +17,8 @@ $files = @('app.css','app.js','banco.js','diagnostico.js','icone.ico','icone.svg
   'iphone-modelos.json','iphone.js','manifest.webmanifest','microscopio-ao-vivo.html',
   'microscopio-ao-vivo.js','microscopio.js','protecao.js','reparos-busca.js','reparos-dados.json',
   'reparos-iphone.js','reparos-iphone.json','reparos.js','restauro.js','server.js','operacoes-loja.js','portal-os.js',
-  'custo-estoque.js','gestao-estoque.js','gestao-ui.js','pix-integrado.js','permissoes-loja.js','teste.html','whatsapp-ia.js')
+  'custo-estoque.js','gestao-estoque.js','gestao-ui.js','pix-integrado.js','permissoes-loja.js','carrinhos-loja.js','balcao-ui.js',
+  'series-loja.js','crediario-loja.js','fiscal-loja.js','teste.html','whatsapp-ia.js')
 
 & $node -e "if(process.arch!=='x64'||typeof require('node:sqlite').DatabaseSync!=='function')process.exit(1);console.log(process.version)"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

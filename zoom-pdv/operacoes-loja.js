@@ -131,7 +131,7 @@ function registrarDevolucao(estado, corpo, operador, data) {
   }
   for (const p of pagamentos.filter(p => p.forma === 'crediario')) {
     (estado.fiado ||= []).push({ id: proximo(estado, 'fiado'), clienteId: venda.clienteId, data,
-      tipo: 'pagamento', valor: p.valor, obs: 'Devolução da venda nº ' + venda.num, userId: operador.id });
+      tipo: 'pagamento', valor: p.valor, vendaId: venda.id, obs: 'Devolução da venda nº ' + venda.num, userId: operador.id });
   }
   registrarAuditoria(estado, tipo === 'troca' ? 'Retorno para troca' : 'Devolução por item', 'Venda nº ' + venda.num, operador, data, null, { total, motivo });
   return { registro, repetido: false };

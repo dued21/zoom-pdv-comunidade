@@ -94,19 +94,38 @@ VIEWS.compras = {
 };
 ACT.fornecedoresAbrir = () => openModal({ title: 'Fornecedores', size: 'md', html: `
   <div class="modal-b">${state.fornecedores.map(f => `<div class="list-item"><div class="grow"><b>${esc(f.nome)}</b>
-    <small>${esc(f.contato)}</small></div><button class="btn sm" data-act="fornecedorForm" data-id="${f.id}">Editar</button></div>`).join('') || '<div class="empty">Nenhum fornecedor.</div>'}</div>
+    <small>${esc(f.contato)}${f.prazoDias != null ? ' · prazo de ' + f.prazoDias + ' dia(s)' : ''}</small></div>
+    <button class="btn sm" data-act="fornecedorHistorico" data-id="${f.id}">Histórico</button>
+    <button class="btn sm" data-act="fornecedorForm" data-id="${f.id}">Editar</button></div>`).join('') || '<div class="empty">Nenhum fornecedor.</div>'}</div>
   <div class="modal-f"><button class="btn primary" data-act="fornecedorForm">Novo fornecedor</button><button class="btn" data-act="closeModal">Fechar</button></div>` });
 ACT.fornecedorForm = el => {
   const f = state.fornecedores.find(i => i.id === el.dataset.id);
   openModal({ title: f ? 'Editar fornecedor' : 'Novo fornecedor', size: 'sm', html: `<form data-form="fornecedor" data-id="${f?.id || ''}">
     <div class="modal-b">${fld('Nome *', 'nome', f?.nome, 'c12', 'required maxlength="100" autofocus')}
-    ${fld('Contato', 'contato', f?.contato, 'c12', 'maxlength="120"')}</div>${foot('Salvar fornecedor')}</form>` });
+    ${fld('Contato', 'contato', f?.contato, 'c12', 'maxlength="120"')}
+    ${fld('Prazo em dias', 'prazo', f?.prazoDias, 'c12', 'type="number" min="0" step="1"')}
+    ${fld('Condições comerciais', 'condicoes', f?.condicoes, 'c12', 'maxlength="260"')}</div>${foot('Salvar fornecedor')}</form>` });
 };
 FORMS.fornecedor = async f => {
   try {
-    await operarLoja('fornecedor', { id: f.dataset.id || null, nome: f.nome.value, contato: f.contato.value }, true);
+    await operarLoja('fornecedor', { id: f.dataset.id || null, nome: f.nome.value, contato: f.contato.value,
+      prazoDias: f.prazo.value === '' ? null : Number(f.prazo.value), condicoes: f.condicoes.value }, true);
     closeAllModals(); render(); ACT.fornecedoresAbrir();
   } catch (e) { toast(e.message, 'warn'); }
+};
+ACT.fornecedorHistorico = el => {
+  const f = state.fornecedores.find(f => f.id === el.dataset.id);
+  if (!f) return;
+  const linhas = state.pedidosCompra.filter(p => p.fornecedorId === f.id).flatMap(p =>
+    p.entregas.flatMap(e => e.linhas.map(l => ({ ...l, data: e.data, pedido: p.numero, nota: e.nota }))))
+    .sort((a, b) => b.data.localeCompare(a.data));
+  openModal({ title: 'Preços de compra do fornecedor', size: 'lg', html: `<div class="modal-b"><p><b>${esc(f.nome)}</b>
+    ${f.condicoes ? ' · ' + esc(f.condicoes) : ''}</p>
+    <div class="tbl-wrap"><table class="t"><thead><tr><th>Data</th><th>Compra</th><th>Produto</th><th>Unidades</th><th>Preço cobrado</th><th>Rateio</th></tr></thead>
+      <tbody>${linhas.map(l => `<tr><td>${fmtDT(l.data)}</td><td>Pedido ${l.pedido}${l.nota ? ' · ' + esc(l.nota) : ''}</td><td>${esc(l.nome)}</td>
+      <td>${l.qtd}</td><td>${valorPrivado(brl(l.custo))}</td><td>${valorPrivado(brl(l.rateio || 0))}</td></tr>`).join('') ||
+        '<tr><td colspan="6">Nenhum recebimento registrado.</td></tr>'}</tbody></table></div></div>
+    <div class="modal-f"><button class="btn" data-act="closeModal">Fechar</button></div>` });
 };
 
 function compraLinha(p, qtd = '', custo = '') {
@@ -125,7 +144,8 @@ ACT.compraNova = el => {
     <div class="tbl-wrap"><table class="t"><thead><tr><th>Produto</th><th>Quantidade</th><th>Custo unitário</th><th></th></tr></thead>
       <tbody id="compra-linhas">${sugestoes.map(p => compraLinha(p, Math.max(1, p.estoqueMin * 2 - p.estoque),
         temCustoRegistrado(p) ? moneyIn(p.custo) : '')).join('')}</tbody></table></div>
-    ${fld('Observação', 'obs', '', 'c12', 'maxlength="160"')}</div>${foot('Registrar pedido')}</form>` });
+    <div class="form-grid">${fld('Previsão de entrega', 'previsao', '', 'c4', 'type="date"')}
+    ${fld('Observação', 'obs', '', 'c8', 'maxlength="160"')}</div></div>${foot('Registrar pedido')}</form>` });
 };
 CH.compraAdicionar = el => {
   const p = state.produtos.find(p => p.id === +el.value);
@@ -143,7 +163,7 @@ const lerCompra = f => $$('tr[data-compra-produto]', f).map(row => ({ prodId: +r
 FORMS.compraNova = async f => {
   try {
     const { registro } = await operarLoja('compras/criar', { id: f.dataset.id, fornecedorId: f.fornecedor.value,
-      linhas: lerCompra(f), obs: f.obs.value }, true);
+      linhas: lerCompra(f), obs: f.obs.value, previsao: f.previsao.value }, true);
     closeAllModals(); render(); ACT.compraDetalhe({ dataset: { id: registro.id } });
   } catch (e) { toast(e.message, 'warn'); }
 };
@@ -152,14 +172,20 @@ ACT.compraDetalhe = el => {
   if (!p) return;
   const aberto = ['Aberto', 'Parcial'].includes(p.status);
   openModal({ title: 'Pedido de compra nº ' + p.numero, size: 'lg', html: `<div class="modal-b">
-    <p><b>${esc(p.fornecedorNome)}</b> · ${esc(p.status)}</p>
+    <p><b>${esc(p.fornecedorNome)}</b> · ${esc(p.status)}${p.previsao ? ' · previsão ' + p.previsao.split('-').reverse().join('/') : ''}</p>
     <div class="tbl-wrap"><table class="t"><thead><tr><th>Produto</th><th>Pedido</th><th>Recebido</th><th>Custo unitário</th></tr></thead>
     <tbody>${p.linhas.map(l => `<tr><td>${esc(l.nome)}</td><td>${l.qtd}</td><td>${l.recebido}</td><td>${valorPrivado(brl(l.custo))}</td></tr>`).join('')}</tbody></table></div>
     ${p.entregas.length ? `<h3>Entregas</h3><ul>${p.entregas.map(e => `<li>${fmtDT(e.data)}${e.nota ? ' · Nota ' + esc(e.nota) : ''} ·
-      ${e.linhas.map(l => `${l.qtd} × ${esc(l.nome)}`).join(', ')}</li>`).join('')}</ul>` : ''}</div>
+      ${e.linhas.map(l => `${l.qtd} × ${esc(l.nome)}${l.diferenca ? ' · diferença ' + valorPrivado(brl(l.diferenca)) : ''}`).join(', ')}
+      ${e.frete || e.despesas ? ' · frete e despesas rateados ' + valorPrivado(brl((e.frete || 0) + (e.despesas || 0))) : ''}</li>`).join('')}</ul>` : ''}
+    ${(p.devolucoesFornecedor || []).length ? `<h3>Devoluções ao fornecedor</h3>${p.devolucoesFornecedor.map(d =>
+      `<div class="list-item"><div class="grow"><b>${esc(d.motivo)}</b><small>${d.linhas.map(l => `${l.qtd} × ${esc(l.nome)}`).join(', ')}
+      · crédito ${valorPrivado(brl(d.credito))} · ${esc(d.status)}</small></div>
+      ${d.status === 'A receber' ? `<button class="btn sm" data-act="compraBaixarCredito" data-id="${d.id}" data-pedido="${p.id}">Compensar crédito</button>` : ''}</div>`).join('')}` : ''}</div>
     <div class="modal-f"><button class="btn" data-act="compraCopiar" data-id="${p.id}">Copiar pedido</button>
     ${aberto ? `<button class="btn link-danger" data-act="compraCancelar" data-id="${p.id}">Cancelar saldo</button>
     <button class="btn primary" data-act="compraReceber" data-id="${p.id}">Registrar entrega</button>` : ''}
+    ${p.entregas.length ? `<button class="btn" data-act="compraDevolver" data-id="${p.id}">Devolver ao fornecedor</button>` : ''}
     <button class="btn" data-act="closeModal">Fechar</button></div>` });
 };
 ACT.compraCopiar = async el => {
@@ -177,17 +203,58 @@ ACT.compraReceber = el => {
   const p = state.pedidosCompra.find(pedido => pedido.id === el.dataset.id);
   if (!p) return;
   openModal({ title: 'Receber pedido nº ' + p.numero, size: 'lg', html: `<form data-form="compraReceber" data-pedido="${p.id}" data-id="${idOperacao()}">
-    <div class="modal-b">${fld('Número da nota', 'nota', '', 'c12', 'maxlength="70"')}
-    <div class="tbl-wrap"><table class="t"><thead><tr><th>Produto</th><th>Faltam</th><th>Recebido agora</th><th>Custo unitário da entrada</th></tr></thead>
+    <div class="modal-b"><div class="form-grid">${fld('Número da nota', 'nota', '', 'c6', 'maxlength="70"')}
+      ${fld('Frete (R$)', 'frete', '', 'c3', `inputmode="decimal" ${entradaPrivada()}`)}
+      ${fld('Outras despesas (R$)', 'despesas', '', 'c3', `inputmode="decimal" ${entradaPrivada()}`)}</div>
+    <div class="tbl-wrap"><table class="t"><thead><tr><th>Produto</th><th>Faltam</th><th>Recebido agora</th><th>Custo unitário da nota</th></tr></thead>
     <tbody>${p.linhas.filter(l => l.recebido < l.qtd).map(l => `<tr data-compra-produto="${l.prodId}"><td>${esc(l.nome)}</td><td>${l.qtd - l.recebido}</td>
       <td><input aria-label="Receber ${esc(l.nome)}" name="qtd" type="number" min="0" max="${l.qtd - l.recebido}" step="1" value="0"></td>
-      <td><input aria-label="Custo da entrada de ${esc(l.nome)}" name="custo" ${entradaPrivada()} inputmode="decimal" autocomplete="off" value="${moneyIn(l.custo)}"></td></tr>`).join('')}
+      <td><input aria-label="Custo da entrada de ${esc(l.nome)}" name="custo" ${entradaPrivada()} inputmode="decimal" autocomplete="off" value="${moneyIn(l.custo)}">
+      <small>Pedido ${valorPrivado(brl(l.custo))}</small></td></tr>`).join('')}
     </tbody></table></div></div>${foot('Registrar recebimento')}</form>` });
 };
 FORMS.compraReceber = async f => {
   try {
-    await operarLoja('compras/receber', { id: f.dataset.id, pedidoId: f.dataset.pedido, nota: f.nota.value, linhas: lerCompra(f) }, true);
+    const frete = custoDigitado(f.frete.value || '0'), despesas = custoDigitado(f.despesas.value || '0');
+    if (frete === null || despesas === null) return toast('Confira os valores de frete e despesas.', 'warn');
+    await operarLoja('compras/receber', { id: f.dataset.id, pedidoId: f.dataset.pedido, nota: f.nota.value, frete, despesas, linhas: lerCompra(f) }, true);
     closeAllModals(); render(); toast('Recebimento registrado no estoque.', 'ok');
+  } catch (e) { toast(e.message, 'warn'); }
+};
+ACT.compraDevolver = el => {
+  const p = state.pedidosCompra.find(p => p.id === el.dataset.id);
+  if (!p) return;
+  const linhas = p.linhas.map(l => ({ ...l, disponivel: Math.min(
+    l.recebido - (p.devolucoesFornecedor || []).flatMap(d => d.linhas).filter(i => i.prodId === l.prodId).reduce((s, i) => s + i.qtd, 0),
+    state.produtos.find(produto => produto.id === l.prodId)?.estoque || 0) })).filter(l => l.disponivel > 0);
+  if (!linhas.length) return toast('Nenhum item recebido está disponível para devolução.', 'warn');
+  openModal({ title: 'Devolver ao fornecedor', size: 'md', html: `<form data-form="compraDevolver" data-id="${idOperacao()}" data-pedido="${p.id}">
+    <div class="modal-b"><table class="t"><thead><tr><th>Produto</th><th>Disponível</th><th>Devolver</th></tr></thead><tbody>
+    ${linhas.map(l => `<tr data-compra-produto="${l.prodId}"><td>${esc(l.nome)}</td><td>${l.disponivel}</td>
+      <td><input name="qtd" type="number" min="0" max="${l.disponivel}" step="1" value="0" aria-label="Devolver ${esc(l.nome)}"></td></tr>`).join('')}
+    </tbody></table><div class="form-grid">${fld('Motivo *', 'motivo', '', 'c12', 'required maxlength="160"')}
+    ${fld('Referência da devolução', 'ref', '', 'c6', 'maxlength="80"')}
+    ${fld('Crédito combinado (R$)', 'credito', '', 'c6', `inputmode="decimal" ${entradaPrivada()}`)}</div>
+    <p class="muted">Deixe o crédito em branco para calcular pelo preço de compra das unidades devolvidas.</p>
+    </div>${foot('Registrar devolução')}</form>` });
+};
+FORMS.compraDevolver = async f => {
+  const linhas = $$('tr[data-compra-produto]', f).map(tr => ({ prodId: +tr.dataset.compraProduto, qtd: Number($('[name="qtd"]', tr).value) })).filter(l => l.qtd > 0);
+  const credito = custoDigitado(f.credito.value);
+  if (f.credito.value.trim() && credito === null) return toast('Confira o crédito informado.', 'warn');
+  try {
+    await operarLoja('compras/devolver', { id: f.dataset.id, pedidoId: f.dataset.pedido, linhas, credito, ref: f.ref.value, motivo: f.motivo.value }, true);
+    closeAllModals(); render(); ACT.compraDetalhe({ dataset: { id: f.dataset.pedido } });
+    toast('Devolução registrada.', 'ok');
+  } catch (e) { toast(e.message, 'warn'); }
+};
+ACT.compraBaixarCredito = async el => {
+  const comprovante = await promptDialog('Compensar crédito', 'Referência do comprovante', { ok: 'Confirmar compensação' });
+  if (comprovante === null) return;
+  try {
+    await operarLoja('compras/credito', { id: el.dataset.id, pedidoId: el.dataset.pedido, comprovante }, true);
+    closeModal(); ACT.compraDetalhe({ dataset: { id: el.dataset.pedido } });
+    toast('Crédito compensado.', 'ok');
   } catch (e) { toast(e.message, 'warn'); }
 };
 
@@ -392,3 +459,62 @@ ACT.pixRetomar = async el => {
     }
   } catch (e) { toast(e.message, 'warn'); }
 };
+function projecaoFinanceira(hoje) {
+  const fim = addDays(hoje, 29);
+  const parcelas = state.clientes.flatMap(c => crediarioLoja.pendencias(state.fiado, c.id)).filter(p => p.saldo > 0);
+  const despesas = state.despesas.filter(d => !d.pago);
+  const valores = new Map();
+  function acumular(data, entrada, saida) {
+    if (!data || data < hoje || data > fim) return;
+    const dia = valores.get(data) || { entrada: 0, saida: 0 };
+    dia.entrada += entrada; dia.saida += saida;
+    valores.set(data, dia);
+  }
+  for (const p of parcelas) acumular(p.vencimento, p.saldo, 0);
+  for (const d of despesas) acumular(d.vencimento, 0, d.valor);
+  const dias = [...valores.entries()].sort(([a], [b]) => a.localeCompare(b));
+  const receber = sum(dias, ([, d]) => d.entrada), pagar = sum(dias, ([, d]) => d.saida);
+  const atrasadas = sum(parcelas.filter(p => p.vencimento && p.vencimento < hoje), p => p.saldo);
+  const semData = sum(parcelas.filter(p => !p.vencimento), p => p.saldo);
+  const pagarVencido = sum(despesas.filter(d => d.vencimento && d.vencimento < hoje), d => d.valor);
+  let acumulado = 0;
+  return `<p class="muted">De ${fmtKey(hoje)} até ${fmtKey(fim)}. Inclui parcelas do crediário e contas a pagar com vencimento no período.</p>
+    <div class="grid g3">${kpi('A receber', valorPrivado(brl(receber)))}${kpi('A pagar', valorPrivado(brl(pagar)))}${kpi('Variação projetada', valorPrivado(brl(receber - pagar)), '', 'dark')}</div>
+    <p class="muted mt">Crediário vencido ${valorPrivado(brl(atrasadas))} · sem vencimento ${valorPrivado(brl(semData))} · contas vencidas ${valorPrivado(brl(pagarVencido))}</p>
+    <div class="card mt">${dias.length ? `<table class="t"><thead><tr><th>Vencimento</th><th class="right">Entradas</th><th class="right">Saídas</th><th class="right">Variação acumulada</th></tr></thead>
+    <tbody>${dias.map(([data, dia]) => {
+      acumulado += dia.entrada - dia.saida;
+      return `<tr><td>${fmtKey(data)}</td><td class="right num">${valorPrivado(brl(dia.entrada))}</td><td class="right num">${valorPrivado(brl(dia.saida))}</td><td class="right num">${valorPrivado(brl(acumulado))}</td></tr>`;
+    }).join('')}</tbody></table>` : '<div class="empty">Sem vencimentos no período.</div>'}</div>`;
+}
+
+ACT.diagnosticoSistema = async () => {
+  openModal({ title: 'Diagnóstico do sistema', size: 'md', html: `<div class="modal-b">
+    <div class="list-item"><div class="grow"><b>Conexão e banco</b><small id="diag-sistema-rede" role="status">Verificando…</small></div></div>
+    <div class="list-item"><div class="grow"><b>Sincronização</b><small>${srv.on ? (srv.pendente ? 'Existem alterações pendentes' : 'Nenhuma alteração pendente') : 'Modo de armazenamento local'}</small></div></div>
+    <form data-form="diagnosticoLeitor" class="sect"><div class="field"><label for="diag-codigo">Capture um código com o leitor</label>
+    <input id="diag-codigo" name="codigo" maxlength="100" autocomplete="off" autofocus required></div>
+    <div class="row-flex"><button class="btn">Conferir leitura</button><span id="diag-sistema-leitor" role="status"></span></div></form>
+    <div class="list-item"><div class="grow"><b>Impressora</b><small>Confira o cupom de teste na impressora selecionada.</small></div><button class="btn" data-act="diagnosticoImprimir">Imprimir teste</button></div>
+    </div><div class="modal-f"><button class="btn" data-act="closeModal">Fechar</button></div>` });
+  const el = $('#diag-sistema-rede');
+  if (!srv.on) { el.textContent = 'Modo local no navegador.'; return; }
+  const inicio = performance.now();
+  try {
+    const r = await srvLer(false);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const { bancoId, rev } = await r.json();
+    const tempo = Math.round(performance.now() - inicio);
+    el.textContent = bancoId !== srv.bancoId ? 'O servidor respondeu com outro banco.' :
+      `Servidor respondeu em ${tempo} ms. Revisão do banco ${rev}.`;
+  } catch (e) { el.textContent = 'Falha ao consultar o servidor. ' + (e.message || ''); }
+};
+FORMS.diagnosticoLeitor = f => {
+  const codigo = f.codigo.value.trim();
+  if (!codigo) return;
+  const produto = state.produtos.find(p => p.barras === codigo);
+  $('#diag-sistema-leitor').textContent = codigo + (produto ? ' · ' + nomeProduto(produto) : ' · sem produto vinculado');
+  f.codigo.select();
+};
+ACT.diagnosticoImprimir = () => printHTML('<div class="c b">Zoom PDV · Cupom de teste</div><div class="hr"></div>' +
+  '<div class="c">' + esc(fmtDT(nowISO())) + '</div><div class="c">0123456789 | ÀÉÍÓÚ Ç ã</div>');

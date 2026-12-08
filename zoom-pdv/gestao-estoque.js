@@ -15,12 +15,12 @@ function produtoPorId(estado, id) {
   if (!produto) falha(404, 'Produto removido ou não encontrado.');
   return produto;
 }
-function gravarMovimento(estado, p, tipo, delta, contexto, obs, ref, custo) {
+function gravarMovimento(estado, p, tipo, delta, contexto, obs, ref, custo, custoTotalEntrada = null) {
   if (!delta) return;
-  movimentar(p, delta, custo);
+  movimentar(p, delta, custo, custoTotalEntrada);
   (estado.mov ||= []).push({ id: proximo(estado, 'mov'), data: contexto.data, prodId: p.id, nome: p.nome,
     tipo, qtd: delta, saldo: p.estoque, obs, ref, userId: contexto.operador.id,
-    custoUnitarioEntrada: custo ?? null });
+    custoUnitarioEntrada: custo ?? null, custoTotalEntrada });
 }
 function validarLinhas(linhas, validar, maximo = 300) {
   if (!Array.isArray(linhas) || !linhas.length || linhas.length > maximo) falha(400, 'Confira os produtos selecionados.');
@@ -79,21 +79,28 @@ function salvarFornecedor(estado, corpo) {
   if (lista.some(f => f.id !== existente?.id && f.nome.toLocaleLowerCase('pt-BR') === nome.toLocaleLowerCase('pt-BR'))) {
     falha(409, 'Já existe um fornecedor com esse nome.');
   }
-  const registro = { id: existente?.id || randomUUID(), nome, contato: texto(corpo.contato, 120) };
+  const registro = { id: existente?.id || randomUUID(), nome, contato: texto(corpo.contato, 120),
+    condicoes: texto(corpo.condicoes, 260), prazoDias: inteiro(corpo.prazoDias) ? corpo.prazoDias : null };
   if (existente) Object.assign(existente, registro); else lista.push(registro);
   return { registro, mudou: true };
 }
 function criarPedido(estado, corpo, contexto) {
   if (!operacao.test(corpo.id || '')) falha(400, 'Identificador inválido.');
   const pedidos = estado.pedidosCompra ||= [];
-  const hash = assinatura([corpo.fornecedorId, corpo.linhas, corpo.obs]);
+  const previsao = texto(corpo.previsao, 10);
+  const hash = assinatura([corpo.fornecedorId, corpo.linhas, corpo.obs, previsao]);
   const existente = pedidos.find(p => p.id === corpo.id);
   if (existente) {
-    if (existente.hash !== hash || existente.userId !== contexto.operador.id) falha(409, 'Identificador já utilizado.');
+    const legado = !previsao && existente.hash === assinatura([corpo.fornecedorId, corpo.linhas, corpo.obs]);
+    if ((!legado && existente.hash !== hash) || existente.userId !== contexto.operador.id) falha(409, 'Identificador já utilizado.');
     return { registro: existente, mudou: false };
   }
   const fornecedor = (estado.fornecedores || []).find(f => f.id === corpo.fornecedorId);
   if (!fornecedor) falha(400, 'Selecione um fornecedor cadastrado.');
+  if (previsao && (!/^\d{4}-\d{2}-\d{2}$/.test(previsao) || !Number.isFinite(Date.parse(previsao)) ||
+      new Date(previsao).toISOString().slice(0, 10) !== previsao)) {
+    falha(400, 'Informe uma data prevista válida.');
+  }
   const linhas = validarLinhas(corpo.linhas, l => {
     const p = produtoPorId(estado, l.prodId);
     if (!inteiro(l.qtd, 1) || !dinheiro(l.custo)) falha(400, 'Confira a quantidade e o custo unitário do pedido.');
@@ -101,7 +108,7 @@ function criarPedido(estado, corpo, contexto) {
   });
   const numero = pedidos.reduce((max, p) => Math.max(max, p.numero), 0) + 1;
   const registro = { id: corpo.id, numero, hash, fornecedorId: fornecedor.id, fornecedorNome: fornecedor.nome,
-    userId: contexto.operador.id, data: contexto.data, status: 'Aberto', obs: texto(corpo.obs), linhas, entregas: [] };
+    userId: contexto.operador.id, data: contexto.data, status: 'Aberto', obs: texto(corpo.obs), previsao, linhas, entregas: [] };
   pedidos.push(registro);
   return { registro, mudou: true };
 }
@@ -110,10 +117,13 @@ function receberPedido(estado, corpo, contexto) {
   const pedido = (estado.pedidosCompra || []).find(p => p.id === corpo.pedidoId);
   if (!pedido) falha(404, 'Pedido não encontrado.');
   const nota = texto(corpo.nota, 70);
-  const hash = assinatura([corpo.linhas, nota]);
+  const frete = corpo.frete ?? 0, despesas = corpo.despesas ?? 0;
+  if (![frete, despesas].every(dinheiro)) falha(400, 'Informe valores válidos para frete e despesas.');
+  const hash = assinatura([corpo.linhas, nota, frete, despesas]);
   const anterior = pedido.entregas.find(e => e.id === corpo.id);
   if (anterior) {
-    if (anterior.hash !== hash || anterior.userId !== contexto.operador.id) falha(409, 'Identificador já utilizado.');
+    const legado = !frete && !despesas && anterior.hash === assinatura([corpo.linhas, nota]);
+    if ((!legado && anterior.hash !== hash) || anterior.userId !== contexto.operador.id) falha(409, 'Identificador já utilizado.');
     return { registro: pedido, mudou: false };
   }
   if (!['Aberto', 'Parcial'].includes(pedido.status)) falha(409, 'Este pedido está encerrado.');
@@ -122,18 +132,28 @@ function receberPedido(estado, corpo, contexto) {
     if (!original || !inteiro(linha.qtd, 1) || !dinheiro(linha.custo)) falha(400, 'Confira os itens e custos da entrega.');
     if (linha.qtd > original.qtd - original.recebido) falha(409, `A entrega de ${original.nome} excede o saldo do pedido.`);
     produtoPorId(estado, original.prodId);
-    return { prodId: original.prodId, nome: original.nome, qtd: linha.qtd, custo: linha.custo };
+    return { prodId: original.prodId, nome: original.nome, qtd: linha.qtd, custo: linha.custo,
+      precoPedido: original.custo, diferenca: (linha.custo - original.custo) * linha.qtd };
   });
+  const totalMercadorias = linhas.reduce((s, l) => s + l.qtd * l.custo, 0);
+  const baseRateio = totalMercadorias || linhas.reduce((s, l) => s + l.qtd, 0);
+  if (!Number.isSafeInteger(totalMercadorias + frete + despesas)) falha(400, 'Valor total do recebimento muito alto.');
+  let peso = 0, rateado = 0;
   for (const linha of linhas) {
+    peso += totalMercadorias ? linha.qtd * linha.custo : linha.qtd;
+    const acumulado = Math.round((frete + despesas) * (peso / baseRateio));
+    linha.rateio = acumulado - rateado;
+    rateado = acumulado;
+    linha.custoTotal = linha.qtd * linha.custo + linha.rateio;
     const p = produtoPorId(estado, linha.prodId);
     const antes = { estoque: p.estoque, custo: p.custo };
     gravarMovimento(estado, p, 'entrada', linha.qtd, contexto, nota ? 'Nota ' + nota : 'Recebimento de pedido',
-      'Pedido de compra nº ' + pedido.numero, linha.custo);
+      'Pedido de compra nº ' + pedido.numero, linha.custo, linha.custoTotal);
     pedido.linhas.find(l => l.prodId === linha.prodId).recebido += linha.qtd;
     registrarAuditoria(estado, 'Recebimento de compra', p.nome, contexto.operador, contexto.data,
       antes, { estoque: p.estoque, custo: p.custo });
   }
-  pedido.entregas.push({ id: corpo.id, hash, nota, data: contexto.data, userId: contexto.operador.id, linhas });
+  pedido.entregas.push({ id: corpo.id, hash, nota, data: contexto.data, userId: contexto.operador.id, frete, despesas, linhas });
   pedido.status = pedido.linhas.every(l => l.recebido === l.qtd) ? 'Recebido' : 'Parcial';
   return { registro: pedido, mudou: true };
 }
@@ -146,4 +166,58 @@ function cancelarPedido(estado, corpo, contexto) {
   return { registro: p, mudou: true };
 }
 
-module.exports = { catalogoContagem, contagem, salvarFornecedor, criarPedido, receberPedido, cancelarPedido };
+function devolverFornecedor(estado, corpo, contexto) {
+  const p = (estado.pedidosCompra || []).find(p => p.id === corpo.pedidoId);
+  if (!p || !operacao.test(corpo.id || '')) falha(400, 'Pedido ou operação de devolução inválidos.');
+  const motivo = texto(corpo.motivo), ref = texto(corpo.ref, 80);
+  if (!motivo) falha(400, 'Informe o motivo da devolução ao fornecedor.');
+  const lista = p.devolucoesFornecedor ||= [];
+  const hash = assinatura([corpo.linhas, motivo, ref, corpo.credito ?? null]);
+  const repetido = lista.find(d => d.id === corpo.id);
+  if (repetido) {
+    if (repetido.hash !== hash || repetido.userId !== contexto.operador.id) falha(409, 'Identificador já utilizado.');
+    return { registro: p, mudou: false };
+  }
+  const linhas = validarLinhas(corpo.linhas, l => {
+    const produto = produtoPorId(estado, l.prodId);
+    const entregues = p.entregas.flatMap(e => e.linhas).filter(i => i.prodId === produto.id);
+    const anteriores = lista.flatMap(d => d.linhas).filter(i => i.prodId === produto.id).reduce((s, i) => s + i.qtd, 0);
+    const recebido = entregues.reduce((s, i) => s + i.qtd, 0);
+    if (!inteiro(l.qtd, 1) || l.qtd > recebido - anteriores || l.qtd > produto.estoque) {
+      falha(409, `A devolução de ${produto.nome} excede o saldo recebido ou o estoque.`);
+    }
+    let pular = anteriores, faltam = l.qtd, creditoMercadoria = 0;
+    for (const i of entregues) {
+      const puladas = Math.min(i.qtd, pular);
+      pular -= puladas;
+      const usadas = Math.min(i.qtd - puladas, faltam);
+      faltam -= usadas;
+      creditoMercadoria += usadas * i.custo;
+    }
+    return { prodId: produto.id, nome: produto.nome, qtd: l.qtd, creditoMercadoria };
+  });
+  const padrao = linhas.reduce((s, l) => s + l.creditoMercadoria, 0);
+  const credito = corpo.credito ?? padrao;
+  if (!dinheiro(credito)) falha(400, 'Informe o valor combinado de crédito com o fornecedor.');
+  for (const l of linhas) {
+    const produto = produtoPorId(estado, l.prodId);
+    const antes = produto.estoque;
+    gravarMovimento(estado, produto, 'devFornecedor', -l.qtd, contexto, motivo, 'Pedido de compra nº ' + p.numero, null);
+    registrarAuditoria(estado, 'Devolução ao fornecedor', produto.nome, contexto.operador, contexto.data,
+      { estoque: antes }, { estoque: produto.estoque, motivo });
+  }
+  lista.push({ id: corpo.id, hash, motivo, ref, credito, data: contexto.data, userId: contexto.operador.id,
+    status: credito ? 'A receber' : 'Sem crédito', linhas });
+  return { registro: p, mudou: true };
+}
+function baixarCreditoFornecedor(estado, corpo, contexto) {
+  const p = (estado.pedidosCompra || []).find(p => p.id === corpo.pedidoId);
+  const d = p?.devolucoesFornecedor?.find(d => d.id === corpo.id);
+  if (!d || !d.credito) falha(404, 'Crédito de fornecedor não encontrado.');
+  if (d.status === 'Compensado') return { registro: p, mudou: false };
+  Object.assign(d, { status: 'Compensado', compensadoEm: contexto.data,
+    compensadoPor: contexto.operador.id, comprovante: texto(corpo.comprovante, 100) });
+  return { registro: p, mudou: true };
+}
+module.exports = { catalogoContagem, contagem, salvarFornecedor, criarPedido, receberPedido, cancelarPedido,
+  devolverFornecedor, baixarCreditoFornecedor };

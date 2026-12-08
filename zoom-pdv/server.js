@@ -19,6 +19,8 @@ const ESTATICOS = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/custo-estoque.js': ['custo-estoque.js', 'text/javascript; charset=utf-8'],
   '/gestao-ui.js': ['gestao-ui.js', 'text/javascript; charset=utf-8'],
+  '/balcao-ui.js': ['balcao-ui.js', 'text/javascript; charset=utf-8'],
+  '/crediario-loja.js': ['crediario-loja.js', 'text/javascript; charset=utf-8'],
   '/microscopio.js': ['microscopio.js', 'text/javascript; charset=utf-8'],
   '/microscopio/ao-vivo': ['microscopio-ao-vivo.html', 'text/html; charset=utf-8'],
   '/microscopio-ao-vivo.js': ['microscopio-ao-vivo.js', 'text/javascript; charset=utf-8'],
@@ -55,7 +57,15 @@ if (!cfg.chave || !cfg.bancoId) {
 // banco de dados SQLite em dados\zoom-pdv.db (traz o estado.json antigo sozinho na primeira vez)
 const db = require('./banco').criar({ dados: DADOS, backups: BACKUPS });
 const salvarEstado = (state, operacao) => db.salvar(state, operacao);
+const estoqueConfirmado = () => Object.fromEntries(
+  ['carrinhos', 'reservasEstoque', 'unidadesSeriais'].map(campo => [campo, db.state?.[campo] || []])
+);
 const respostaEstado = () => JSON.stringify({ rev: db.rev, bancoId: cfg.bancoId, state: permissoes.camposPublicos(db.state) });
+const fiscalLoja = require('./fiscal-loja').criar({
+  bancoId: cfg.bancoId, token: process.env.ZOOM_FOCUS_NFE_TOKEN_HOMOLOG,
+  lerPerfil: () => lerJSON(path.join(DADOS, 'fiscal-homologacao.json')),
+  lerEstado: () => db.state, salvarEstado,
+});
 // cópia na nuvem (Google Drive / OneDrive) e início com o Windows
 // fotos dos produtos: arquivos em dados\fotos, com nome aleatório; o produto guarda só o nome do arquivo
 const FOTOS = path.join(DADOS, 'fotos');
@@ -211,12 +221,18 @@ const mercadoPago = () => {
 };
 const servicoPix = pixIntegrado.criarServicoPix({ estado: () => db.state, salvar: salvarEstado, integracao: mercadoPago });
 const gestaoEstoque = require('./gestao-estoque');
+const carrinhosLoja = require('./carrinhos-loja');
+const seriesLoja = require('./series-loja');
+const custoEstoque = require('./custo-estoque');
+const crediarioLoja = require('./crediario-loja');
 const operacoesEstoque = new Map([
   ['/api/loja/inventario/aplicar', gestaoEstoque.contagem],
   ['/api/loja/fornecedor', gestaoEstoque.salvarFornecedor],
   ['/api/loja/compras/criar', gestaoEstoque.criarPedido],
   ['/api/loja/compras/receber', gestaoEstoque.receberPedido],
   ['/api/loja/compras/cancelar', gestaoEstoque.cancelarPedido],
+  ['/api/loja/compras/devolver', gestaoEstoque.devolverFornecedor],
+  ['/api/loja/compras/credito', gestaoEstoque.baixarCreditoFornecedor],
 ]);
 const atendimentoPublico = require('./portal-os').criarAtendimento({ estado: () => db.state, salvar: salvarEstado, lerCorpo });
 const PORTAL_LAN = LAN_MICROSCOPIO || process.env.ZOOM_PORTAL_LAN === '1';
@@ -249,9 +265,27 @@ async function apiOperacoesLoja(req, res, rota) {
       if (rota === '/api/loja/pix/status') return enviar(res, 200, await servicoPix.status(corpo.id, operador, corpo));
       return enviar(res, 404, { erro: 'Operação Pix não encontrada.' });
     }
+    if (rota.startsWith('/api/loja/carrinhos/')) {
+      const data = new Date().toISOString();
+      if (rota === '/api/loja/carrinhos/listar') return enviar(res, 200, { registros: carrinhosLoja.carrinhosVisiveis(db.state, data) });
+      const novo = structuredClone(db.state);
+      const contexto = { operador, data, aba: req.headers['x-zoom-aba'] };
+      let registro;
+      if (rota === '/api/loja/carrinhos/guardar') registro = carrinhosLoja.guardarCarrinho(novo, corpo, contexto);
+      else if (rota === '/api/loja/carrinhos/retomar') registro = carrinhosLoja.retomarCarrinho(novo, corpo.id, contexto);
+      else if (rota === '/api/loja/carrinhos/descartar') registro = carrinhosLoja.descartarCarrinho(novo, corpo.id, contexto);
+      else return enviar(res, 404, { erro: 'Operação de carrinho não encontrada.' });
+      salvarEstado(novo);
+      return enviar(res, 200, { registro, rev: db.rev });
+    }
     const eDevolucao = /^\/api\/loja\/devolucao(?:\/(?:itens|previa))?$/.test(rota);
     if (operador.papel !== 'admin' && !(gerenciado && eDevolucao)) {
       return enviar(res, 403, { erro: 'Esta operação precisa de um administrador.' });
+    }
+    if (rota.startsWith('/api/loja/fiscal/')) {
+      const acao = rota.split('/').pop();
+      if (!['situacao', 'consultar', 'emitir'].includes(acao)) return enviar(res, 404, { erro: 'Operação fiscal não encontrada.' });
+      return enviar(res, 200, await fiscalLoja(acao, corpo.vendaId));
     }
     if (rota === '/api/loja/permissoes') {
       const novo = structuredClone(db.state);
@@ -284,10 +318,38 @@ async function apiOperacoesLoja(req, res, rota) {
       return enviar(res, 200, { catalogo: gestaoEstoque.catalogoContagem(db.state), inventarios: (db.state.inventarios || []).slice(-30).reverse() });
     }
     const novo = structuredClone(db.state);
+    if (rota === '/api/loja/series/cadastrar') {
+      const registros = seriesLoja.cadastrar(novo, corpo, operador, data);
+      salvarEstado(novo);
+      return enviar(res, 200, { registros, rev: db.rev });
+    }
+    if (rota === '/api/loja/series/perda') {
+      const registro = seriesLoja.perda(novo, corpo, operador, data);
+      const p = novo.produtos.find(p => p.id === registro.prodId);
+      if (!p || p.estoque < 1) throw new operacoesLoja.ErroOperacao(409, 'Estoque insuficiente para baixar esta unidade.');
+      const antes = p.estoque;
+      custoEstoque.movimentar(p, -1);
+      carrinhosLoja.conferirReservas(novo, data);
+      (novo.mov ||= []).push({ id: operacoesLoja.proximo(novo, 'mov'), data, tipo: 'perda',
+        prodId: p.id, nome: p.nome, qtd: -1, saldo: p.estoque, obs: registro.motivo, ref: registro.id, userId: operador.id });
+      operacoesLoja.registrarAuditoria(novo, 'Baixa de unidade serializada', p.nome, operador, data,
+        { estoque: antes }, { estoque: p.estoque, motivo: registro.motivo });
+      salvarEstado(novo);
+      return enviar(res, 200, { registro, rev: db.rev });
+    }
+    if (rota === '/api/loja/reserva/os') {
+      const registro = carrinhosLoja.reservaOS(novo, corpo.osId, corpo.liberar === true, { operador, data });
+      salvarEstado(novo);
+      return enviar(res, 200, { registro, rev: db.rev });
+    }
     const operacaoEstoque = operacoesEstoque.get(rota);
     if (operacaoEstoque) {
       const { registro, mudou } = operacaoEstoque(novo, corpo, { operador, data });
-      if (mudou) salvarEstado(novo);
+      if (mudou) {
+        carrinhosLoja.conferirReservas(novo, data);
+        seriesLoja.aplicarVendas(db.state, novo, data);
+        salvarEstado(novo);
+      }
       return enviar(res, 200, { registro, rev: db.rev });
     }
     if (rota === '/api/loja/devolucao') {
@@ -301,6 +363,7 @@ async function apiOperacoesLoja(req, res, rota) {
       const { registro, repetido } = operacoesLoja.registrarDevolucao(novo, corpo, operador, data);
       if (!repetido) {
         if (prova) registro.aprovadoPor = prova.responsavel.id;
+        seriesLoja.aplicarDevolucao(novo, registro);
         salvarEstado(novo);
         controle.consumir([prova]);
       }
@@ -370,7 +433,7 @@ async function api(req, res, rota) {
       const hash = crypto.createHash('sha256').update(JSON.stringify(corpo)).digest('hex');
       const anterior = db.operacao(corpo.operacao);
       if (anterior) return anterior.hash === hash
-        ? enviar(res, 200, { rev: anterior.rev })
+        ? enviar(res, 200, { rev: anterior.rev, estoqueConfirmado: anterior.rev === db.rev ? estoqueConfirmado() : undefined })
         : enviar(res, 422, { erro: 'operação reutilizada' });
       operacao = { id: corpo.operacao, hash };
     }
@@ -383,7 +446,15 @@ async function api(req, res, rota) {
       const aprovacoes = permissoes.validarMudancas(db.state, corpo.state, operador, controle, corpo.aprovacoes);
       const data = new Date().toISOString();
       operacoesLoja.aplicarAuditoria(db.state, corpo.state, operador?.id ?? corpo.operadorId, data);
+      carrinhosLoja.aplicarVendas(db.state, corpo.state, { data, aba: req.headers['x-zoom-aba'] });
+      seriesLoja.aplicarVendas(db.state, corpo.state, data);
+      try { crediarioLoja.validarLimites(db.state, corpo.state, corpo.forcar === true); }
+      catch (e) {
+        if (e instanceof RangeError) return enviar(res, 422, { erro: e.message });
+        throw e;
+      }
       pixIntegrado.vincularPix(db.state, corpo.state);
+      if (!corpo.forcar) corpo.state.documentosFiscais = db.state?.documentosFiscais;
       for (const a of aprovacoes) operacoesLoja.registrarAuditoria(corpo.state, 'Autorização de ' + a.acao.tipo,
         a.acao.ref, a.responsavel, data, { operador: operador.nome }, { total: a.acao.valor });
       salvarEstado(corpo.state, operacao);
@@ -394,7 +465,7 @@ async function api(req, res, rota) {
       console.error('Erro ao gravar no banco:', e.message);
       return enviar(res, 500, { erro: 'gravar' });
     }
-    return enviar(res, 200, { rev: db.rev });
+    return enviar(res, 200, { rev: db.rev, estoqueConfirmado: estoqueConfirmado() });
   }
   // foto de produto (vale também pelo celular): o app já manda a imagem reduzida
   if (rota === '/api/foto' && req.method === 'POST') {

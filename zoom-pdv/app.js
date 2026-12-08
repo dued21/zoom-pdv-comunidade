@@ -43,7 +43,8 @@ const FORMAS = { dinheiro: 'Dinheiro', pix: 'Pix', debito: 'Débito', credito: '
 const OS_STATUS = ['Aberta', 'Em análise', 'Aguardando aprovação', 'Aprovada', 'Aguardando peça', 'Em reparo', 'Em teste', 'Pronta', 'Entregue', 'Cancelada'];
 const OS_COR = { 'Aberta': 'blue', 'Em análise': 'purple', 'Aguardando aprovação': 'orange', 'Aprovada': 'blue', 'Aguardando peça': 'orange', 'Em reparo': 'purple', 'Em teste': 'purple', 'Pronta': 'green', 'Entregue': 'gray', 'Cancelada': 'red' };
 const CHECKLIST = ['Liga', 'Tela / display', 'Touch', 'Câmera traseira', 'Câmera frontal', 'Alto-falante', 'Microfone', 'Wi-Fi', 'Bluetooth', 'Carregamento', 'Biometria / Face ID', 'Botões', 'Sinal / chip', 'Vibração'];
-const MOV_TIPO = { entrada: 'Entrada', saida: 'Saída', ajuste: 'Ajuste', venda: 'Venda', cancelamento: 'Venda cancelada', devolucao: 'Devolução' };
+const MOV_TIPO = { entrada: 'Entrada', saida: 'Saída', perda: 'Perda ou avaria', ajuste: 'Ajuste', venda: 'Venda',
+  cancelamento: 'Venda cancelada', devolucao: 'Devolução de cliente', devFornecedor: 'Devolução a fornecedor' };
 const DESP_CAT = ['Fornecedores', 'Aluguel', 'Energia', 'Internet / telefone', 'Salários', 'Marketing / Instagram', 'Impostos', 'Manutenção', 'Taxas de cartão', 'Outros'];
 
 const ICONS = {
@@ -117,6 +118,7 @@ function seedEmpty() {
     categorias: ['Smartphones', 'Capinhas', 'Películas', 'Carregadores', 'Fones', 'Acessórios', 'Peças'],
     produtos: [], clientes: [], vendas: [], mov: [], caixas: [], os: [], fiado: [], despesas: [], orcamentos: [], diagnosticos: [],
     devolucoes: [], auditoria: [], portaisOS: [], inventarios: [], fornecedores: [], pedidosCompra: [],
+    carrinhos: [], reservasEstoque: [], unidadesSeriais: [],
   };
 }
 function nextId(col, s = state) { s.seq[col] = (s.seq[col] || 0) + 1; return s.seq[col]; }
@@ -294,7 +296,8 @@ function srvPegarChave() {
   srv.chave = lsGet('zoom-pdv-chave') || '';
 }
 function api(p, opt = {}) {
-  const h = { 'x-chave': srv.chave, 'x-aparelho': aparelhoId, 'x-usuario': encodeURIComponent(user ? user.nome : ''), 'x-zoom': '1' };
+  const h = { 'x-chave': srv.chave, 'x-aparelho': aparelhoId, 'x-usuario': encodeURIComponent(user ? user.nome : ''),
+    'x-zoom': '1', 'x-zoom-aba': srvCacheKey };
   if (opt.body) h['content-type'] = opt.tipo || 'application/json';
   if (sessaoOperador) h['x-zoom-sessao'] = sessaoOperador;
   return fetch(p, { cache: 'no-store', ...opt, headers: { ...h, ...opt.headers } });
@@ -535,11 +538,18 @@ async function srvPush() {
       srv.envio = null; srv.status = 'erro';
       autorizacoesPendentes = autorizacoesPendentes.filter(p => !jeq(p.acao, srv.acaoPendente));
     }
-    else if ([400, 413, 422].includes(r.status)) srv.status = 'erro';
+    else if ([400, 413, 422].includes(r.status)) {
+      srv.status = 'erro'; srv.envio = null;
+      srv.erroGravacao = (await r.json().catch(() => ({}))).erro || '';
+    }
     else if (r.ok) {
       const j = await r.json();
       if (!Number.isSafeInteger(j.rev)) throw new Error('Revisão inválida');
-      srv.rev = j.rev; srv.base = json; srv.status = 'ok'; srv.espera = 1000;
+      srv.rev = j.rev; srv.base = json; srv.status = 'ok'; srv.espera = 1000; srv.erroGravacao = '';
+      if (j.estoqueConfirmado) {
+        Object.assign(state, j.estoqueConfirmado);
+        srv.base = JSON.stringify({ ...JSON.parse(json), ...j.estoqueConfirmado });
+      }
       srv.envio = null;
       if (srv.forcar === forcar) srv.forcar = 0;
       srv.pendente = srv.edicao !== envio.edicao;
@@ -702,6 +712,8 @@ function srvTela(tipo) {
 
 // ---------- consultas ----------
 const prodById = id => state.produtos.find(p => p.id === id);
+const rotuloVariacao = p => [p.variacao?.cor, p.variacao?.tamanho, p.variacao?.capacidade].filter(Boolean).join(' · ');
+const nomeProduto = p => [p.nome, rotuloVariacao(p)].filter(Boolean).join(' · ');
 const cliById = id => state.clientes.find(c => c.id === id);
 const userById = id => state.users.find(u => u.id === id);
 const isAdmin = () => !!user && user.papel === 'admin';
@@ -964,7 +976,10 @@ function updateSaveInd() {
   if (srv.on) {
     if (srv.status === 'negado') { el.innerHTML = '<span class="pill warn">Acesso negado. Use o link ou QR code novo.</span>'; return; }
     if (srv.status === 'outroBanco') { el.innerHTML = '<span class="pill warn">Banco diferente. Reconecte ao servidor original para enviar as alterações.</span>'; return; }
-    if (srv.status === 'erro') { el.innerHTML = '<span class="pill warn">O servidor recusou o envio. As alterações ainda estão pendentes.</span>'; return; }
+    if (srv.status === 'erro') {
+      el.innerHTML = `<span class="pill warn">${esc(srv.erroGravacao || 'O servidor recusou o envio. As alterações ainda estão pendentes.')}</span>`;
+      return;
+    }
     if (!srv.cacheOk && srv.pendente) { el.innerHTML = '<span class="pill warn">Falha no armazenamento local. Mantenha esta tela aberta.</span>'; return; }
     if (srv.status === 'offline') { el.innerHTML = `<span class="pill warn" title="O Zoom PDV tenta reconectar automaticamente.">${srv.local ? 'Servidor indisponível' : 'Sem conexão com o PC'}${srv.pendente ? ' · alterações guardadas neste navegador' : ''}</span>`; return; }
     el.innerHTML = `<span class="saved ${saveStatus}">${saveStatus === 'salvando' ? 'Salvando…' : srv.local ? '✓ Salvo no PC' : '✓ Sincronizado'}</span>`; return;
@@ -998,6 +1013,8 @@ ACT.logout = () => {
   definirFinanceiroVisivel(false);
   if (srv.on && sessaoOperador && !srv.pendente) api('/api/loja/sessao/sair', { method: 'POST',
     body: JSON.stringify({ bancoId: srv.bancoId }) }).catch(() => {});
+  if (typeof salvarRascunhoBalcao === 'function') salvarRascunhoBalcao();
+  pdv = newCart();
   guardarSessao(''); user = null;
   try { sessionStorage.removeItem('zoom-pdv-user'); } catch (e) { }
   closeAllModals(); render();
@@ -1046,6 +1063,7 @@ FORMS.login = async () => {
     srv.status = 'ok';
     if (srv.pendente && (srv.operadorId == null || srv.operadorId === user.id)) srvReagendar(0);
   }
+  if (typeof restaurarRascunhoBalcao === 'function') restaurarRascunhoBalcao();
   view = caixaAberto() ? 'pdv' : 'dashboard'; render();
   if (state.config.primeiroAcesso && u.papel === 'admin') toast('Dica: troque o PIN padrão em Configurações → Usuários');
 };
@@ -1125,6 +1143,17 @@ ACT.limparExemplo = async () => {
 // ===================== PDV (VENDER) =====================
 const newCart = () => ({ itens: [], clienteId: null, desconto: 0, osId: null, orcId: null, trocaId: null, checkoutId: idOperacao() });
 let pdv = newCart();
+function reservadoBalcao(prodId) {
+  const data = nowISO();
+  return sum(state.reservasEstoque.filter(r => r.status === 'reservada' && r.expira > data &&
+    !(r.tipo === 'carrinho' && r.origemId === pdv.checkoutId) && !(r.tipo === 'os' && r.origemId === pdv.osId)),
+  r => sum(r.itens.filter(i => i.prodId === prodId), i => i.qtd));
+}
+function estoqueBalcao(p) { return p.estoque - reservadoBalcao(p.id); }
+function podeVenderQuantidade(p, qtd) {
+  const reservas = reservadoBalcao(p.id);
+  return qtd <= p.estoque - reservas || (!reservas && state.config.permitirSemEstoque);
+}
 const pdvUI = { busca: '', cat: 'Todas' };
 const lineTotal = i => i.preco * i.qtd - (i.desc || 0);
 function cartTotals() {
@@ -1135,14 +1164,15 @@ function cartTotals() {
 }
 function filtrarProdutosPDV(q = pdvUI.busca) {
   const t = norm(q).split(/\s+/).filter(Boolean);
-  return state.produtos.filter(p => p.ativo && (pdvUI.cat === 'Todas' || p.categoria === pdvUI.cat) && t.every(w => norm(`${p.nome} ${p.marca} ${p.codigo} ${p.barras} ${p.categoria}`).includes(w)));
+  return state.produtos.filter(p => p.ativo && (pdvUI.cat === 'Todas' || p.categoria === pdvUI.cat) &&
+    t.every(w => norm(`${nomeProduto(p)} ${p.marca} ${p.codigo} ${p.barras} ${p.categoria} ${p.variacao?.grupo || ''}`).includes(w)));
 }
 VIEWS.pdv = {
   title: 'Vender', cls: 'pdv-mode', render() {
     if (!caixaAberto()) return `<div class="empty big">${icon('wallet').replace('class="i"', 'class="i" style="width:48px;height:48px;color:#c7c7cc"')}<h2>Caixa fechado</h2><p>Abra o caixa para começar a vender.</p><button class="btn primary lg" data-act="abrirCaixaModal">Abrir caixa</button></div>`;
     const cats = ['Todas', ...state.categorias];
     return `<div class="pdv"><div class="pdv-left">
-      <div class="pdv-search"><input id="pdv-busca" data-in="pdvBusca" placeholder="Buscar por nome, código ou passe o leitor (F2)" value="${esc(pdvUI.busca)}" autocomplete="off"><button class="btn" data-act="itemAvulso">+ Item avulso <span class="kbd">F8</span></button></div>
+      <div class="pdv-search"><input id="pdv-busca" data-in="pdvBusca" placeholder="Buscar por nome, código ou passe o leitor (F2)" value="${esc(pdvUI.busca)}" autocomplete="off"><button class="btn" data-act="itemAvulso">+ Item avulso <span class="kbd">F8</span></button>${srv.on ? '<button class="btn" data-act="carrinhosAbrir">Em espera</button>' : ''}</div>
       <div class="chips">${cats.map(c => `<button class="chip ${pdvUI.cat === c ? 'on' : ''}" data-act="pdvCat" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}</div>
       <div class="pdv-grid" id="pdv-grid">${pdvGrid()}</div>
     </div><div class="cart" id="pdv-cart">${pdvCart()}</div></div>`;
@@ -1155,8 +1185,8 @@ function pdvGrid() {
   return list.map(p => `<button class="pcard ${p.estoque <= 0 ? 'zero' : ''}${fotoUrl(p.foto) ? ' com-foto' : ''}" data-act="addProd" data-id="${p.id}">
     ${fotoUrl(p.foto) ? `<span class="pfoto">${fotoTag(p.foto)}</span>` : ''}
     <span class="tag" style="${catStyle(p.categoria)}">${esc(p.categoria)}</span>
-    <span class="pn">${esc(p.nome)}</span><span class="ps">${esc(p.marca || '')}${p.codigo ? ' · ' + esc(p.codigo) : ''}</span>
-    <span class="pp num">${brl(p.preco)}</span><span class="ps ${p.estoque <= p.estoqueMin ? 'low' : ''}">${p.estoque <= 0 ? 'Sem estoque' : 'Estoque: ' + p.estoque}</span></button>`).join('');
+    <span class="pn">${esc(nomeProduto(p))}</span><span class="ps">${esc(p.marca || '')}${p.codigo ? ' · ' + esc(p.codigo) : ''}</span>
+    <span class="pp num">${brl(p.preco)}</span><span class="ps ${estoqueBalcao(p) <= p.estoqueMin ? 'low' : ''}">${estoqueBalcao(p) <= 0 ? 'Sem saldo disponível' : 'Disponível: ' + estoqueBalcao(p)}</span></button>`).join('');
 }
 function pdvCart() {
   const t = cartTotals();
@@ -1179,11 +1209,12 @@ function pdvCart() {
     <div class="cart-btns"><button class="btn" data-act="pdvDesconto">Desconto <span class="kbd">F4</span></button><button class="btn" data-act="pdvCliente">Cliente <span class="kbd">F6</span></button><button class="btn" data-act="pdvLimpar">Cancelar</button></div>
     <button class="btn primary finalize" data-act="finalizar" ${pdv.itens.length ? '' : 'disabled'}>Finalizar venda <span class="kbd">F9</span></button>
     <button class="btn sm ghost" style="width:100%;margin-top:6px" data-act="pdvOrcamento" ${pdv.itens.length ? '' : 'disabled'}>Salvar como orçamento</button>
+    ${srv.on && pdv.itens.length ? '<button class="btn sm ghost" data-act="carrinhoGuardar">Guardar carrinho</button>' : ''}
   </div>`;
 }
 // animação: a linha recém-adicionada pisca e o total "pula" quando muda (só uma vez por mudança)
 let cartNovo = null, cartUltTotal = null;
-const renderCart = () => { const c = $('#pdv-cart'); if (c) c.innerHTML = pdvCart(); cartNovo = null; };
+const renderCart = () => { const c = $('#pdv-cart'); if (c) c.innerHTML = pdvCart(); cartNovo = null; salvarRascunhoBalcao(); };
 IN.pdvBusca = el => { pdvUI.busca = el.value; $('#pdv-grid').innerHTML = pdvGrid(); };
 ACT.pdvCat = el => { pdvUI.cat = el.dataset.cat; $$('.pdv-left .chip').forEach(c => c.classList.toggle('on', c.dataset.cat === pdvUI.cat)); $('#pdv-grid').innerHTML = pdvGrid(); $('#pdv-busca').focus(); };
 function pdvEnter(raw) {
@@ -1203,11 +1234,11 @@ function pdvEnter(raw) {
 function addToCart(p, qtd = 1) {
   if (!p) return false;
   const noCart = sum(pdv.itens.filter(i => i.prodId === p.id), i => i.qtd);
-  if (!state.config.permitirSemEstoque && noCart + qtd > p.estoque) { toast(`Estoque insuficiente de ${p.nome} (disponível: ${Math.max(0, p.estoque - noCart)})`, 'bad'); return false; }
-  if (p.imei) { for (let k = 0; k < qtd; k++) pdv.itens.push({ key: uid(), prodId: p.id, nome: p.nome, qtd: 1, preco: p.preco, custo: p.custo, custoInformado: p.custoInformado === true, desc: 0, imei: '', imeiReq: true }); cartNovo = pdv.itens[pdv.itens.length - 1].key; }
+  if (!podeVenderQuantidade(p, noCart + qtd)) { toast(`Estoque insuficiente de ${p.nome} (disponível: ${Math.max(0, estoqueBalcao(p) - noCart)})`, 'bad'); return false; }
+  if (p.imei) { for (let k = 0; k < qtd; k++) pdv.itens.push({ key: uid(), prodId: p.id, nome: nomeProduto(p), qtd: 1, preco: p.preco, custo: p.custo, custoInformado: p.custoInformado === true, desc: 0, imei: '', imeiReq: true }); cartNovo = pdv.itens[pdv.itens.length - 1].key; }
   else {
     const ex = pdv.itens.find(i => i.prodId === p.id && !i.imeiReq && i.preco === p.preco && i.custo === p.custo && temCustoRegistrado(i) === temCustoRegistrado(p));
-    if (ex) { ex.qtd += qtd; cartNovo = ex.key; } else { const it = { key: uid(), prodId: p.id, nome: p.nome, qtd, preco: p.preco, custo: p.custo, custoInformado: p.custoInformado === true, desc: 0, imei: '' }; pdv.itens.push(it); cartNovo = it.key; }
+    if (ex) { ex.qtd += qtd; cartNovo = ex.key; } else { const it = { key: uid(), prodId: p.id, nome: nomeProduto(p), qtd, preco: p.preco, custo: p.custo, custoInformado: p.custoInformado === true, desc: 0, imei: '' }; pdv.itens.push(it); cartNovo = it.key; }
   }
   renderCart(); return true;
 }
@@ -1216,14 +1247,14 @@ const cartItem = key => pdv.itens.find(i => i.key === key);
 ACT.cartQty = el => {
   const i = cartItem(el.dataset.key); if (!i) return;
   const d = +el.dataset.d;
-  if (d > 0 && i.prodId) { const p = prodById(i.prodId); const tot = sum(pdv.itens.filter(x => x.prodId === i.prodId), x => x.qtd); if (p && !state.config.permitirSemEstoque && tot + 1 > p.estoque) return toast('Estoque insuficiente', 'bad'); }
+  if (d > 0 && i.prodId) { const p = prodById(i.prodId); const tot = sum(pdv.itens.filter(x => x.prodId === i.prodId), x => x.qtd); if (p && !podeVenderQuantidade(p, tot + 1)) return toast('Estoque insuficiente', 'bad'); }
   i.qtd += d;
   if (i.qtd <= 0) pdv.itens = pdv.itens.filter(x => x !== i);
   else i.desc = Math.min(i.desc || 0, i.preco * i.qtd);
   renderCart();
 };
 ACT.cartRemove = el => { pdv.itens = pdv.itens.filter(x => x.key !== el.dataset.key); renderCart(); };
-IN.cartImei = el => { const i = cartItem(el.dataset.key); if (i) { i.imei = el.value.trim(); el.classList.toggle('need', !i.imei); } };
+IN.cartImei = el => { const i = cartItem(el.dataset.key); if (i) { i.imei = el.value.trim(); el.classList.toggle('need', !i.imei); salvarRascunhoBalcao(); } };
 ACT.cartEdit = el => {
   const i = cartItem(el.dataset.key); if (!i) return;
   openModal({ title: 'Editar item', size: 'sm', html: `<form data-form="cartEdit" data-key="${i.key}"><div class="modal-b"><p class="b">${esc(i.nome)}</p><div class="form-grid">
@@ -1239,7 +1270,7 @@ FORMS.cartEdit = f => {
   const i = cartItem(f.dataset.key); if (!i) return closeModal();
   const d = formData(f);
   const qtd = Math.max(1, parseInt(d.qtd, 10) || 1);
-  if (i.prodId && qtd > i.qtd) { const p = prodById(i.prodId); const outros = sum(pdv.itens.filter(x => x.prodId === i.prodId && x !== i), x => x.qtd); if (p && !state.config.permitirSemEstoque && outros + qtd > p.estoque) return toast('Estoque insuficiente', 'bad'); }
+  if (i.prodId && qtd > i.qtd) { const p = prodById(i.prodId); const outros = sum(pdv.itens.filter(x => x.prodId === i.prodId && x !== i), x => x.qtd); if (p && !podeVenderQuantidade(p, outros + qtd)) return toast('Estoque insuficiente', 'bad'); }
   i.qtd = qtd; i.preco = parseMoney(d.preco);
   if (d.nome !== undefined && d.nome.trim()) i.nome = d.nome.trim();
   let desc = d.descPct && d.descPct.trim() ? Math.round(i.preco * i.qtd * (parseFloat(d.descPct.replace(',', '.')) || 0) / 100) : parseMoney(d.desc);
@@ -1260,7 +1291,11 @@ FORMS.pdvDesconto = f => {
   pdv.desconto = Math.max(0, Math.min(v, base)); closeModal(); renderCart();
 };
 ACT.pdvDescZero = () => { pdv.desconto = 0; closeModal(); renderCart(); };
-ACT.pdvLimpar = async () => { if (!pdv.itens.length && !pdv.clienteId) return; if (await confirmDialog('Cancelar esta venda e limpar o carrinho?', { ok: 'Limpar carrinho', danger: true })) { pdv = newCart(); renderCart(); } };
+ACT.pdvLimpar = async () => {
+  if (!pdv.itens.length && !pdv.clienteId) return;
+  if (pdv.guardado) return ACT.carrinhoDescartar({ dataset: { id: pdv.checkoutId } });
+  if (await confirmDialog('Cancelar esta venda e limpar o carrinho?', { ok: 'Limpar carrinho', danger: true })) { pdv = newCart(); renderCart(); }
+};
 ACT.pdvCliente = () => clienteSelectModal(id => { pdv.clienteId = id; renderCart(); });
 ACT.itemAvulso = () => openModal({ title: 'Item avulso', size: 'sm', html: `<form data-form="avulso"><div class="modal-b"><p class="muted small">Para vender algo sem cadastro, como um serviço rápido. Não mexe no estoque.</p><div class="form-grid">
   ${fld('Descrição *', 'nome', '', 'c12', 'autofocus required')}${moneyFld('Valor unitário *', 'preco', 0, 'c6')}${fld('Quantidade', 'qtd', 1, 'c6', 'type="number" min="1"')}${moneyFld('Custo (para o lucro)', 'custo', 0, 'c6')}
@@ -1399,7 +1434,7 @@ function pagTxt(p) {
 }
 
 // ---------- pagamento ----------
-let pay = { lista: [], forma: 'dinheiro', txt: null, parc: 1, pix: {} };
+let pay = { lista: [], forma: 'dinheiro', txt: null, parc: 1, pix: {}, fiadoParcelas: 1, fiadoVencimento: '' };
 async function autorizarCarrinho() {
   if (!controleAtivo() || isAdmin()) return true;
   const total = cartTotals();
@@ -1413,8 +1448,14 @@ async function autorizarCarrinho() {
 ACT.finalizar = async () => {
   if (!pdv.itens.length) return toast('Carrinho vazio', 'warn');
   if (!caixaAberto()) return toast('Abra o caixa primeiro', 'warn');
+  for (const id of new Set(pdv.itens.map(i => i.prodId).filter(Boolean))) {
+    const p = prodById(id);
+    if (!p || !podeVenderQuantidade(p, sum(pdv.itens.filter(i => i.prodId === id), i => i.qtd))) {
+      return toast('Confira o estoque disponível de ' + (p?.nome || 'um produto que foi removido') + '.', 'warn');
+    }
+  }
   if (!await autorizarCarrinho()) return;
-  pay = { lista: [], forma: 'dinheiro', txt: null, parc: 1, pix: {} };
+  pay = { lista: [], forma: 'dinheiro', txt: null, parc: 1, pix: {}, fiadoParcelas: 1, fiadoVencimento: addDays(dayKey(), 30) };
   openModal({ title: 'Pagamento', size: 'md', html: `<div class="modal-b" id="pay-body"></div><div class="modal-f"><button class="btn" data-act="closeModal">Voltar</button><button class="btn primary lg" id="pay-ok" data-act="concluirVenda" disabled>Concluir venda</button></div>`, onOpen: renderPay });
 };
 function renderPay() {
@@ -1431,7 +1472,11 @@ function renderPay() {
     ${pay.forma === 'credito' ? `<p class="hint" id="parc-info">${parcInfo(parseMoney(pay.txt ?? moneyIn(rest)), Math.min(pay.parc, MAX_PARC))}</p>` : ''}
     ${pay.forma === 'pix' ? `<div id="pix-box">${payPixHTML(parseMoney(pay.txt ?? moneyIn(rest)))}</div>` : ''}
     ${pay.forma === 'dinheiro' ? `<div class="cash-quick"><span class="muted small" style="align-self:center">Cliente deu:</span>${notas.map(n => `<button class="btn sm" data-act="payCash" data-v="${n}">${brl(n)}</button>`).join('')}</div>` : ''}
-    ${pay.forma === 'crediario' ? `<p class="hint">${cli ? `O valor fica na conta de <b>${esc(cli.nome)}</b> (deve hoje ${brl(saldoFiado(cli.id))}).` : `<span class="neg">Crediário precisa de um cliente.</span> <button class="btn sm" data-act="payCliente">Selecionar cliente</button>`}</p>` : ''}` : ''}
+    ${pay.forma === 'crediario' ? `<p class="hint">${cli ? `Cliente <b>${esc(cli.nome)}</b> · saldo ${brl(saldoFiado(cli.id))}
+      ${cli.limiteCrediario == null ? '' : ' · limite ' + brl(cli.limiteCrediario)}` :
+      `<span class="neg">Crediário precisa de um cliente.</span> <button class="btn sm" data-act="payCliente">Selecionar cliente</button>`}</p>
+      <div class="form-grid">${fld('Parcelas no crediário', 'fiadoParcelas', pay.fiadoParcelas, 'c6', 'type="number" min="1" max="24" step="1" data-in="fiadoPlano"')}
+      ${fld('Primeiro vencimento', 'fiadoVencimento', pay.fiadoVencimento, 'c6', 'type="date" data-in="fiadoPlano"')}</div>` : ''}` : ''}
   ${pay.lista.length ? `<div class="pay-list">${pay.lista.map((p, i) => `<div class="pay-item"><span>${FORMAS[p.forma]}${pagTxt(p) ? ' · ' + pagTxt(p) : ''}</span><b class="num">${brl(p.valor)}</b><button class="icon-btn" data-act="payDel" data-i="${i}">×</button></div>`).join('')}</div>` : ''}
   <div class="pay-sum"><div><span>Pago</span><b>${brl(pago)}</b></div><div><span>Falta</span><b class="${rest ? 'neg' : ''}">${brl(rest)}</b></div><div><span>Troco</span><b class="${troco ? 'pos' : ''}">${brl(troco)}</b></div></div>`;
   const ok = $('#pay-ok'); ok.disabled = pago < t.total;
@@ -1447,6 +1492,15 @@ ACT.payAdd = () => {
   if (v <= 0) return toast('Informe o valor', 'warn');
   if (pay.forma === 'crediario' && !pdv.clienteId) return toast('Selecione um cliente para vender no crediário', 'warn');
   if (pay.forma !== 'dinheiro' && v > rest) v = rest;
+  if (pay.forma === 'crediario') {
+    const cliente = cliById(pdv.clienteId);
+    const totalFiado = v + sum(pay.lista.filter(p => p.forma === 'crediario'), p => p.valor);
+    if (cliente?.limiteCrediario != null && saldoFiado(cliente.id) + totalFiado > cliente.limiteCrediario) {
+      return toast('O valor ultrapassa o limite de crediário do cliente.', 'warn');
+    }
+    try { crediarioLoja.parcelas(totalFiado, pay.fiadoParcelas, pay.fiadoVencimento); }
+    catch (e) { return toast(e.message, 'warn'); }
+  }
   const parc = pay.forma === 'credito' ? Math.min(MAX_PARC, Math.max(1, +(($('#pay-parc') || {}).value || 1))) : 1;
   if (pay.forma === 'credito' && parc > 1 && !taxaParc(parc)) return toast(`Cadastre a taxa de ${parc}x em Configurações > Cartão de crédito`, 'warn');
   const it = { forma: pay.forma, valor: v, parcelas: parc };
@@ -1463,6 +1517,7 @@ ACT.payAdd = () => {
   pay.lista.push(it);
   pay.txt = null; pay.parc = 1; renderPay();
 };
+IN.fiadoPlano = el => { pay[el.name] = el.name === 'fiadoParcelas' ? Number(el.value) : el.value; };
 ACT.payCash = el => { pay.lista.push({ forma: 'dinheiro', valor: +el.dataset.v, parcelas: 1 }); pay.txt = null; renderPay(); };
 ACT.payDel = el => { pay.lista.splice(+el.dataset.i, 1); renderPay(); };
 ACT.payCliente = () => clienteSelectModal(id => { pdv.clienteId = id; renderCart(); renderPay(); });
@@ -1472,6 +1527,15 @@ function concluirVenda() {
   const t = cartTotals(); const pago = sum(pay.lista, p => p.valor);
   if (pago < t.total) return;
   const cx = caixaAberto(); if (!cx) return toast('Caixa fechado', 'bad');
+  const cred = sum(pay.lista.filter(p => p.forma === 'crediario'), p => p.valor);
+  let cronograma = null;
+  if (cred) {
+    const c = cliById(pdv.clienteId);
+    if (!c) return toast('Selecione o cliente do crediário.', 'warn');
+    if (c.limiteCrediario != null && saldoFiado(c.id) + cred > c.limiteCrediario) return toast('Limite de crediário excedido.', 'warn');
+    try { cronograma = crediarioLoja.parcelas(cred, pay.fiadoParcelas, pay.fiadoVencimento); }
+    catch (e) { return toast(e.message, 'warn'); }
+  }
   const ok = $('#pay-ok'); if (ok) ok.disabled = true;
   const os = pdv.osId ? state.os.find(o => o.id === pdv.osId) : null;
   const id = nextId('vendas');
@@ -1496,8 +1560,8 @@ function concluirVenda() {
     garantiaDias: os ? os.garantiaDias : state.config.garantiaVenda,
   };
   v.itens.forEach(i => { if (i.prodId) { const p = prodById(i.prodId); if (p) addMov(p, 'venda', -i.qtd, i.imei ? 'IMEI ' + i.imei : '', 'Venda nº ' + pad(v.num, 6)); } });
-  const cred = sum(v.pagamentos.filter(p => p.forma === 'crediario'), p => p.valor);
-  if (cred) state.fiado.push({ id: nextId('fiado'), clienteId: v.clienteId, data: v.data, tipo: 'debito', valor: cred, vendaId: v.id, obs: 'Venda nº ' + pad(v.num, 6), userId: user.id });
+  if (cred) state.fiado.push({ id: nextId('fiado'), clienteId: v.clienteId, data: v.data, tipo: 'debito', valor: cred,
+    parcelas: cronograma, vendaId: v.id, obs: 'Venda nº ' + pad(v.num, 6), userId: user.id });
   if (os) { os.status = 'Entregue'; os.entregueEm = v.data; os.vendaId = v.id; os.historico.push({ data: v.data, status: 'Entregue', userId: user.id, obs: 'Pago na venda nº ' + pad(v.num, 6) }); }
   if (pdv.orcId) { const oc = state.orcamentos.find(x => x.id === pdv.orcId); if (oc) { oc.status = 'Convertido'; oc.vendaId = v.id; } }
   state.vendas.push(v); save({ evento: 'Venda nº ' + pad(v.num, 6) });
@@ -1711,14 +1775,14 @@ function prodFiltrados() {
     if (prodUI.filtro === 'baixo' && !(p.ativo && p.estoque <= p.estoqueMin)) return false;
     if (prodUI.filtro === 'zerado' && !(p.ativo && p.estoque <= 0)) return false;
     if (prodUI.cat !== 'Todas' && p.categoria !== prodUI.cat) return false;
-    return t.every(w => norm(`${p.nome} ${p.marca} ${p.codigo} ${p.barras}`).includes(w));
+    return t.every(w => norm(`${nomeProduto(p)} ${p.marca} ${p.codigo} ${p.barras} ${p.variacao?.grupo || ''}`).includes(w));
   }).sort((a, b) => a.nome.localeCompare(b.nome));
 }
 function prodTable() {
   const list = prodFiltrados();
   if (!list.length) return '<div class="empty">Nenhum produto encontrado.</div>';
   return `<div class="tbl-wrap"><table class="t"><thead><tr><th>Código</th><th>Produto</th><th>Categoria</th><th class="right">Custo</th><th class="right">Preço</th><th class="right">Margem</th><th class="right">Estoque</th><th></th></tr></thead><tbody>
-  ${list.map(p => `<tr class="click ${p.ativo ? '' : 'off'}" data-act="prodEdit" data-id="${p.id}"><td class="num">${esc(p.codigo)}</td><td><div class="prod-nome">${fotoTag(p.foto, 'mini') || `<span class="foto mini vazia">${icon('camera')}</span>`}<div><b>${esc(p.nome)}</b><small>${esc([p.marca, p.barras].filter(Boolean).join(' · '))}${p.imei ? ' · controla IMEI' : ''}</small></div></div></td><td><span class="tag" style="${catStyle(p.categoria)}">${esc(p.categoria)}</span></td>
+  ${list.map(p => `<tr class="click ${p.ativo ? '' : 'off'}" data-act="prodEdit" data-id="${p.id}"><td class="num">${esc(p.codigo)}</td><td><div class="prod-nome">${fotoTag(p.foto, 'mini') || `<span class="foto mini vazia">${icon('camera')}</span>`}<div><b>${esc(nomeProduto(p))}</b><small>${esc([p.marca, p.barras].filter(Boolean).join(' · '))}${p.imei ? ' · controla IMEI' : ''}</small></div></div></td><td><span class="tag" style="${catStyle(p.categoria)}">${esc(p.categoria)}</span></td>
     <td class="right num">${valorPrivado(brl(p.custo))}</td><td class="right num b">${brl(p.preco)}</td><td class="right num">${valorPrivado(fmtPct(pct(p.preco - p.custo, p.preco)))}</td>
     <td class="right">${p.estoque <= 0 ? badge(p.estoque, 'red') : p.estoque <= p.estoqueMin ? badge(p.estoque, 'orange') : `<b>${p.estoque}</b>`}</td>
     <td><div class="acts"><button class="btn sm" data-act="estMov" data-id="${p.id}">Estoque</button><button class="btn sm" data-act="prodHist" data-id="${p.id}">Histórico</button></div></td></tr>`).join('')}
@@ -1739,8 +1803,15 @@ IN.prodBusca = el => { prodUI.busca = el.value; $('#prod-table').innerHTML = pro
 CH.prodCat = el => { prodUI.cat = el.value; $('#prod-table').innerHTML = prodTable(); };
 ACT.prodFiltro = el => { prodUI.filtro = el.dataset.f; render(); };
 ACT.prodEdit = el => prodModal(+el.dataset.id);
-function prodModal(id) {
-  const p = id ? prodById(id) : { categoria: state.categorias[0], ativo: true, estoqueMin: 1, custo: 0, preco: 0 };
+ACT.prodVariacao = el => {
+  const origem = prodById(+el.dataset.id);
+  if (origem) {
+    closeModal();
+    prodModal(null, { ...origem, codigo: '', barras: '', estoque: 0, variacao: { grupo: origem.variacao?.grupo || origem.nome } });
+  }
+};
+function prodModal(id, modelo) {
+  const p = id ? prodById(id) : modelo || { categoria: state.categorias[0], ativo: true, estoqueMin: 1, custo: 0, preco: 0 };
   const mk = p.custo ? ((p.preco / p.custo - 1) * 100).toFixed(0) : '';
   openModal({ title: id ? 'Editar produto' : 'Novo produto', size: 'lg', html: `<form data-form="produto" data-id="${id || ''}"><div class="modal-b">
     <div class="foto-campo"><div class="foto-prev" id="prod-foto-prev">${fotoTag(p.foto, 'grande') || icon('camera')}</div>
@@ -1751,6 +1822,10 @@ function prodModal(id) {
     <div class="form-grid">
     ${fld('Nome do produto *', 'nome', p.nome, 'c8', 'required autofocus placeholder="Ex.: Samsung Galaxy A15 128GB Azul"')}${sel('Categoria', 'categoria', state.categorias, p.categoria, 'c4')}
     ${fld('Marca', 'marca', p.marca, 'c4')}${fld('Código interno', 'codigo', p.codigo, 'c4', 'placeholder="automático"')}${fld('Código de barras (EAN)', 'barras', p.barras, 'c4', 'placeholder="passe o leitor aqui"')}
+    ${fld('Grupo de variações', 'grupoVariacao', p.variacao?.grupo, 'c3', 'maxlength="80"')}
+    ${fld('Cor', 'corVariacao', p.variacao?.cor, 'c3', 'maxlength="40"')}
+    ${fld('Tamanho', 'tamanhoVariacao', p.variacao?.tamanho, 'c3', 'maxlength="40"')}
+    ${fld('Capacidade', 'capacidadeVariacao', p.variacao?.capacidade, 'c3', 'maxlength="40"')}
     ${moneyFld('Custo unitário (R$) *', 'custo', temCustoRegistrado(p) ? String(p.custo) : '', 'c3', 'required data-in="prodCalc"')}${fld('Markup %', 'markup', mk, 'c3', `inputmode="decimal" data-in="prodCalc" placeholder="ex.: 60" autocomplete="off" ${entradaPrivada()}`)}${moneyFld('Preço de venda *', 'preco', p.preco, 'c3', 'data-in="prodCalc"')}
     <div class="field c3"><label>Margem de lucro</label><div id="prod-margem" style="padding:9px 0;font-weight:600">${valorPrivado(p.preco ? fmtPct(pct(p.preco - p.custo, p.preco)) + ' · ' + brl(p.preco - p.custo) : '—')}</div></div>
     <p class="hint c12">Informe quanto você pagou por uma unidade. Digite 0,00 se o produto realmente teve custo zero.</p>
@@ -1760,7 +1835,9 @@ function prodModal(id) {
     ${fld('Garantia (dias)', 'garantiaDias', p.garantiaDias ?? '', 'c3', `type="number" min="0" placeholder="padrão: ${state.config.garantiaVenda}"`)}
     <div class="field c9"><label>&nbsp;</label><div class="hint" style="margin:0;padding-top:9px">Deixe a garantia vazia para usar o padrão da loja, ou coloque 0 para produto sem garantia.</div></div>
     ${area('Observações', 'obs', p.obs, 'c12', 'rows="2"')}
-  </div></div>${foot('Salvar', id ? '<button type="button" class="btn link-danger" data-act="prodDel" data-id="' + id + '">Excluir</button>' : '')}</form>` });
+  </div></div>${foot('Salvar', id ? `<button type="button" class="btn" data-act="prodVariacao" data-id="${id}">Nova variação</button>
+    ${p.imei && srv.on && isAdmin() ? `<button type="button" class="btn" data-act="seriesAbrir" data-id="${id}">Séries do estoque</button>` : ''}
+    <button type="button" class="btn link-danger" data-act="prodDel" data-id="${id}">Excluir</button>` : '')}</form>` });
 }
 // ---------- fotos dos produtos ----------
 // a foto fica no PC da loja (pasta dados\fotos); o produto guarda só o nome do arquivo
@@ -1831,6 +1908,8 @@ FORMS.produto = async f => {
   const estoqueInicial = parseInt(d.estoque, 10) || 0;
   if (!id && estoqueInicial && !await prepararAutorizacao({ tipo: 'estoque', ref: idProposto + '/' + estoqueInicial, valor: estoqueInicial })) return;
   const data = { foto: d.foto || '', nome: d.nome.trim(), categoria: d.categoria, marca: d.marca.trim(), barras, custo, custoInformado: true, preco, estoqueMin: parseInt(d.estoqueMin, 10) || 0, imei: d.imei, ativo: d.ativo, obs: d.obs, garantiaDias: String(d.garantiaDias).trim() === '' ? null : Math.max(0, parseInt(d.garantiaDias, 10) || 0) };
+  data.variacao = { grupo: d.grupoVariacao.trim().slice(0, 80), cor: d.corVariacao.trim().slice(0, 40),
+    tamanho: d.tamanhoVariacao.trim().slice(0, 40), capacidade: d.capacidadeVariacao.trim().slice(0, 40) };
   if (id) { const p = prodById(id); Object.assign(p, data, { codigo: codigo || p.codigo }); delete p.exemplo; }
   else {
     const nid = nextId('produtos');
@@ -1855,15 +1934,18 @@ ACT.estMov = el => estMovModal(+el.dataset.id);
 function estMovModal(id) {
   const p = prodById(id);
   openModal({ title: 'Movimentar estoque', size: 'sm', html: `<form data-form="estMov" data-id="${id}"><div class="modal-b"><p><b>${esc(p.nome)}</b><br><span class="muted">Estoque atual: ${p.estoque}</span></p><div class="form-grid">
-    ${sel('Tipo', 'tipo', [['entrada', 'Entrada (+) chegou mercadoria'], ['saida', 'Saída (−) perda, defeito, uso'], ['ajuste', 'Ajuste: definir quantidade exata']], 'entrada', 'c12')}
+    ${sel('Tipo', 'tipo', [['entrada', 'Entrada (+) chegou mercadoria'], ['saida', 'Saída (−) consumo interno'],
+      ['perda', 'Perda ou avaria (−)'], ['ajuste', 'Ajuste: definir quantidade exata']], 'entrada', 'c12')}
     ${fld('Quantidade', 'qtd', '', 'c6', 'type="number" min="0" step="1" required autofocus')}${moneyFld('Custo unit. (opcional)', 'custo', 0, 'c6')}${fld('Motivo / observação', 'obs', '', 'c12')}
   </div></div>${foot('Confirmar')}</form>` });
 }
 FORMS.estMov = async f => {
   const p = prodById(+f.dataset.id); const d = formData(f); const q = parseInt(d.qtd, 10);
   if (isNaN(q) || q < 0 || (q === 0 && d.tipo !== 'ajuste')) return toast('Quantidade inválida', 'warn');
-  const delta = d.tipo === 'entrada' ? q : d.tipo === 'saida' ? -q : q - p.estoque;
+  const delta = d.tipo === 'entrada' ? q : ['saida', 'perda'].includes(d.tipo) ? -q : q - p.estoque;
   if (delta === 0) return toast('O estoque já está nessa quantidade', 'warn');
+  if (d.tipo === 'perda' && !d.obs.trim()) return toast('Informe o motivo da perda ou avaria.', 'warn');
+  if (d.tipo === 'perda' && p.estoque + delta < 0) return toast('A perda é maior que o estoque registrado.', 'warn');
   const custo = d.tipo === 'entrada' && d.custo.trim() ? parseMoney(d.custo) : null;
   if (custo !== null && (!Number.isSafeInteger(custo) || custo < 0)) return toast('Informe um custo válido.', 'warn');
   if (!await prepararAutorizacao({ tipo: 'estoque', ref: p.id + '/' + (p.estoque + delta), valor: Math.abs(delta) })) return;
@@ -2033,12 +2115,17 @@ function clienteModal(id, after = null, pre = {}) {
   openModal({ title: id ? 'Editar cliente' : 'Novo cliente', size: 'md', html: `<form data-form="cliente" data-id="${id || ''}"><div class="modal-b"><div class="form-grid">
     ${fld('Nome completo *', 'nome', c.nome, 'c12', 'required autofocus')}${fld('Telefone / WhatsApp', 'telefone', c.telefone, 'c6', 'data-in="fone" inputmode="tel" placeholder="(77) 90000-0000"')}${fld('CPF / CNPJ', 'cpf', c.cpf, 'c6', 'data-in="cpf" inputmode="numeric"')}
     ${fld('E-mail', 'email', c.email, 'c6', 'type="email"')}${fld('Data de nascimento', 'nascimento', c.nascimento, 'c6', 'type="date"')}${fld('Endereço', 'endereco', c.endereco, 'c12')}${area('Observações', 'obs', c.obs, 'c12', 'rows="2"')}
+    ${fld('Limite de crediário (R$)', 'limiteCrediario', c.limiteCrediario == null ? '' : moneyIn(c.limiteCrediario),
+      'c6', 'inputmode="decimal" placeholder="Sem limite definido"')}
   </div></div>${foot('Salvar')}</form>` });
 }
 FORMS.cliente = f => {
   const d = formData(f); const id = +f.dataset.id || null;
   if (!d.nome.trim()) return toast('Informe o nome', 'warn');
   if (d.cpf && state.clientes.some(c => c.id !== id && c.cpf && digits(c.cpf) === digits(d.cpf))) return toast('Já existe cliente com esse CPF', 'bad');
+  const limite = d.limiteCrediario.trim();
+  if (limite && !/^\d+(?:[,.]\d{1,2})?$/.test(limite)) return toast('Confira o limite de crediário.', 'warn');
+  d.limiteCrediario = limite ? parseMoney(limite) : null;
   d.nome = d.nome.trim();
   let c;
   if (id) { c = cliById(id); Object.assign(c, d); delete c.exemplo; }
@@ -2053,10 +2140,12 @@ function clienteDetalhe(id) {
   const oss = state.os.filter(o => o.clienteId === id).reverse();
   const fi = state.fiado.filter(f => f.clienteId === id);
   const saldo = saldoFiado(id);
+  const parcelas = crediarioLoja.pendencias(state.fiado, id);
   let run = 0; const ext = fi.map(f => { run += f.tipo === 'debito' ? f.valor : -f.valor; return { ...f, saldo: run }; }).reverse();
   openModal({ title: esc(c.nome), size: 'lg', html: `<div class="modal-b">
     <p class="muted">${esc([c.telefone, c.cpf && 'CPF ' + c.cpf, c.email, c.nascimento && 'Nasc. ' + fmtKey(c.nascimento)].filter(Boolean).join(' · ') || 'Sem dados de contato')}${c.endereco ? '<br>' + esc(c.endereco) : ''}${c.obs ? '<br><i>' + esc(c.obs) + '</i>' : ''}</p>
     <div class="grid g4">${kpi('Total comprado', brl(sum(vendas.filter(v => v.status === 'ok'), v => v.total)))}${kpi('Compras', vendas.filter(v => v.status === 'ok').length)}${kpi('Ordens de serviço', oss.length)}${kpi('Deve no crediário', brl(saldo), '', saldo > 0 ? 'dark' : '')}</div>
+    ${parcelas.length ? `<div class="sect"><h3>Parcelas do crediário</h3><table class="t"><thead><tr><th>Compra</th><th>Parcela</th><th>Vencimento</th><th class="right">Valor</th><th class="right">Pago</th><th class="right">Saldo</th></tr></thead><tbody>${parcelas.map(p => `<tr><td>${esc(vendas.find(v => v.id === p.vendaId)?.num ?? '—')}</td><td>${p.numero}</td><td>${p.vencimento ? fmtKey(p.vencimento) : '—'}</td><td class="right num">${brl(p.valor)}</td><td class="right num">${brl(p.valor - p.saldo)}</td><td class="right num">${brl(p.saldo)}</td></tr>`).join('')}</tbody></table></div>` : ''}
     <div class="sect mt2"><h3>Compras</h3>${vendas.length ? `<table class="t"><tbody>${vendas.slice(0, 30).map(v => `<tr class="click" data-act="vendaDet" data-id="${v.id}"><td>Nº ${pad(v.num, 6)}</td><td>${fmtDT(v.data)}</td><td>${esc(v.itens.map(i => i.nome).join(', ').slice(0, 70))}</td><td>${v.status === 'ok' ? '' : badge('cancelada', 'red')}</td><td class="right num b">${brl(v.total)}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">Nenhuma compra.</div>'}</div>
     <div class="sect"><h3>Assistência técnica</h3>${oss.length ? `<table class="t"><tbody>${oss.map(o => `<tr class="click" data-act="osAbrir" data-id="${o.id}"><td>OS ${pad(o.num, 4)}</td><td>${fmtD(o.data)}</td><td>${esc(o.aparelho.marca + ' ' + o.aparelho.modelo)}</td><td>${badge(o.status, OS_COR[o.status])}</td><td class="right num">${brl(osTotais(o).total)}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">Nenhuma OS.</div>'}</div>
     ${ext.length ? `<div class="sect"><h3>Extrato do crediário</h3><table class="t"><thead><tr><th>Data</th><th>Descrição</th><th class="right">Valor</th><th class="right">Saldo</th></tr></thead><tbody>${ext.map(f => `<tr><td>${fmtDT(f.data)}</td><td>${f.tipo === 'debito' ? 'Compra' : 'Pagamento'}${f.forma ? ' · ' + FORMAS[f.forma] : ''} ${esc(f.obs ? '· ' + f.obs : '')}</td><td class="right num ${f.tipo === 'debito' ? 'neg' : 'pos'}">${f.tipo === 'debito' ? '+' : '−'}${brl(f.valor)}</td><td class="right num">${brl(f.saldo)}</td></tr>`).join('')}</tbody></table></div>` : ''}
@@ -2064,21 +2153,37 @@ function clienteDetalhe(id) {
 }
 ACT.cliEdit = el => { const id = +el.dataset.id; clienteModal(id, () => { closeModal(); render(); clienteDetalhe(id); }); };
 ACT.cliNovaOS = el => { closeAllModals(); osNovo(+el.dataset.id); };
-ACT.cliCobrar = el => { const c = cliById(+el.dataset.id); whats(c.telefone, `Olá, ${c.nome.split(' ')[0]}! Tudo bem? Aqui é da ${state.config.loja.nome}. Passando para lembrar do seu saldo de ${brl(saldoFiado(c.id))} no crediário. Aceitamos Pix, cartão ou dinheiro. Qualquer dúvida, é só chamar!`); };
+ACT.cliCobrar = el => revisarCobrancaCrediario(el);
 ACT.cliDel = async el => { const id = +el.dataset.id; if (await confirmDialog('Excluir este cliente?', { ok: 'Excluir', danger: true })) { state.clientes = state.clientes.filter(c => c.id !== id); save(); closeAllModals(); render(); } };
 ACT.receberModal = el => {
   if (!caixaAberto()) return toast('Abra o caixa para receber pagamentos', 'warn');
   const c = cliById(+el.dataset.id); const saldo = saldoFiado(c.id);
+  const parcelas = crediarioLoja.pendencias(state.fiado, c.id).filter(p => p.saldo > 0);
   openModal({ title: 'Receber crediário', size: 'sm', html: `<form data-form="receber" data-id="${c.id}"><div class="modal-b"><p><b>${esc(c.nome)}</b><br><span class="muted">Saldo devedor: ${brl(saldo)}</span></p><div class="form-grid">
     ${moneyFld('Valor recebido *', 'valor', saldo, 'c12', 'autofocus')}${sel('Forma de pagamento', 'forma', [['dinheiro', 'Dinheiro'], ['pix', 'Pix'], ['debito', 'Débito'], ['credito', 'Crédito']], 'dinheiro', 'c12')}${fld('Observação', 'obs', '', 'c12')}
+    ${sel('Parcela', 'parcela', [['', 'Abater das pendências em ordem de vencimento'], ...parcelas.map(p => [
+      p.fiadoId + '/' + p.numero, (p.vencimento ? fmtKey(p.vencimento) : 'Sem vencimento') + ' · ' + brl(p.saldo),
+    ])], '', 'c12', 'data-ch="parcelaReceber"')}
   </div></div>${foot('Registrar recebimento')}</form>` });
+};
+CH.parcelaReceber = el => {
+  const [fiadoId, numero] = el.value.split('/').map(Number);
+  const p = crediarioLoja.pendencias(state.fiado, +el.form.dataset.id).find(p => p.fiadoId === fiadoId && p.numero === numero);
+  if (p) el.form.valor.value = moneyIn(p.saldo);
 };
 FORMS.receber = f => {
   const c = cliById(+f.dataset.id); const d = formData(f); const v = parseMoney(d.valor); const saldo = saldoFiado(c.id);
   if (v <= 0) return toast('Informe o valor', 'warn');
   if (v > saldo) return toast(`Valor maior que o saldo devedor (${brl(saldo)})`, 'warn');
   const cx = caixaAberto(); const data = nowISO();
-  const rec = { id: nextId('fiado'), clienteId: c.id, data, tipo: 'pagamento', valor: v, forma: d.forma, obs: d.obs.trim(), userId: user.id };
+  if (!cx) return toast('Abra o caixa para receber pagamentos.', 'warn');
+  const [fiadoId, parcela] = d.parcela.split('/').map(Number);
+  if (d.parcela) {
+    const p = crediarioLoja.pendencias(state.fiado, c.id).find(p => p.fiadoId === fiadoId && p.numero === parcela);
+    if (!p || v > p.saldo) return toast('Confira o saldo da parcela escolhida.', 'warn');
+  }
+  const rec = { id: nextId('fiado'), clienteId: c.id, data, tipo: 'pagamento', valor: v, forma: d.forma, obs: d.obs.trim(),
+    userId: user.id, fiadoId: d.parcela ? fiadoId : null, parcela: d.parcela ? parcela : null };
   state.fiado.push(rec);
   cx.movs.push({ tipo: 'recebimento', forma: d.forma, valor: v, obs: `Crediário: ${c.nome}`, data, userId: user.id, clienteId: c.id });
   save(); closeAllModals(); render();
@@ -2660,6 +2765,9 @@ function osBody() {
       <div class="sub">Peças</div>
       ${o.pecas.map((p, i) => `<div class="os-peca"><select name="p_prod" data-ch="osPecaProd" data-i="${i}"><option value="">Peça avulsa (sem estoque)</option>${prodOptions(p.prodId)}</select><input name="p_desc" value="${esc(p.desc)}" placeholder="Descrição da peça"><input name="p_qtd" type="number" min="1" value="${p.qtd || 1}" data-in="osCalc" title="Quantidade"><input name="p_valor" class="money" inputmode="decimal" value="${p.valor ? moneyIn(p.valor) : ''}" placeholder="Valor" data-in="osCalc"><button class="icon-btn" data-act="osDelPeca" data-i="${i}" title="Remover">×</button>${p.prodId ? '' : `<input type="hidden" name="p_custo" value="${p.custo || 0}">`}</div>`).join('')}
       <button class="btn sm ghost" data-act="osAddPeca">+ Peça</button>
+      ${o.id && srv.on && isAdmin() && osAtiva(o) ? `<button class="btn sm" data-act="reservarPecasOS">Reservar peças</button>
+        ${state.reservasEstoque.some(r => r.tipo === 'os' && r.origemId === o.id && r.status === 'reservada' && r.expira > nowISO())
+          ? '<button class="btn sm" data-act="reservarPecasOS" data-liberar="1">Liberar reserva</button>' : ''}` : ''}
       <div class="os-tot"><span class="muted small">Desconto</span><input name="desconto" class="money" inputmode="decimal" value="${o.desconto ? moneyIn(o.desconto) : ''}" placeholder="0,00" data-in="osCalc"><b id="os-total">${brl(t.total)}</b></div>
       <div class="form-grid">${area('Laudo técnico / serviço executado', 'laudo', o.laudo, 'c12', 'rows="2"')}</div>
     </div>
@@ -3198,8 +3306,43 @@ function vendaDetalhe(id) {
     <div class="grid g2 mt"><div class="card" style="box-shadow:none;border:1px solid var(--line)"><div class="card-h"><h3>Pagamento</h3></div>${v.pagamentos.map(p => `<div class="list-item"><div class="grow">${FORMAS[p.forma]}${p.parcelas > 1 ? ` · ${p.parcelas}x` : ''}</div><b class="num">${brl(p.valor)}</b></div>`).join('')}${v.troco ? `<div class="list-item"><div class="grow">Troco</div><b class="num">${brl(v.troco)}</b></div>` : ''}</div>
     ${isAdmin() ? `<div class="card" style="box-shadow:none;border:1px solid var(--line)"><div class="card-h"><h3>Resultado</h3></div><div class="list-item"><div class="grow">Custo dos produtos</div><b class="num">${valorPrivado(brl(custoVenda(v)))}</b></div><div class="list-item"><div class="grow">Lucro bruto</div><b class="num pos">${valorPrivado(brl(v.total - custoVenda(v)))}</b></div><div class="list-item"><div class="grow">Margem</div><b>${valorPrivado(fmtPct(pct(v.total - custoVenda(v), v.total)))}</b></div></div>` : ''}</div>
   ${devolucoesResumo(v.id)}
+  ${isAdmin() && srv.on && !v.osId ? `<div class="sect"><h3>NFC-e</h3><button class="btn" data-act="fiscalVenda" data-id="${v.id}">Conferir situação fiscal</button></div>` : ''}
   </div><div class="modal-f"><button class="btn" data-act="printVenda" data-id="${v.id}">Imprimir comprovante</button>${garBtn(v)}${c && c.telefone ? `<button class="btn" data-act="whatsVenda" data-id="${v.id}">Enviar no WhatsApp</button>` : ''}<div class="sp"></div>${(isAdmin() || controleAtivo()) && v.status === 'ok' ? `<button class="btn" data-act="devolverItens" data-id="${v.id}">Devolver itens</button>${devolucoesDaVenda(v.id).length ? '' : `<button class="btn link-danger" data-act="cancelarVenda" data-id="${v.id}">Cancelar venda</button>`}` : ''}<button class="btn primary" data-act="closeModal">Fechar</button></div>` });
 }
+ACT.fiscalVenda = async el => {
+  const vendaId = +el.dataset.id;
+  el.disabled = true;
+  try {
+    const { configurado, registro } = await operarLoja('fiscal/situacao', { vendaId });
+    mostrarFiscalVenda(vendaId, configurado, registro);
+  } catch (e) { toast(e.message, 'warn'); }
+  finally { el.disabled = false; }
+};
+function mostrarFiscalVenda(vendaId, configurado, registro) {
+  const venda = state.vendas.find(v => v.id === vendaId);
+  const situacao = { autorizado: 'Autorizada em teste', processando_autorizacao: 'Em processamento',
+    erro_autorizacao: 'Rejeitada', denegado: 'Denegada', cancelado: 'Cancelada' };
+  openModal({ title: 'NFC-e de homologação', html: `<div class="modal-b">
+    <p>Documentos deste ambiente são testes, sem validade fiscal.</p>
+    ${!configurado ? '<div class="alert warn">Emissor de homologação desativado neste servidor.</div>' : ''}
+    <p>${registro ? esc(situacao[registro.status] || registro.status) : 'Nenhum documento de teste registrado.'}</p>
+    ${registro?.chave ? `<p class="num">${esc(registro.chave)}</p>` : ''}
+    ${registro?.mensagem ? `<p>${esc(registro.mensagem)}</p>` : ''}
+    </div><div class="modal-f">
+    ${configurado ? `<button class="btn" data-act="fiscalOperar" data-modo="consultar" data-id="${vendaId}">Consultar emissor</button>` : ''}
+    ${configurado && venda?.status === 'ok' && !registro ? `<button class="btn primary" data-act="fiscalOperar" data-modo="emitir" data-id="${vendaId}">Emitir teste</button>` : ''}
+    <div class="sp"></div><button class="btn" data-act="closeModal">Fechar</button></div>` });
+}
+ACT.fiscalOperar = async el => {
+  const vendaId = +el.dataset.id;
+  const modal = modals.at(-1);
+  el.disabled = true;
+  try {
+    const { registro } = await operarLoja('fiscal/' + el.dataset.modo, { vendaId }, true);
+    if (modals.at(-1) === modal) { closeModal(); mostrarFiscalVenda(vendaId, true, registro); }
+  } catch (e) { toast(e.message, 'warn'); }
+  finally { el.disabled = false; }
+};
 ACT.cancelarVenda = async el => {
   const v = state.vendas.find(x => x.id === +el.dataset.id);
   if (devolucoesDaVenda(v.id).length) return toast('Use a devolução por item para o saldo restante.', 'warn');
@@ -3212,7 +3355,7 @@ ACT.cancelarVenda = async el => {
   v.itens.forEach(i => { if (i.prodId) { const p = prodById(i.prodId); if (p) addMov(p, 'cancelamento', i.qtd,
     '', 'Venda nº ' + pad(v.num, 6), null, temCustoRegistrado(i) ? custoLinha(i) : false); } });
   const cred = sum(v.pagamentos.filter(p => p.forma === 'crediario'), p => p.valor);
-  if (cred) state.fiado.push({ id: nextId('fiado'), clienteId: v.clienteId, data, tipo: 'pagamento', valor: cred, obs: 'Estorno da venda nº ' + pad(v.num, 6), userId: user.id });
+  if (cred) state.fiado.push({ id: nextId('fiado'), clienteId: v.clienteId, vendaId: v.id, data, tipo: 'pagamento', valor: cred, obs: 'Estorno da venda nº ' + pad(v.num, 6), userId: user.id });
   if (v.osId) { const o = state.os.find(x => x.id === v.osId); if (o) { o.status = 'Pronta'; o.vendaId = null; o.entregueEm = null; o.historico.push({ data, status: 'Pronta', userId: user.id, obs: 'Venda cancelada' }); } }
   if (v.orcId) { const oc = state.orcamentos.find(x => x.id === v.orcId); if (oc) { oc.status = 'Aprovado'; oc.vendaId = null; } }
   let aviso = '';
@@ -3230,8 +3373,9 @@ ACT.cancelarVenda = async el => {
 const finUI = { tab: 'despesas', mes: dayKey().slice(0, 7) };
 VIEWS.financeiro = {
   title: 'Financeiro', admin: true, render() {
-    const tabs = `<div class="tabs" style="margin-bottom:16px"><button class="tab ${finUI.tab === 'despesas' ? 'on' : ''}" data-act="finTab" data-t="despesas">Contas a pagar</button><button class="tab ${finUI.tab === 'receber' ? 'on' : ''}" data-act="finTab" data-t="receber">Crediário a receber</button></div>`;
+    const tabs = `<div class="tabs" style="margin-bottom:16px"><button class="tab ${finUI.tab === 'despesas' ? 'on' : ''}" data-act="finTab" data-t="despesas">Contas a pagar</button><button class="tab ${finUI.tab === 'receber' ? 'on' : ''}" data-act="finTab" data-t="receber">Crediário a receber</button><button class="tab ${finUI.tab === 'projecao' ? 'on' : ''}" data-act="finTab" data-t="projecao">Fluxo projetado</button></div>`;
     const hoje = dayKey();
+    if (finUI.tab === 'projecao') return tabs + projecaoFinanceira(hoje);
     if (finUI.tab === 'receber') {
       const list = state.clientes.map(c => ({ c, s: saldoFiado(c.id) })).filter(x => x.s > 0).sort((a, b) => b.s - a.s);
       return tabs + `<div class="grid g3">${kpi('Total a receber', brl(sum(list, x => x.s)), '', 'dark')}${kpi('Clientes devendo', list.length)}${kpi('Recebido no mês', brl(sum(state.fiado.filter(f => f.tipo === 'pagamento' && f.data.slice(0, 7) === hoje.slice(0, 7) && !f.obs.startsWith('Estorno')), f => f.valor)))}</div>
@@ -3474,6 +3618,7 @@ VIEWS.config = {
         <div class="chips">${state.categorias.map(c => `<span class="chip">${esc(c)}<em>${usados[c] || 0}</em><span class="x" data-act="catDel" data-c="${esc(c)}" title="Remover">×</span></span>`).join('')}</div>
         <div class="row-flex mt"><input id="cat-new" placeholder="Nova categoria"><button class="btn" data-act="catAdd">Adicionar</button></div></div>
       <div class="card mt"><h3>Dados e backup</h3><p class="muted">${srv.on ? 'Os dados ficam no banco de dados do PDV, na pasta <b>dados</b> do sistema neste computador, com uma cópia automática por dia. Mesmo assim, baixe um backup de vez em quando e guarde fora do PC (pendrive ou Google Drive).' :'Os dados ficam salvos neste computador, dentro do navegador. Para não perder nada, vincule um arquivo (de preferência numa pasta do Google Drive ou OneDrive) e faça backups.'}</p>
+        <div class="list-item"><div class="grow"><b>Diagnóstico do sistema</b><small>Servidor, banco, leitor e impressora</small></div><button class="btn sm" data-act="diagnosticoSistema">Abrir diagnóstico</button></div>
         ${srv.on && srv.local ? '<div class="list-item"><div class="grow"><b>Banco de dados</b><small id="cfg-banco">Carregando…</small></div></div>' : ''}
         <div class="list-item"><div class="grow"><b>Arquivo de dados automático</b><small>${fileHandle ? `Vinculado: ${esc(fileHandle.name)} · ${filePerm === 'granted' ? 'salvando a cada alteração' : 'precisa reativar'}` : 'Não vinculado'}</small></div>${fileHandle ? (filePerm === 'granted' ? '<button class="btn sm" data-act="desvincularArquivo">Desvincular</button>' : '<button class="btn sm primary" data-act="reativarArquivo">Reativar</button>') : '<button class="btn sm primary" data-act="vincularArquivo">Vincular arquivo</button>'}</div>
         <div class="list-item"><div class="grow"><b>Backup manual</b><small>Último: ${C.ultimoBackup ? fmtDT(C.ultimoBackup) : 'nunca'}</small></div><button class="btn sm" data-act="exportar">Baixar backup</button><button class="btn sm" data-act="pickBackup">Restaurar backup</button></div>
@@ -4467,6 +4612,7 @@ function qrSVG(texto, px = 220, rotulo = '') {
   }
   try { const id = +sessionStorage.getItem('zoom-pdv-user'); user = (!controleAtivo() || sessaoOperador) &&
     state.users.find(u => u.id === id && u.ativo !== false) || null; } catch (e) { }
+  if (typeof restaurarRascunhoBalcao === 'function') restaurarRascunhoBalcao();
   render();
   setInterval(tick, 15000);
 })();
