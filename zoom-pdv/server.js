@@ -265,6 +265,7 @@ const crediarioLoja = require('./crediario-loja');
 const operacoesEstoque = new Map([
   ['/api/loja/inventario/aplicar', gestaoEstoque.contagem],
   ['/api/loja/fornecedor', gestaoEstoque.salvarFornecedor],
+  ['/api/loja/fornecedor/precos', gestaoEstoque.salvarPrecosFornecedor],
   ['/api/loja/compras/criar', gestaoEstoque.criarPedido],
   ['/api/loja/compras/receber', gestaoEstoque.receberPedido],
   ['/api/loja/compras/cancelar', gestaoEstoque.cancelarPedido],

@@ -22,12 +22,13 @@ function gravarMovimento(estado, p, tipo, delta, contexto, obs, ref, custo, cust
     tipo, qtd: delta, saldo: p.estoque, obs, ref, userId: contexto.operador.id,
     custoUnitarioEntrada: custo ?? null, custoTotalEntrada });
 }
-function validarLinhas(linhas, validar, maximo = 300) {
+const chaveCompra = l => l.prodId + ':' + (l.brinde === true);
+function validarLinhas(linhas, validar, maximo = 300, chave = l => l.prodId) {
   if (!Array.isArray(linhas) || !linhas.length || linhas.length > maximo) falha(400, 'Confira os produtos selecionados.');
   const usados = new Set();
   return linhas.map(linha => {
-    if (!linha || !inteiro(linha.prodId, 1) || usados.has(linha.prodId)) falha(400, 'Há um produto inválido ou repetido.');
-    usados.add(linha.prodId);
+    if (!linha || !inteiro(linha.prodId, 1) || usados.has(chave(linha))) falha(400, 'Há um produto inválido ou repetido.');
+    usados.add(chave(linha));
     return validar(linha);
   });
 }
@@ -88,6 +89,25 @@ function salvarFornecedor(estado, corpo) {
   if (existente) Object.assign(existente, registro); else lista.push(registro);
   return { registro, mudou: true };
 }
+function salvarPrecosFornecedor(estado, corpo, contexto) {
+  const fornecedor = (estado.fornecedores || []).find(f => f.id === corpo.fornecedorId);
+  if (!fornecedor) falha(404, 'Fornecedor não encontrado.');
+  const linhas = validarLinhas(corpo.linhas, l => {
+    if (l.custo !== null) {
+      produtoPorId(estado, l.prodId);
+      if (!dinheiro(l.custo)) falha(400, 'Informe um preço válido para cada produto.');
+    }
+    return { prodId: l.prodId, custo: l.custo, atualizado: contexto.data };
+  });
+  const precos = new Map((fornecedor.precos || []).map(l => [l.prodId, l]));
+  for (const l of linhas) {
+    if (l.custo === null) precos.delete(l.prodId);
+    else precos.set(l.prodId, l);
+  }
+  fornecedor.precos = [...precos.values()];
+  registrarAuditoria(estado, 'Tabela de preços de fornecedor', fornecedor.nome, contexto.operador, contexto.data, null, { quantidade: linhas.length });
+  return { registro: fornecedor, mudou: true };
+}
 function criarPedido(estado, corpo, contexto) {
   if (!operacao.test(corpo.id || '')) falha(400, 'Identificador inválido.');
   const pedidos = estado.pedidosCompra ||= [];
@@ -107,10 +127,12 @@ function criarPedido(estado, corpo, contexto) {
   }
   const linhas = validarLinhas(corpo.linhas, l => {
     const p = produtoPorId(estado, l.prodId);
+    if (l.brinde === true && l.custo !== 0) falha(400, 'O brinde deve ter custo unitário zero.');
     if (!inteiro(l.qtd, 1) || !dinheiro(l.custo)) falha(400, 'Confira a quantidade e o custo unitário do pedido.');
     const nome = [p.nome, p.variacao?.cor, p.variacao?.tamanho, p.variacao?.capacidade].filter(Boolean).join(' · ');
-    return { prodId: p.id, nome, qtd: l.qtd, custo: l.custo, recebido: 0 };
-  });
+    return { prodId: p.id, nome, qtd: l.qtd, custo: l.custo, recebido: 0, ...(l.brinde === true && { brinde: true }) };
+  }, 300, chaveCompra);
+  if (linhas.every(l => l.brinde)) falha(400, 'Inclua um produto de compra no pedido com brindes.');
   const numero = pedidos.reduce((max, p) => Math.max(max, p.numero), 0) + 1;
   const registro = { id: corpo.id, numero, hash, fornecedorId: fornecedor.id, fornecedorNome: fornecedor.nome,
     userId: contexto.operador.id, data: contexto.data, status: 'Aberto', obs: texto(corpo.obs), previsao, linhas, entregas: [] };
@@ -133,13 +155,14 @@ function receberPedido(estado, corpo, contexto) {
   }
   if (!['Aberto', 'Parcial'].includes(pedido.status)) falha(409, 'Este pedido está encerrado.');
   const linhas = validarLinhas(corpo.linhas, linha => {
-    const original = pedido.linhas.find(l => l.prodId === linha.prodId);
+    const original = pedido.linhas.find(l => chaveCompra(l) === chaveCompra(linha));
     if (!original || !inteiro(linha.qtd, 1) || !dinheiro(linha.custo)) falha(400, 'Confira os itens e custos da entrega.');
+    if (original.brinde && linha.custo !== 0) falha(400, 'O brinde deve ser recebido com custo unitário zero.');
     if (linha.qtd > original.qtd - original.recebido) falha(409, `A entrega de ${original.nome} excede o saldo do pedido.`);
     produtoPorId(estado, original.prodId);
     return { prodId: original.prodId, nome: original.nome, qtd: linha.qtd, custo: linha.custo,
-      precoPedido: original.custo, diferenca: (linha.custo - original.custo) * linha.qtd };
-  });
+      precoPedido: original.custo, diferenca: (linha.custo - original.custo) * linha.qtd, ...(original.brinde && { brinde: true }) };
+  }, 300, chaveCompra);
   const totalMercadorias = linhas.reduce((s, l) => s + l.qtd * l.custo, 0);
   const baseRateio = totalMercadorias || linhas.reduce((s, l) => s + l.qtd, 0);
   if (!Number.isSafeInteger(totalMercadorias + frete + despesas)) falha(400, 'Valor total do recebimento muito alto.');
@@ -153,8 +176,8 @@ function receberPedido(estado, corpo, contexto) {
     const p = produtoPorId(estado, linha.prodId);
     const antes = { estoque: p.estoque, custo: p.custo };
     gravarMovimento(estado, p, 'entrada', linha.qtd, contexto, nota ? 'Nota ' + nota : 'Recebimento de pedido',
-      'Pedido de compra nº ' + pedido.numero, linha.custo, linha.custoTotal);
-    pedido.linhas.find(l => l.prodId === linha.prodId).recebido += linha.qtd;
+      'Pedido de compra nº ' + pedido.numero + (linha.brinde ? ' · Brinde' : ''), linha.custo, linha.custoTotal);
+    pedido.linhas.find(l => chaveCompra(l) === chaveCompra(linha)).recebido += linha.qtd;
     registrarAuditoria(estado, 'Recebimento de compra', p.nome, contexto.operador, contexto.data,
       antes, { estoque: p.estoque, custo: p.custo });
   }
@@ -185,8 +208,8 @@ function devolverFornecedor(estado, corpo, contexto) {
   }
   const linhas = validarLinhas(corpo.linhas, l => {
     const produto = produtoPorId(estado, l.prodId);
-    const entregues = p.entregas.flatMap(e => e.linhas).filter(i => i.prodId === produto.id);
-    const anteriores = lista.flatMap(d => d.linhas).filter(i => i.prodId === produto.id).reduce((s, i) => s + i.qtd, 0);
+    const entregues = p.entregas.flatMap(e => e.linhas).filter(i => chaveCompra(i) === chaveCompra(l));
+    const anteriores = lista.flatMap(d => d.linhas).filter(i => chaveCompra(i) === chaveCompra(l)).reduce((s, i) => s + i.qtd, 0);
     const recebido = entregues.reduce((s, i) => s + i.qtd, 0);
     if (!inteiro(l.qtd, 1) || l.qtd > recebido - anteriores || l.qtd > produto.estoque) {
       falha(409, `A devolução de ${produto.nome} excede o saldo recebido ou o estoque.`);
@@ -199,11 +222,18 @@ function devolverFornecedor(estado, corpo, contexto) {
       faltam -= usadas;
       creditoMercadoria += usadas * i.custo;
     }
-    return { prodId: produto.id, nome: produto.nome, qtd: l.qtd, creditoMercadoria };
-  });
+    return { prodId: produto.id, nome: produto.nome, qtd: l.qtd, creditoMercadoria, ...(l.brinde === true && { brinde: true }) };
+  }, 300, chaveCompra);
+  const porProduto = new Map();
+  for (const l of linhas) {
+    const qtd = l.qtd + (porProduto.get(l.prodId) || 0);
+    if (qtd > produtoPorId(estado, l.prodId).estoque) falha(409, 'A quantidade total devolvida excede o estoque.');
+    porProduto.set(l.prodId, qtd);
+  }
   const padrao = linhas.reduce((s, l) => s + l.creditoMercadoria, 0);
   const credito = corpo.credito ?? padrao;
   if (!dinheiro(credito)) falha(400, 'Informe o valor combinado de crédito com o fornecedor.');
+  if (credito && linhas.every(l => l.brinde)) falha(400, 'Uma devolução só de brindes não gera crédito.');
   for (const l of linhas) {
     const produto = produtoPorId(estado, l.prodId);
     const antes = produto.estoque;
@@ -224,5 +254,5 @@ function baixarCreditoFornecedor(estado, corpo, contexto) {
     compensadoPor: contexto.operador.id, comprovante: texto(corpo.comprovante, 100) });
   return { registro: p, mudou: true };
 }
-module.exports = { catalogoContagem, contagem, salvarFornecedor, criarPedido, receberPedido, cancelarPedido,
+module.exports = { catalogoContagem, contagem, salvarFornecedor, salvarPrecosFornecedor, criarPedido, receberPedido, cancelarPedido,
   devolverFornecedor, baixarCreditoFornecedor };

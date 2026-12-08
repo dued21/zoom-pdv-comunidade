@@ -96,6 +96,7 @@ ACT.fornecedoresAbrir = () => openModal({ title: 'Fornecedores', size: 'md', htm
   <div class="modal-b">${state.fornecedores.map(f => `<div class="list-item"><div class="grow"><b>${esc(f.nome)}</b>
     <small>${esc(f.contato)}${f.prazoDias != null ? ' · prazo de ' + f.prazoDias + ' dia(s)' : ''}</small></div>
     <button class="btn sm" data-act="fornecedorHistorico" data-id="${f.id}">Histórico</button>
+    <button class="btn sm" data-act="fornecedorTabela" data-id="${f.id}">Tabela de preços</button>
     <button class="btn sm" data-act="fornecedorForm" data-id="${f.id}">Editar</button></div>`).join('') || '<div class="empty">Nenhum fornecedor.</div>'}</div>
   <div class="modal-f"><button class="btn primary" data-act="fornecedorForm">Novo fornecedor</button><button class="btn" data-act="closeModal">Fechar</button></div>` });
 ACT.fornecedorForm = el => {
@@ -114,6 +115,68 @@ FORMS.fornecedor = async f => {
     closeAllModals(); render(); ACT.fornecedoresAbrir();
   } catch (e) { toast(e.message, 'warn'); }
 };
+ACT.fornecedorTabela = el => {
+  const f = state.fornecedores.find(x => x.id === el.dataset.id);
+  if (!f) return;
+  openModal({ title: 'Tabela de preços · ' + esc(f.nome), size: 'lg', html: `<div class="modal-b">
+    <form data-form="fornecedorPreco" data-id="${f.id}"><div class="form-grid">
+      ${sel('Produto', 'produto', [['', 'Selecione…'], ...state.produtos.filter(p => p.ativo !== false).map(p => [p.id, nomeProduto(p)])], '', 'c7')}
+      ${fld('Preço unitário (R$)', 'custo', '', 'c5', `inputmode="decimal" required ${entradaPrivada()}`)}
+    </div><button class="btn primary">Salvar preço</button></form>
+    <div class="sect"><label class="field">Importar planilha CSV <input type="file" accept=".csv,text/csv" data-ch="fornecedorImportarPrecos" data-id="${f.id}"></label>
+    <p class="muted small">Use as colunas codigo e preco, com o código interno ou de barras do produto cadastrado.</p>
+    <button class="btn sm" data-act="fornecedorModeloPrecos">Baixar modelo CSV</button></div>
+    <table class="t"><thead><tr><th>Produto</th><th>Preço unitário</th><th></th></tr></thead><tbody>
+    ${(f.precos || []).map(l => {
+      const produto = prodById(l.prodId);
+      return `<tr><td>${esc(produto ? nomeProduto(produto) : 'Produto removido')}</td><td>${valorPrivado(brl(l.custo))}</td>
+      <td><button class="btn sm" data-act="fornecedorRemoverPreco" data-id="${f.id}" data-produto="${l.prodId}">Remover preço</button></td></tr>`;
+    }).join('') || '<tr><td colspan="3">Nenhum preço cadastrado.</td></tr>'}</tbody></table></div>
+    <div class="modal-f"><button class="btn" data-act="closeModal">Fechar</button></div>` });
+};
+async function salvarTabelaFornecedor(id, linhas) {
+  await operarLoja('fornecedor/precos', { fornecedorId: id, linhas }, true);
+  closeModal();
+  ACT.fornecedorTabela({ dataset: { id } });
+  toast('Tabela de preços atualizada.', 'ok');
+}
+FORMS.fornecedorPreco = async f => {
+  const custo = custoDigitado(f.custo.value);
+  if (!f.produto.value || custo === null) return toast('Selecione o produto e informe o preço.', 'warn');
+  try { await salvarTabelaFornecedor(f.dataset.id, [{ prodId: Number(f.produto.value), custo }]); }
+  catch (e) { toast(e.message, 'warn'); }
+};
+ACT.fornecedorRemoverPreco = async el => {
+  try { await salvarTabelaFornecedor(el.dataset.id, [{ prodId: +el.dataset.produto, custo: null }]); }
+  catch (e) { toast(e.message, 'warn'); }
+};
+ACT.fornecedorModeloPrecos = () => download('modelo-precos-fornecedor.csv', toCSV([['codigo', 'preco']]));
+CH.fornecedorImportarPrecos = async el => {
+  const arquivo = el.files[0];
+  if (!arquivo) return;
+  try {
+    if (arquivo.size > 256 * 1024) throw new Error('Escolha um CSV de até 256 KB.');
+    const [cabecalho, ...dados] = parseCSV(await readFileText(arquivo));
+    const colunas = (cabecalho || []).map(c => norm(c.trim()));
+    const codigo = colunas.indexOf('codigo'), preco = colunas.indexOf('preco');
+    if (codigo < 0 || preco < 0 || !dados.length || dados.length > 300) {
+      throw new Error('Use as colunas codigo e preco e importe até 300 produtos por vez.');
+    }
+    const usados = new Set();
+    const linhas = dados.map((l, i) => {
+      const chave = norm(l[codigo]?.trim());
+      const produtos = chave ? state.produtos.filter(p => [p.codigo, p.barras].some(c => norm(c) === chave)) : [];
+      const custo = custoDigitado(l[preco] || '');
+      if (produtos.length !== 1 || custo === null || usados.has(produtos[0].id)) {
+        throw new Error(`Linha ${i + 2}: confira o código, o preço e se o produto aparece apenas uma vez.`);
+      }
+      usados.add(produtos[0].id);
+      return { prodId: produtos[0].id, custo };
+    });
+    await salvarTabelaFornecedor(el.dataset.id, linhas);
+  } catch (e) { toast(e.message, 'warn'); }
+  finally { el.value = ''; }
+};
 ACT.fornecedorHistorico = el => {
   const f = state.fornecedores.find(f => f.id === el.dataset.id);
   if (!f) return;
@@ -129,11 +192,18 @@ ACT.fornecedorHistorico = el => {
     <div class="modal-f"><button class="btn" data-act="closeModal">Fechar</button></div>` });
 };
 
-function compraLinha(p, qtd = '', custo = '') {
-  const nome = esc(nomeProduto(p));
-  return `<tr data-compra-produto="${p.id}"><td>${nome}</td>
+const nomeLinhaCompra = l => l.nome + (l.brinde ? ' (brinde)' : '');
+const marcaBrindeCompra = l => l.brinde ? ' data-compra-brinde="1"' : '';
+function precoSugeridoCompra(produto, fornecedorId) {
+  const tabela = state.fornecedores.find(f => f.id === fornecedorId)?.precos;
+  const preco = tabela?.find(l => l.prodId === produto.id);
+  return preco ? moneyIn(preco.custo) : temCustoRegistrado(produto) ? moneyIn(produto.custo) : '';
+}
+function compraLinha(p, qtd, custo, brinde = false) {
+  const nome = esc(nomeLinhaCompra({ nome: nomeProduto(p), brinde }));
+  return `<tr data-compra-produto="${p.id}"${marcaBrindeCompra({ brinde })}><td>${nome}</td>
     <td><input name="qtd" aria-label="Quantidade de ${nome}" required type="number" min="1" max="1000000" step="1" value="${qtd}"></td>
-    <td><input name="custo" aria-label="Custo de ${nome}" ${entradaPrivada()} inputmode="decimal" autocomplete="off" required value="${esc(custo)}"></td>
+    <td>${brinde ? 'R$ 0,00' : `<input name="custo" aria-label="Custo de ${nome}" ${entradaPrivada()} inputmode="decimal" autocomplete="off" required value="${esc(custo)}" data-sugerido="${esc(custo)}">`}</td>
     <td><button class="btn sm" type="button" data-act="compraRemover">Remover</button></td></tr>`;
 }
 ACT.compraNova = el => {
@@ -141,19 +211,31 @@ ACT.compraNova = el => {
   const produtos = state.produtos.filter(p => p.ativo !== false);
   const sugestoes = el.dataset.sugestao ? produtos.filter(p => p.estoque <= p.estoqueMin) : [];
   openModal({ title: 'Novo pedido de compra', size: 'lg', html: `<form data-form="compraNova" data-id="${idOperacao()}"><div class="modal-b">
-    <div class="form-grid">${sel('Fornecedor', 'fornecedor', state.fornecedores.map(f => [f.id, f.nome]), '', 'c6')}
-    ${sel('Adicionar produto', 'produto', [['', 'Selecione…'], ...produtos.map(p => [p.id, nomeProduto(p)])], '', 'c6', 'data-ch="compraAdicionar"')}</div>
+    <div class="form-grid">${sel('Fornecedor', 'fornecedor', state.fornecedores.map(f => [f.id, f.nome]), '', 'c6', 'data-ch="compraFornecedor"')}
+    ${sel('Adicionar produto', 'produto', [['', 'Selecione…'], ...produtos.map(p => [p.id, nomeProduto(p)])], '', 'c6', 'data-ch="compraAdicionar"')}
+    <label class="chk c12"><input type="checkbox" name="brinde">Adicionar o próximo produto como brinde</label></div>
     <div class="tbl-wrap"><table class="t"><thead><tr><th>Produto</th><th>Quantidade</th><th>Custo unitário</th><th></th></tr></thead>
       <tbody id="compra-linhas">${sugestoes.map(p => compraLinha(p, Math.max(1, p.estoqueMin * 2 - p.estoque),
-        temCustoRegistrado(p) ? moneyIn(p.custo) : '')).join('')}</tbody></table></div>
+        precoSugeridoCompra(p, state.fornecedores[0].id))).join('')}</tbody></table></div>
     <div class="form-grid">${fld('Previsão de entrega', 'previsao', '', 'c4', 'type="date"')}
     ${fld('Observação', 'obs', '', 'c8', 'maxlength="160"')}</div></div>${foot('Registrar pedido')}</form>` });
 };
 CH.compraAdicionar = el => {
   const p = state.produtos.find(p => p.id === +el.value);
-  if (p && !$(`[data-compra-produto="${p.id}"]`)) $('#compra-linhas').insertAdjacentHTML('beforeend',
-    compraLinha(p, 1, temCustoRegistrado(p) ? moneyIn(p.custo) : ''));
+  const brinde = el.form.brinde.checked;
+  if (p && !$$(`[data-compra-produto="${p.id}"]`, el.form).some(l => Boolean(l.dataset.compraBrinde) === brinde)) {
+    $('#compra-linhas').insertAdjacentHTML('beforeend', compraLinha(p, 1, precoSugeridoCompra(p, el.form.fornecedor.value), brinde));
+  }
+  el.form.brinde.checked = false;
   el.value = '';
+};
+CH.compraFornecedor = el => {
+  for (const linha of $$('[data-compra-produto]', el.form)) {
+    const custo = $('[name=custo]', linha), produto = prodById(+linha.dataset.compraProduto);
+    if (custo && produto && custo.value === custo.dataset.sugerido) {
+      custo.value = custo.dataset.sugerido = precoSugeridoCompra(produto, el.value);
+    }
+  }
 };
 ACT.compraRemover = el => el.closest('tr').remove();
 const custoDigitado = valor => {
@@ -161,7 +243,8 @@ const custoDigitado = valor => {
   return /^\d+(?:[,.]\d{1,2})?$|^\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(txt) ? parseMoney(txt) : null;
 };
 const lerCompra = f => $$('tr[data-compra-produto]', f).map(row => ({ prodId: +row.dataset.compraProduto,
-  qtd: Number($('[name="qtd"]', row).value), custo: custoDigitado($('[name="custo"]', row).value) })).filter(l => l.qtd > 0);
+  qtd: Number($('[name="qtd"]', row).value),
+  ...(row.dataset.compraBrinde ? { brinde: true, custo: 0 } : { custo: custoDigitado($('[name="custo"]', row).value) }) })).filter(l => l.qtd > 0);
 FORMS.compraNova = async f => {
   try {
     const { registro } = await operarLoja('compras/criar', { id: f.dataset.id, fornecedorId: f.fornecedor.value,
@@ -177,12 +260,13 @@ ACT.compraDetalhe = el => {
   openModal({ title: 'Pedido de compra nº ' + p.numero, size: 'lg', html: `<div class="modal-b">
     <p><b>${esc(p.fornecedorNome)}</b> · ${esc(p.status)}${p.previsao ? ' · previsão ' + p.previsao.split('-').reverse().join('/') : ''}</p>
     <div class="tbl-wrap"><table class="t"><thead><tr><th>Produto</th><th>Pedido</th><th>Recebido</th><th>Custo unitário</th></tr></thead>
-    <tbody>${p.linhas.map(l => `<tr><td>${esc(l.nome)}</td><td>${l.qtd}</td><td>${l.recebido}</td><td>${valorPrivado(brl(l.custo))}</td></tr>`).join('')}</tbody></table></div>
+    <tbody>${p.linhas.map(l => `<tr><td>${esc(nomeLinhaCompra(l))}</td><td>${l.qtd}</td><td>${l.recebido}</td><td>${l.brinde ? 'R$ 0,00' : valorPrivado(brl(l.custo))}</td></tr>`).join('')}</tbody></table></div>
+    <p>Total dos produtos ${valorPrivado(brl(sum(p.linhas, l => l.qtd * l.custo)))}</p>
     ${p.entregas.length ? `<h3>Entregas</h3><ul>${p.entregas.map(e => `<li>${fmtDT(e.data)}${e.nota ? ' · Nota ' + esc(e.nota) : ''} ·
-      ${e.linhas.map(l => `${l.qtd} × ${esc(l.nome)}${l.diferenca ? ' · diferença ' + valorPrivado(brl(l.diferenca)) : ''}`).join(', ')}
+      ${e.linhas.map(l => `${l.qtd} × ${esc(nomeLinhaCompra(l))}${l.diferenca ? ' · diferença ' + valorPrivado(brl(l.diferenca)) : ''}`).join(', ')}
       ${e.frete || e.despesas ? ' · frete e despesas rateados ' + valorPrivado(brl((e.frete || 0) + (e.despesas || 0))) : ''}</li>`).join('')}</ul>` : ''}
     ${(p.devolucoesFornecedor || []).length ? `<h3>Devoluções ao fornecedor</h3>${p.devolucoesFornecedor.map(d =>
-      `<div class="list-item"><div class="grow"><b>${esc(d.motivo)}</b><small>${d.linhas.map(l => `${l.qtd} × ${esc(l.nome)}`).join(', ')}
+      `<div class="list-item"><div class="grow"><b>${esc(d.motivo)}</b><small>${d.linhas.map(l => `${l.qtd} × ${esc(nomeLinhaCompra(l))}`).join(', ')}
       · crédito ${valorPrivado(brl(d.credito))} · ${esc(d.status)}</small></div>
       ${d.status === 'A receber' ? `<button class="btn sm" data-act="compraBaixarCredito" data-id="${d.id}" data-pedido="${p.id}">Compensar crédito</button>` : ''}</div>`).join('')}` : ''}</div>
     <div class="modal-f"><button class="btn" data-act="compraCopiar" data-id="${p.id}">Copiar pedido</button>
@@ -196,7 +280,7 @@ ACT.compraDetalhe = el => {
 function textoPedidoCompra(p) {
   return [`Pedido nº ${p.numero} · ${p.fornecedorNome}`,
     p.previsao && `Previsão de entrega em ${fmtKey(p.previsao)}`,
-    `Situação: ${p.status}`, ...p.linhas.map(l => `${l.qtd} × ${l.nome}`), p.obs].filter(Boolean).join('\n');
+    `Situação: ${p.status}`, ...p.linhas.map(l => `${l.qtd} × ${nomeLinhaCompra(l)}`), p.obs].filter(Boolean).join('\n');
 }
 ACT.compraCopiar = async el => {
   const p = state.pedidosCompra.find(pedido => pedido.id === el.dataset.id);
@@ -215,7 +299,7 @@ ACT.compraImprimir = el => {
   printHTML(`${lojaHeaderA4('PEDIDO DE COMPRA Nº ' + p.numero, 'Emitido em ' + fmtD(p.data))}
     <div class="box"><b>${esc(p.fornecedorNome)}</b><div>${esc(p.status)}${p.previsao ? ' · Previsão de entrega em ' + esc(fmtKey(p.previsao)) : ''}</div></div>
     <table><thead><tr><th>Produto</th><th class="r">Quantidade</th></tr></thead>
-    <tbody>${p.linhas.map(l => `<tr><td>${esc(l.nome)}</td><td class="r">${l.qtd}</td></tr>`).join('')}</tbody></table>
+    <tbody>${p.linhas.map(l => `<tr><td>${esc(nomeLinhaCompra(l))}</td><td class="r">${l.qtd}</td></tr>`).join('')}</tbody></table>
     ${p.obs ? `<div class="box">${esc(p.obs)}</div>` : ''}`, 'a4');
 };
 ACT.compraCancelar = async el => {
@@ -231,10 +315,10 @@ ACT.compraReceber = el => {
       ${fld('Frete (R$)', 'frete', '', 'c3', `inputmode="decimal" ${entradaPrivada()}`)}
       ${fld('Outras despesas (R$)', 'despesas', '', 'c3', `inputmode="decimal" ${entradaPrivada()}`)}</div>
     <div class="tbl-wrap"><table class="t"><thead><tr><th>Produto</th><th>Faltam</th><th>Recebido agora</th><th>Custo unitário da nota</th></tr></thead>
-    <tbody>${p.linhas.filter(l => l.recebido < l.qtd).map(l => `<tr data-compra-produto="${l.prodId}"><td>${esc(l.nome)}</td><td>${l.qtd - l.recebido}</td>
-      <td><input aria-label="Receber ${esc(l.nome)}" name="qtd" type="number" min="0" max="${l.qtd - l.recebido}" step="1" value="0"></td>
-      <td><input aria-label="Custo da entrada de ${esc(l.nome)}" name="custo" ${entradaPrivada()} inputmode="decimal" autocomplete="off" value="${moneyIn(l.custo)}">
-      <small>Pedido ${valorPrivado(brl(l.custo))}</small></td></tr>`).join('')}
+    <tbody>${p.linhas.filter(l => l.recebido < l.qtd).map(l => `<tr data-compra-produto="${l.prodId}"${marcaBrindeCompra(l)}><td>${esc(nomeLinhaCompra(l))}</td><td>${l.qtd - l.recebido}</td>
+      <td><input aria-label="Receber ${esc(nomeLinhaCompra(l))}" name="qtd" type="number" min="0" max="${l.qtd - l.recebido}" step="1" value="0"></td>
+      <td>${l.brinde ? 'R$ 0,00' : `<input aria-label="Custo da entrada de ${esc(l.nome)}" name="custo" ${entradaPrivada()} inputmode="decimal" autocomplete="off" value="${moneyIn(l.custo)}">
+      <small>Pedido ${valorPrivado(brl(l.custo))}</small>`}</td></tr>`).join('')}
     </tbody></table></div></div>${foot('Registrar recebimento')}</form>` });
 };
 FORMS.compraReceber = async f => {
@@ -249,13 +333,13 @@ ACT.compraDevolver = el => {
   const p = state.pedidosCompra.find(p => p.id === el.dataset.id);
   if (!p) return;
   const linhas = p.linhas.map(l => ({ ...l, disponivel: Math.min(
-    l.recebido - (p.devolucoesFornecedor || []).flatMap(d => d.linhas).filter(i => i.prodId === l.prodId).reduce((s, i) => s + i.qtd, 0),
+    l.recebido - (p.devolucoesFornecedor || []).flatMap(d => d.linhas).filter(i => i.prodId === l.prodId && Boolean(i.brinde) === Boolean(l.brinde)).reduce((s, i) => s + i.qtd, 0),
     state.produtos.find(produto => produto.id === l.prodId)?.estoque || 0) })).filter(l => l.disponivel > 0);
   if (!linhas.length) return toast('Nenhum item recebido está disponível para devolução.', 'warn');
   openModal({ title: 'Devolver ao fornecedor', size: 'md', html: `<form data-form="compraDevolver" data-id="${idOperacao()}" data-pedido="${p.id}">
     <div class="modal-b"><table class="t"><thead><tr><th>Produto</th><th>Disponível</th><th>Devolver</th></tr></thead><tbody>
-    ${linhas.map(l => `<tr data-compra-produto="${l.prodId}"><td>${esc(l.nome)}</td><td>${l.disponivel}</td>
-      <td><input name="qtd" type="number" min="0" max="${l.disponivel}" step="1" value="0" aria-label="Devolver ${esc(l.nome)}"></td></tr>`).join('')}
+    ${linhas.map(l => `<tr data-compra-produto="${l.prodId}"${marcaBrindeCompra(l)}><td>${esc(nomeLinhaCompra(l))}</td><td>${l.disponivel}</td>
+      <td><input name="qtd" type="number" min="0" max="${l.disponivel}" step="1" value="0" aria-label="Devolver ${esc(nomeLinhaCompra(l))}"></td></tr>`).join('')}
     </tbody></table><div class="form-grid">${fld('Motivo *', 'motivo', '', 'c12', 'required maxlength="160"')}
     ${fld('Referência da devolução', 'ref', '', 'c6', 'maxlength="80"')}
     ${fld('Crédito combinado (R$)', 'credito', '', 'c6', `inputmode="decimal" ${entradaPrivada()}`)}</div>
@@ -263,7 +347,7 @@ ACT.compraDevolver = el => {
     </div>${foot('Registrar devolução')}</form>` });
 };
 FORMS.compraDevolver = async f => {
-  const linhas = $$('tr[data-compra-produto]', f).map(tr => ({ prodId: +tr.dataset.compraProduto, qtd: Number($('[name="qtd"]', tr).value) })).filter(l => l.qtd > 0);
+  const linhas = $$('tr[data-compra-produto]', f).map(tr => ({ prodId: +tr.dataset.compraProduto, qtd: Number($('[name="qtd"]', tr).value), ...(tr.dataset.compraBrinde && { brinde: true }) })).filter(l => l.qtd > 0);
   const credito = custoDigitado(f.credito.value);
   if (f.credito.value.trim() && credito === null) return toast('Confira o crédito informado.', 'warn');
   try {
