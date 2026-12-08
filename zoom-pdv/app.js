@@ -333,7 +333,7 @@ async function srvCache() {
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const jeq = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 const REF_CAMPO = { vendas: 'vendaId', os: 'osId', orcamentos: 'orcId', clientes: 'clienteId', produtos: 'prodId', caixas: 'caixaId', users: 'userId', fiado: 'fiadoId', despesas: 'despesaId', diagnosticos: 'diagId' };
-const OS_SENHA_CAMPOS = ['senhaTipo', 'senha', 'senhaPadrao'];
+const OS_SENHA_CAMPOS = ['senhaEnvelope', 'senhaRemover', 'senhaGuardada'];
 function merge3(b, m, t, ctx, col, campo) {
   if (jeq(m, b)) return t;
   if (jeq(t, b)) return m;
@@ -549,6 +549,18 @@ async function srvPush() {
       if (j.estoqueConfirmado) {
         Object.assign(state, j.estoqueConfirmado);
         srv.base = JSON.stringify({ ...JSON.parse(json), ...j.estoqueConfirmado });
+      }
+      if (j.senhasConfirmadas) {
+        const base = JSON.parse(srv.base);
+        for (const { id, guardada } of j.senhasConfirmadas) {
+          const antes = base.os?.find(o => o.id === id)?.aparelho;
+          const agora = state.os?.find(o => o.id === id)?.aparelho;
+          if (agora?.senhaEnvelope === antes?.senhaEnvelope && agora?.senhaRemover === antes?.senhaRemover) {
+            if (agora) osLimparEnvioSenha(agora, guardada);
+          }
+          if (antes) osLimparEnvioSenha(antes, guardada);
+        }
+        srv.base = JSON.stringify(base);
       }
       srv.envio = null;
       if (srv.forcar === forcar) srv.forcar = 0;
@@ -2640,8 +2652,8 @@ CH.osDiagComparar = el => {
   const b = $('#os-body');
   $('#os-diag-comparativo').innerHTML = osDiagComparativo(osLerAvaliacoes(b,osDraft));
 };
-ACT.osLaudoEntrega = () => {
-  const o = osPersist(); if (!o) return;
+ACT.osLaudoEntrega = async () => {
+  const o = await osPersist(); if (!o) return;
   osRerender();
   const a = o.avaliacoes || {};
   const c = cliById(o.clienteId);
@@ -2652,17 +2664,44 @@ ACT.osLaudoEntrega = () => {
     <b>Serviço executado</b><p>${esc(o.bancada?.solucao || o.laudo || 'Não registrado')}</p></div>
     ${osDiagComparativo(a)}`, 'a4');
 };
+function osLimparEnvioSenha(aparelho, guardada) {
+  for (const campo of ['senhaTipo', 'senha', 'senhaPadrao', 'senhaEnvelope', 'senhaRemover']) delete aparelho[campo];
+  aparelho.senhaGuardada = guardada;
+}
+async function osCifrarSenha(valor) {
+  if (!srv.on || !globalThis.crypto?.subtle || !srv.bancoId) {
+    throw new Error('Para guardar a senha, abra o Zoom PDV instalado ou acesse o servidor por HTTPS.');
+  }
+  const texto = new TextEncoder().encode(String(valor.texto || ''));
+  if (texto.length > 128) throw new Error('A senha do aparelho é longa demais para este campo.');
+  const nome = 'zoom-pdv-chave-os:' + srv.bancoId;
+  let publica;
+  try { publica = JSON.parse(lsGet(nome) || 'null'); } catch { }
+  if (!publica) {
+    const r = await api('/api/os-chave', { signal: AbortSignal.timeout(10000) });
+    if (!r.ok) throw new Error('Não foi possível obter a chave do servidor da loja.');
+    publica = (await r.json()).chave;
+    lsSet(nome, JSON.stringify(publica));
+  }
+  const chave = await crypto.subtle.importKey('jwk', publica, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+  const dados = new TextEncoder().encode(JSON.stringify(valor));
+  const cifrado = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, chave, dados);
+  return btoa(String.fromCharCode(...new Uint8Array(cifrado)));
+}
 function osSenhaHTML(a) {
   const padrao = Array.isArray(a.senhaPadrao) ? a.senhaPadrao : [];
   const tipo = a.senhaTipo || (a.senha ? 'senha' : '');
-  return `<div class="field c4"><label for="os-senha-tipo">Tipo de senha</label>
+  return `${a.senhaGuardada || a.senhaEnvelope ? `<div class="c12 row-flex"><span class="muted small">Senha guardada</span>
+      ${a.senhaGuardada && osDraft?.id && ['admin', 'tecnico'].includes(user?.papel) ? '<button type="button" class="btn sm" data-act="osRevelarSenha">Ver senha</button>' : ''}
+      <button type="button" class="btn sm" data-act="osRemoverSenha">Remover senha</button></div>` : ''}
+    <div class="field c4"><label for="os-senha-tipo">Tipo de senha</label>
     <select name="ap_senha_tipo" id="os-senha-tipo">
       ${[['','Não informada'],['pin','PIN'],['senha','Senha de texto'],['padrao','Padrão de desenho']].map(([k,l]) =>
         `<option value="${k}" ${k === tipo ? 'selected' : ''}>${l}</option>`).join('')}
     </select></div>
     <div class="c12 os-senha-texto" hidden>
       <label for="os-senha-texto">Senha do aparelho</label>
-      <input id="os-senha-texto" name="ap_senha" type="password" autocomplete="off" value="${esc(a.senha || '')}">
+      <input id="os-senha-texto" name="ap_senha" type="password" autocomplete="off" maxlength="128" value="${esc(a.senha || '')}">
     </div>
     <div class="c12 os-senha-padrao" hidden>
       <div id="os-padrao-grade" class="os-padrao-grade" role="group" aria-label="Grade de nove pontos">
@@ -2676,6 +2715,25 @@ function osSenhaHTML(a) {
     </div>`;
 }
 const osPontosPadrao = v => String(v || '').split(',').map(Number).filter(n => Number.isInteger(n) && n >= 1 && n <= 9);
+ACT.osRemoverSenha = () => {
+  osSync();
+  osLimparEnvioSenha(osDraft.aparelho, false);
+  osDraft.aparelho.senhaRemover = true;
+  osRerender();
+};
+ACT.osRevelarSenha = async el => {
+  const sessao = osSessao;
+  el.disabled = true;
+  try {
+    const { senha } = await operarLoja('os-senha/revelar', { osId: osDraft.id });
+    if (osSessao !== sessao || !el.isConnected) return;
+    const pontos = senha.tipo === 'padrao' ? senha.pontos.join(' → ') : null;
+    openModal({ title: 'Senha do aparelho', size: 'sm', html: `<div class="modal-b">
+      <p>${pontos ? 'Ordem dos pontos na grade, da esquerda para a direita e de cima para baixo.' : 'Senha informada para este atendimento.'}</p>
+      <p class="num">${esc(pontos || senha.texto)}</p></div><div class="modal-f"><button class="btn" data-act="closeModal">Fechar</button></div>` });
+  } catch (e) { toast(e.message, 'warn'); }
+  finally { el.disabled = false; }
+};
 function osSenhaMontar() {
   const menu = $('#os-senha-tipo'), input = $('[name=ap_senha_padrao]'), grade = $('#os-padrao-grade');
   if (!menu || !input || !grade) return;
@@ -2993,7 +3051,7 @@ ACT.osAddPeca = () => { osSync(); osDraft.pecas.push({ prodId: null, desc: '', q
 ACT.osDelPeca = el => { osSync(); osDraft.pecas.splice(+el.dataset.i, 1); osRerender(); };
 CH.osPecaProd = el => { osSync(); const pc = osDraft.pecas[+el.dataset.i]; const p = prodById(+el.value); if (p) { pc.desc = p.nome; pc.valor = p.preco; pc.custo = p.custo; } osRerender(); };
 ACT.osCli = () => { osSync(); clienteSelectModal(id => { osDraft.clienteId = id; osRerender(); }); };
-function osPersist() {
+async function osPersist() {
   if (osSessao?.ocupado) { toast('Aguarde a operação em andamento.', 'warn'); return null; }
   osSync(); const o = osDraft;
   if (!o.clienteId) { toast('Selecione o cliente', 'warn'); return null; }
@@ -3008,6 +3066,27 @@ function osPersist() {
     if (atual && atual !== antigo?.[k] && !dgImeiValido(atual)) { toast(`Confira os 15 dígitos do ${k === 'imei' ? 'IMEI' : 'IMEI 2'}. Para a série, use o campo separado.`, 'warn'); return null; }
   }
   if (o.aparelho.imei && o.aparelho.imei === o.aparelho.imei2 && o.aparelho.imei2 !== antigo?.imei2) { toast('O IMEI 2 deve ser diferente do primeiro IMEI.', 'warn'); return null; }
+  const a = o.aparelho;
+  if (['Entregue', 'Cancelada'].includes(o.status)) {
+    osLimparEnvioSenha(a, false);
+  } else if (a.senha || a.senhaPadrao?.length) {
+    const sessao = osSessao;
+    const valor = a.senhaTipo === 'padrao' ? { tipo: 'padrao', pontos: a.senhaPadrao } : { tipo: a.senhaTipo, texto: a.senha };
+    if (sessao) { sessao.ocupado = 'Protegendo senha…'; $('#os-foot').innerHTML = osFooter(); }
+    try {
+      const envelope = await osCifrarSenha(valor);
+      if (osSessao !== sessao || osDraft !== o) return null;
+      osLimparEnvioSenha(a, true);
+      a.senhaEnvelope = envelope;
+    } catch (e) {
+      toast(e.message || 'Não foi possível proteger a senha.', 'warn');
+      return null;
+    } finally {
+      if (sessao && osSessao === sessao) { sessao.ocupado = ''; $('#os-foot').innerHTML = osFooter(); }
+    }
+  } else {
+    delete a.senhaTipo; delete a.senha; delete a.senhaPadrao;
+  }
   o.servicos = o.servicos.filter(s => s.desc.trim() || s.valor);
   o.pecas = o.pecas.filter(p => p.prodId || p.desc.trim() || p.valor);
   let saved;
@@ -3034,17 +3113,17 @@ function osPersist() {
   }
   save(); return saved;
 }
-ACT.osSalvar = () => {
-  const novo = !osDraft.id; const o = osPersist(); if (!o) return;
+ACT.osSalvar = async () => {
+  const novo = !osDraft.id; const o = await osPersist(); if (!o) return;
   closeModal(); render();
   if (novo) {
     const c = cliById(o.clienteId);
     openModal({ title: '', size: 'sm', html: `<div class="modal-b center"><div class="ok-ico">✓</div><h2>OS nº ${pad(o.num, 4)} aberta</h2><p class="muted">${esc(aparelhoTxt(o))} · ${esc(c.nome)}</p></div><div class="modal-f col"><button class="btn primary" data-act="osPrintId" data-id="${o.id}">Imprimir OS (A4, 2 vias)</button><div class="row-flex"><button class="btn" data-act="osCupomId" data-id="${o.id}">Comprovante 80mm</button>${c.telefone ? `<button class="btn" data-act="osWhatsId" data-id="${o.id}">Enviar no WhatsApp</button>` : ''}</div></div>` });
   } else toast('OS salva', 'ok');
 };
-ACT.osPrint = () => { const o = osPersist(); if (o) { osRerender(); printHTML(osPrintHTML(o), 'a4'); } };
-ACT.osPrintCupom = () => { const o = osPersist(); if (o) { osRerender(); printHTML(osCupomHTML(o)); } };
-ACT.osWhats = () => { const o = osPersist(); if (!o) return; osRerender(); osRevisarWhats(o); };
+ACT.osPrint = async () => { const o = await osPersist(); if (o) { osRerender(); printHTML(osPrintHTML(o), 'a4'); } };
+ACT.osPrintCupom = async () => { const o = await osPersist(); if (o) { osRerender(); printHTML(osCupomHTML(o)); } };
+ACT.osWhats = async () => { const o = await osPersist(); if (!o) return; osRerender(); osRevisarWhats(o); };
 ACT.osPrintId = el => printHTML(osPrintHTML(state.os.find(o => o.id === +el.dataset.id)), 'a4');
 ACT.osCupomId = el => printHTML(osCupomHTML(state.os.find(o => o.id === +el.dataset.id)));
 ACT.osWhatsId = el => osRevisarWhats(state.os.find(x => x.id === +el.dataset.id));
@@ -3059,7 +3138,7 @@ ACT.osPortal = () => {
     <button class="btn primary" data-act="osGerarPortal" data-id="${osId}">Salvar OS e gerar link</button></div>` });
 };
 ACT.osGerarPortal = async el => {
-  const o = osPersist();
+  const o = await osPersist();
   if (!o || o.id !== +el.dataset.id) return;
   el.disabled = true;
   try {
@@ -3124,7 +3203,7 @@ function osPrintHTML(o) {
   const c = cliById(o.clienteId) || {}; const t = osTotais(o); const L = state.config.loja;
   const via = nomeVia => `${lojaHeaderA4('OS Nº ' + pad(o.num, 4), 'Entrada: ' + fmtDT(o.data) + ' · ' + nomeVia)}
   <div class="g2"><div class="box"><div class="k">Cliente</div><b>${esc(c.nome)}</b><div>${esc([c.telefone, c.cpf && 'CPF ' + c.cpf].filter(Boolean).join(' · '))}</div>${c.endereco ? `<div class="small">${esc(c.endereco)}</div>` : ''}</div>
-  <div class="box"><div class="k">Aparelho</div><b>${esc(o.aparelho.tipo)} ${esc(aparelhoTxt(o))}</b><div>${esc([o.aparelho.cor && 'Cor ' + o.aparelho.cor, o.aparelho.imei && (dgImeiValido(o.aparelho.imei) ? 'IMEI ' : 'Identificador ') + o.aparelho.imei, o.aparelho.imei2 && 'IMEI 2 ' + o.aparelho.imei2, o.aparelho.serial && 'Série ' + o.aparelho.serial].filter(Boolean).join(' · '))}</div><div class="small">Senha/padrão: ${o.aparelho.senha || o.aparelho.senhaPadrao?.length ? 'informada (registrada no sistema)' : 'não informada'}</div></div></div>
+  <div class="box"><div class="k">Aparelho</div><b>${esc(o.aparelho.tipo)} ${esc(aparelhoTxt(o))}</b><div>${esc([o.aparelho.cor && 'Cor ' + o.aparelho.cor, o.aparelho.imei && (dgImeiValido(o.aparelho.imei) ? 'IMEI ' : 'Identificador ') + o.aparelho.imei, o.aparelho.imei2 && 'IMEI 2 ' + o.aparelho.imei2, o.aparelho.serial && 'Série ' + o.aparelho.serial].filter(Boolean).join(' · '))}</div><div class="small">Senha/padrão: ${o.aparelho.senhaGuardada || o.aparelho.senhaEnvelope ? 'informada (registrada no sistema)' : 'não informada'}</div></div></div>
   <div class="box"><div class="k">Defeito relatado</div>${esc(o.defeito)}${o.acessorios ? `<div class="small" style="margin-top:4px"><b>Acessórios:</b> ${esc(o.acessorios)}</div>` : ''}${o.obsEntrada ? `<div class="small"><b>Estado do aparelho:</b> ${esc(o.obsEntrada)}</div>` : ''}</div>
   ${avariasBoxA4(o)}
   ${Object.keys(o.checklist).length ? `<div class="box"><div class="k">Checklist de entrada</div><div class="small">${Object.entries(o.checklist).map(([k, v]) => `${esc(k)}: <b>${esc(v)}</b>`).join(' &nbsp;·&nbsp; ')}</div></div>` : ''}
@@ -3213,7 +3292,7 @@ function avariasBoxA4(o) {
 const avariasTxt = o => (o.danos || []).map((d, i) => `${i + 1}. ${d.tipo} (${FACES[d.face]}${d.obs ? ': ' + d.obs : ''})`).join('; ');
 
 ACT.osCobrar = async () => {
-  const o = osPersist(); if (!o) return;
+  const o = await osPersist(); if (!o) return;
   if (!caixaAberto()) return toast('Abra o caixa antes de cobrar a OS', 'warn');
   const indisponivel = o.pecas.find(p => {
     const produto = prodById(p.prodId);
@@ -4185,7 +4264,7 @@ function osReparoCupomHTML(o) {
   <br><div class="c">_____________________________</div><div class="c">Assinatura do cliente</div><div class="c sm">NÃO É DOCUMENTO FISCAL</div>`;
 }
 const osById = id => state.os.find(o => o.id === id);
-ACT.osDocs = () => { const o = osPersist(); if (!o) return; osRerender(); osDocsModal(o); };
+ACT.osDocs = async () => { const o = await osPersist(); if (!o) return; osRerender(); osDocsModal(o); };
 function osDocsModal(o) {
   const tem = o.servicos.length || o.pecas.length; const pronta = o.status === 'Pronta' || o.status === 'Entregue';
   openModal({ title: `Documentos da OS nº ${pad(o.num, 4)}`, size: 'sm', html: `<div class="modal-b">

@@ -56,11 +56,24 @@ if (!cfg.chave || !cfg.bancoId) {
 
 // banco de dados SQLite em dados\zoom-pdv.db (traz o estado.json antigo sozinho na primeira vez)
 const db = require('./banco').criar({ dados: DADOS, backups: BACKUPS });
-const salvarEstado = (state, operacao) => db.salvar(state, operacao);
+const segredosOS = require('./segredos-os').criar(path.join(DADOS, 'segredos-os.pem'));
+const salvarEstado = (state, operacao, operador) => {
+  segredosOS.proteger(state, db.state, operador);
+  db.salvar(state, operacao);
+};
+function limparSenhasOS() {
+  if (!segredosOS.precisaLimpar(db.state)) return;
+  try { salvarEstado(structuredClone(db.state)); }
+  catch (e) { console.error('Não foi possível atualizar os segredos da assistência:', e.message); }
+}
+limparSenhasOS();
+setInterval(limparSenhasOS, 60000).unref();
 const estoqueConfirmado = () => Object.fromEntries(
   ['carrinhos', 'reservasEstoque', 'unidadesSeriais'].map(campo => [campo, db.state?.[campo] || []])
 );
-const respostaEstado = () => JSON.stringify({ rev: db.rev, bancoId: cfg.bancoId, state: permissoes.camposPublicos(db.state) });
+const respostaEstado = () => JSON.stringify({
+  rev: db.rev, bancoId: cfg.bancoId, state: permissoes.camposPublicos(segredosOS.estadoPublico(db.state)),
+});
 const fiscalLoja = require('./fiscal-loja').criar({
   bancoId: cfg.bancoId, token: process.env.ZOOM_FOCUS_NFE_TOKEN_HOMOLOG,
   lerPerfil: () => lerJSON(path.join(DADOS, 'fiscal-homologacao.json')),
@@ -259,6 +272,18 @@ async function apiOperacoesLoja(req, res, rota) {
     const gerenciado = permissoes.ativa(db.state);
     const operador = gerenciado ? controle.sessao(db.state, sessao, aparelho) :
       permissoes.encontrarOperador(db.state, corpo.operadorId, corpo.pin);
+    if (rota === '/api/loja/os-senha/revelar') {
+      if (!['admin', 'tecnico'].includes(operador.papel)) {
+        return enviar(res, 403, { erro: 'A senha do aparelho está disponível para administração e assistência técnica.' });
+      }
+      const os = db.state?.os?.find(o => o.id === corpo.osId);
+      const senha = segredosOS.acesso(os);
+      if (!senha) return enviar(res, 404, { erro: 'A senha desta OS expirou, foi removida ou não foi registrada.' });
+      const novo = structuredClone(db.state);
+      operacoesLoja.registrarAuditoria(novo, 'Consulta de senha de aparelho', 'OS nº ' + os.num, operador, new Date().toISOString(), null, null);
+      salvarEstado(novo);
+      return enviar(res, 200, { senha });
+    }
     if (rota === '/api/loja/autorizar') return enviar(res, 200, {
       autorizacao: controle.autorizar(db.state, operador, corpo.responsavelId, corpo.pinResponsavel, corpo.acao),
     });
@@ -447,6 +472,23 @@ async function api(req, res, rota) {
   if (req.method !== 'GET' && req.headers['x-zoom'] !== '1') return enviar(res, 403, { erro: 'cabeçalho' });
   registrarAparelho(req);
   if (rota.startsWith('/api/loja/')) return apiOperacoesLoja(req, res, rota);
+  if (rota === '/api/os-chave' && req.method === 'GET') return enviar(res, 200, { chave: segredosOS.chavePublica() });
+  if (rota === '/api/sistema-atualizacao' && req.method === 'GET') {
+    const formato = /^\d+\.\d+\.\d+$/;
+    const versao = process.env.ZOOM_VERSAO_APP || '';
+    let situacao = 'indisponivel', data = null, pronta = null;
+    if (process.env.ZOOM_ATUALIZADOR_ESTADO) {
+      try {
+        const [registrada, status, consultado, nova] = fs.readFileSync(process.env.ZOOM_ATUALIZADOR_ESTADO, 'utf8').split('\n');
+        if (registrada === versao && ['agendado', 'desativado', 'verificando', 'falha', 'disponivel', 'atual'].includes(status)) {
+          situacao = status;
+          data = Number.isFinite(Date.parse(consultado)) ? new Date(consultado).toISOString() : null;
+          pronta = formato.test(nova) ? nova : null;
+        }
+      } catch { }
+    }
+    return enviar(res, 200, { versao: formato.test(versao) ? versao : null, situacao, data, pronta });
+  }
 
   if (rota === '/api/pix-config' && req.method === 'GET') {
     const config = db.state?.config;
@@ -463,13 +505,25 @@ async function api(req, res, rota) {
     let corpo; try { corpo = JSON.parse(await lerCorpo(req)); } catch (e) { return enviar(res, 400, { erro: 'json' }); }
     if (!corpo || !corpo.state || !Array.isArray(corpo.state.produtos)) return enviar(res, 400, { erro: 'formato' });
     if (corpo.bancoId != null && corpo.bancoId !== cfg.bancoId) return enviar(res, 412, { erro: 'banco diferente' });
+    const ordensComSenha = Array.isArray(corpo.state.os) ? corpo.state.os.filter(o => {
+      const a = o?.aparelho;
+      return a && (a.senhaEnvelope || a.senhaRemover || a.senha || a.senhaPadrao?.length || a.senhaGuardada);
+    }).map(o => o.id) : [];
+    const senhasConfirmadas = () => {
+      if (!ordensComSenha.length) return [];
+      const ids = new Set(ordensComSenha);
+      return (db.state?.os || []).filter(o => ids.has(o.id)).map(o => ({
+        id: o.id, guardada: Boolean(o.aparelho?.senhaPrivada?.expira > Date.now()),
+      }));
+    };
     let operacao;
     if (corpo.operacao != null) {
       if (typeof corpo.operacao !== 'string' || !/^[a-f0-9]{32}$/.test(corpo.operacao)) return enviar(res, 400, { erro: 'operação inválida' });
       const hash = crypto.createHash('sha256').update(JSON.stringify(corpo)).digest('hex');
       const anterior = db.operacao(corpo.operacao);
       if (anterior) return anterior.hash === hash
-        ? enviar(res, 200, { rev: anterior.rev, estoqueConfirmado: anterior.rev === db.rev ? estoqueConfirmado() : undefined })
+        ? enviar(res, 200, { rev: anterior.rev, estoqueConfirmado: anterior.rev === db.rev ? estoqueConfirmado() : undefined,
+          senhasConfirmadas: anterior.rev === db.rev ? senhasConfirmadas() : undefined })
         : enviar(res, 422, { erro: 'operação reutilizada' });
       operacao = { id: corpo.operacao, hash };
     }
@@ -497,7 +551,7 @@ async function api(req, res, rota) {
       if (!corpo.forcar) corpo.state.documentosFiscais = db.state?.documentosFiscais;
       for (const a of aprovacoes) operacoesLoja.registrarAuditoria(corpo.state, 'Autorização de ' + a.acao.tipo,
         a.acao.ref, a.responsavel, data, { operador: operador.nome }, { total: a.acao.valor });
-      salvarEstado(corpo.state, operacao);
+      salvarEstado(corpo.state, operacao, operador);
       controle.consumir(aprovacoes);
     } catch (e) {
       if (e instanceof permissoes.AprovacaoNecessaria) return enviar(res, e.status, { erro: e.message, acao: e.acao });
@@ -505,7 +559,7 @@ async function api(req, res, rota) {
       console.error('Erro ao gravar no banco:', e.message);
       return enviar(res, 500, { erro: 'gravar' });
     }
-    return enviar(res, 200, { rev: db.rev, estoqueConfirmado: estoqueConfirmado() });
+    return enviar(res, 200, { rev: db.rev, estoqueConfirmado: estoqueConfirmado(), senhasConfirmadas: senhasConfirmadas() });
   }
   if ((rota === '/api/os-foto' || rota.startsWith('/api/os-foto/')) && permissoes.ativa(db.state)) {
     const operador = controle.sessao(db.state, req.headers['x-zoom-sessao'], req.headers['x-aparelho'], false);

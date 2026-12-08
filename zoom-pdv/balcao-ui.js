@@ -71,7 +71,7 @@ ACT.carrinhoDescartar = async el => {
 };
 ACT.reservarPecasOS = async el => {
   const liberar = el.dataset.liberar === '1';
-  const o = liberar ? osDraft : osPersist();
+  const o = liberar ? osDraft : await osPersist();
   if (!o?.id) return;
   el.disabled = true;
   try {

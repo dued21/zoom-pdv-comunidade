@@ -491,6 +491,7 @@ function projecaoFinanceira(hoje) {
 ACT.diagnosticoSistema = async () => {
   openModal({ title: 'Diagnóstico do sistema', size: 'md', html: `<div class="modal-b">
     <div class="list-item"><div class="grow"><b>Conexão e banco</b><small id="diag-sistema-rede" role="status">Verificando…</small></div></div>
+    <div class="list-item"><div class="grow"><b>Atualizador do servidor</b><small id="diag-sistema-atualizador" role="status">${srv.on ? 'Verificando…' : 'Indisponível no modo local.'}</small></div></div>
     <div class="list-item"><div class="grow"><b>Sincronização</b><small>${srv.on ? (srv.pendente ? 'Existem alterações pendentes' : 'Nenhuma alteração pendente') : 'Modo de armazenamento local'}</small></div></div>
     <form data-form="diagnosticoLeitor" class="sect"><div class="field"><label for="diag-codigo">Capture um código com o leitor</label>
     <input id="diag-codigo" name="codigo" maxlength="100" autocomplete="off" autofocus required></div>
@@ -499,6 +500,14 @@ ACT.diagnosticoSistema = async () => {
     </div><div class="modal-f"><button class="btn" data-act="closeModal">Fechar</button></div>` });
   const el = $('#diag-sistema-rede');
   if (!srv.on) { el.textContent = 'Modo local no navegador.'; return; }
+  const atualizador = $('#diag-sistema-atualizador');
+  api('/api/sistema-atualizacao', { signal: AbortSignal.timeout(5000) }).then(async r => {
+    if (!r.ok) throw new Error('Falha na leitura.');
+    const { versao, situacao, data, pronta } = await r.json();
+    const texto = { agendado: 'Verificação agendada', desativado: 'Canal desativado', verificando: 'Verificação em andamento',
+      falha: 'Falha na última verificação', disponivel: 'Atualização disponível', atual: 'Versão atualizada', indisponivel: 'Estado do atualizador indisponível' };
+    atualizador.textContent = [versao && 'Versão ' + versao, texto[situacao], pronta, data && fmtDT(data)].filter(Boolean).join(' · ');
+  }).catch(() => { atualizador.textContent = 'Não foi possível consultar o atualizador.'; });
   const inicio = performance.now();
   try {
     const r = await srvLer(false);
