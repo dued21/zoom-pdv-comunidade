@@ -72,7 +72,15 @@ test('carrinho em espera, reserva de peças e série passam por transações do 
     assert.equal((await snap()).state.carrinhos[0].status, 'vendido');
     assert.equal((await vender(2, checkout, linha(1, 1), abaA)).status, 422);
     assert.equal((await vender(2, '24'.repeat(16), linha(1, 1), abaA, { osId: 1 })).status, 200);
-    assert.equal((await vender(3, '25'.repeat(16), linha(2, 1, 'serie-001'), abaA)).status, 200);
+    const repetidaOS = await vender(3, '29'.repeat(16), linha(2, 1, 'serie-001'), abaB, { osId: 1 });
+    assert.equal(repetidaOS.status, 422);
+    assert.match((await repetidaOS.json()).erro, /ordem de serviço já tem uma venda/i);
+    assert.equal((await vender(3, '25'.repeat(16), linha(2, 1, 'serie-001'), abaA, { orcId: 1 })).status, 200);
+    const repetidoOrcamento = await vender(4, '30'.repeat(16), linha(2, 1, 'serie-002'), abaB, { orcId: 1 });
+    assert.equal(repetidoOrcamento.status, 422);
+    assert.match((await repetidoOrcamento.json()).erro, /orçamento já tem uma venda/i);
+    assert.deepEqual((await snap()).state.unidadesSeriais.map(u => [u.id, u.status]),
+      [['SERIE-001', 'vendida'], ['SERIE-002', 'em estoque']]);
     assert.equal((await vender(4, '26'.repeat(16), linha(2, 1, 'SERIE-001'), abaA)).status, 422);
     const itens = [{ indice: 0, qtd: 1, repor: true }];
     const previa = await loja('devolucao/previa', { vendaId: 3, itens }).then(r => r.json());

@@ -133,6 +133,10 @@ function aplicarVendas(anterior, novo, contexto) {
   if (!anterior) return;
   const ids = new Set((anterior.vendas || []).map(v => v.id));
   const checkouts = new Set((anterior.vendas || []).map(v => v.checkoutId).filter(Boolean));
+  const canceladas = new Set((novo.vendas || []).filter(v => v.status === 'cancelada').map(v => v.id));
+  const vendasAtivas = (anterior.vendas || []).filter(v => v.status === 'ok' && !canceladas.has(v.id));
+  const ordensCobradas = new Set(vendasAtivas.map(v => v.osId).filter(Boolean));
+  const orcamentosCobrados = new Set(vendasAtivas.map(v => v.orcId).filter(Boolean));
   const saldo = { ...anterior, produtos: structuredClone(anterior.produtos), reservasEstoque: novo.reservasEstoque };
   const novosIds = new Set(saldo.produtos.map(p => p.id));
   const vendidasAgora = quantidades((novo.vendas || []).filter(v => v.status === 'ok' && !ids.has(v.id)).flatMap(v => v.itens));
@@ -144,6 +148,8 @@ function aplicarVendas(anterior, novo, contexto) {
     if (ids.has(v.id) || v.status !== 'ok') continue;
     const c = v.checkoutId && novo.carrinhos.find(c => c.id === v.checkoutId);
     if (v.checkoutId && checkouts.has(v.checkoutId)) falha(422, 'Este atendimento já tem uma venda.');
+    if (v.osId && ordensCobradas.has(v.osId)) falha(422, 'Esta ordem de serviço já tem uma venda ativa.');
+    if (v.orcId && orcamentosCobrados.has(v.orcId)) falha(422, 'Este orçamento já tem uma venda ativa.');
     if (c && (c.status !== 'em atendimento' || c.aba !== aba)) falha(422, 'Retome este carrinho nesta aba antes de cobrar.');
     try {
       conferirDisponivel(saldo, v.itens, data, r => (r.tipo === 'carrinho' && r.origemId === v.checkoutId) ||
@@ -154,6 +160,8 @@ function aplicarVendas(anterior, novo, contexto) {
     }
     for (const [id, qtd] of quantidades(v.itens)) saldo.produtos.find(p => p.id === id).estoque -= qtd;
     if (v.checkoutId) checkouts.add(v.checkoutId);
+    if (v.osId) ordensCobradas.add(v.osId);
+    if (v.orcId) orcamentosCobrados.add(v.orcId);
     if (c) { Object.assign(c, { status: 'vendido', finalizadoEm: data, vendaId: v.id }); soltarReserva(novo, 'carrinho', c.id, data, 'consumida'); }
     if (v.osId) soltarReserva(novo, 'os', v.osId, data, 'consumida');
   }

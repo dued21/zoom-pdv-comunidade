@@ -1567,9 +1567,33 @@ async function autorizarCarrinho() {
     valor: sum(alterados, i => i.qtd * i.preco) })) return false;
   return true;
 }
+function erroCarrinhoIdentificado() {
+  const { osId, orcId } = pdv;
+  if (osId || orcId) {
+    const existente = state.vendas.find(v => v.status === 'ok' &&
+      ((osId && v.osId === osId) || (orcId && v.orcId === orcId)));
+    if (existente) return `Este atendimento já tem a venda nº ${pad(existente.num, 6)}.`;
+  }
+  const usados = new Set();
+  for (const item of pdv.itens) {
+    if (!item.imeiReq && !prodById(item.prodId)?.imei) continue;
+    const numero = (item.imei || '').trim().toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9./_-]{2,79}$/.test(numero) || item.qtd !== 1) {
+      return `Informe um IMEI ou número de série válido para cada unidade de ${item.nome}.`;
+    }
+    if (usados.has(numero)) return `O número ${numero} foi informado mais de uma vez no carrinho.`;
+    const unidade = state.unidadesSeriais.find(u => u.id === numero);
+    if (unidade && (unidade.prodId !== item.prodId || unidade.status !== 'em estoque')) {
+      return `A série ${numero} pertence a outro produto ou já foi baixada.`;
+    }
+    usados.add(numero);
+  }
+  return '';
+}
 ACT.finalizar = async () => {
   if (!pdv.itens.length) return toast('Carrinho vazio', 'warn');
   if (!caixaAberto()) return toast('Abra o caixa primeiro', 'warn');
+  const erro = erroCarrinhoIdentificado(); if (erro) return toast(erro, 'warn');
   for (const id of new Set(pdv.itens.map(i => i.prodId).filter(Boolean))) {
     const p = prodById(id);
     if (!p || !podeVenderQuantidade(p, sum(pdv.itens.filter(i => i.prodId === id), i => i.qtd))) {
@@ -1649,6 +1673,7 @@ function concluirVenda() {
   const t = cartTotals(); const pago = sum(pay.lista, p => p.valor);
   if (pago < t.total) return;
   const cx = caixaAberto(); if (!cx) return toast('Caixa fechado', 'bad');
+  const erro = erroCarrinhoIdentificado(); if (erro) return toast(erro, 'warn');
   const cred = sum(pay.lista.filter(p => p.forma === 'crediario'), p => p.valor);
   let cronograma = null;
   if (cred) {
@@ -3180,7 +3205,7 @@ ACT.osAddServ = () => { osSync(); osDraft.servicos.push({ desc: '', valor: 0 });
 ACT.osDelServ = el => { osSync(); osDraft.servicos.splice(+el.dataset.i, 1); osRerender(); };
 ACT.osAddPeca = () => { osSync(); osDraft.pecas.push({ prodId: null, desc: '', qtd: 1, valor: 0, custo: 0 }); osRerender(); };
 ACT.osDelPeca = el => { osSync(); osDraft.pecas.splice(+el.dataset.i, 1); osRerender(); };
-CH.osPecaProd = el => { osSync(); const pc = osDraft.pecas[+el.dataset.i]; const p = prodById(+el.value); if (p) { pc.desc = p.nome; pc.valor = p.preco; pc.custo = p.custo; } osRerender(); };
+CH.osPecaProd = el => { osSync(); const pc = osDraft.pecas[+el.dataset.i]; const p = prodById(+el.value); if (p) { pc.desc = nomeProduto(p); pc.valor = p.preco; pc.custo = p.custo; } osRerender(); };
 ACT.osCli = () => { osSync(); clienteSelectModal(id => { osDraft.clienteId = id; osRerender(); }); };
 async function osPersist() {
   if (osSessao?.ocupado) { toast('Aguarde a operação em andamento.', 'warn'); return null; }
