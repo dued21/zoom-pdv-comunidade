@@ -44,10 +44,12 @@ function normalizarCarrinho(estado, c) {
     if (!i || !inteiro(qtd, MAX_ITEM) || !qtd || !inteiro(preco, 100000000) ||
         !inteiro(desc, preco * qtd) || (i.prodId != null && !inteiro(i.prodId))) falha(400, 'Produto, quantidade ou preço inválido.');
     const p = i.prodId == null ? null : estado.produtos.find(p => p.id === i.prodId);
+    if (i.brinde === true && (!p || desc !== preco * qtd)) falha(422, 'O brinde deve ser um produto sem cobrança.');
     const nome = texto(p ? [p.nome, p.variacao?.cor, p.variacao?.tamanho, p.variacao?.capacidade].filter(Boolean).join(' · ') : i.nome, 160);
     if (!nome || (i.prodId != null && !p) || (p?.imei && qtd !== 1)) falha(400, 'Confira o produto ou sua quantidade por número de série.');
     return { prodId: p?.id ?? null, nome, qtd, preco, desc, imei: texto(i.imei, 80),
       imeiReq: p?.imei === true, custo: p ? p.custo : inteiro(i.custo, 100000000) ? i.custo : 0,
+      ...(i.brinde === true && { brinde: true }),
       custoInformado: p ? p.custoInformado === true : i.custoInformado === true };
   });
   const osId = c.osId && (estado.os || []).some(o => o.id === c.osId) ? c.osId : null;
@@ -146,6 +148,13 @@ function aplicarVendas(anterior, novo, contexto) {
   const { data, aba } = contexto;
   for (const v of novo.vendas || []) {
     if (ids.has(v.id) || v.status !== 'ok') continue;
+    const brindes = (v.itens || []).filter(i => i.brinde === true);
+    if (brindes.some(i => !i.prodId || !inteiro(i.desc || 0, 1000000000) || (i.desc || 0) !== i.preco * i.qtd)) {
+      falha(422, 'O brinde deve ser um produto sem cobrança.');
+    }
+    if (brindes.length && !(v.itens || []).some(i => !i.brinde && i.preco * i.qtd > (i.desc || 0))) {
+      falha(422, 'Inclua um item pago na venda com brindes.');
+    }
     const c = v.checkoutId && novo.carrinhos.find(c => c.id === v.checkoutId);
     if (v.checkoutId && checkouts.has(v.checkoutId)) falha(422, 'Este atendimento já tem uma venda.');
     if (v.osId && ordensCobradas.has(v.osId)) falha(422, 'Esta ordem de serviço já tem uma venda ativa.');

@@ -1285,6 +1285,7 @@ function podeVenderQuantidade(p, qtd) {
 }
 const pdvUI = { busca: '', cat: 'Todas' };
 const lineTotal = i => i.preco * i.qtd - (i.desc || 0);
+const nomeItemVenda = i => i.nome + (i.brinde ? ' (brinde)' : '');
 function cartTotals() {
   const subtotal = sum(pdv.itens, i => i.preco * i.qtd);
   const descItens = sum(pdv.itens, i => i.desc || 0);
@@ -1325,7 +1326,7 @@ function pdvCart() {
   return `<div class="cart-head"><div class="cart-client" data-act="pdvCliente"><span class="avatar">${c ? esc(initials(c.nome)) : icon('users').replace('class="i"', 'class="i" style="width:16px;height:16px"')}</span><div style="min-width:0"><b>${c ? esc(c.nome) : 'Consumidor final'}</b><small>${c ? (saldoFiado(c.id) > 0 ? 'Deve ' + brl(saldoFiado(c.id)) + ' no crediário' : esc(c.telefone || 'Cliente')) : 'Clique para escolher o cliente (F6)'}</small></div></div>${os ? `<span class="os-tag">OS nº ${pad(os.num, 4)}</span>` : ''}${pdv.orcId ? `<span class="os-tag">Orçamento nº ${pad(pdv.orcId, 4)}</span>` : ''}</div>
   ${pdv.trocaId ? `<div class="alert">Venda de substituição da troca nº ${pad(state.devolucoes.find(d => d.id === pdv.trocaId)?.vendaNum || 0, 6)}</div>` : ''}
   <div class="cart-lines">${pdv.itens.length ? pdv.itens.map(i => `<div class="cart-line${i.key === cartNovo ? ' novo' : ''}">
-      <div class="cl-info">${i.prodId && prodById(i.prodId) ? fotoTag(prodById(i.prodId).foto, 'cart') : ''}<div><div class="cl-name" data-act="cartEdit" data-key="${i.key}" title="Clique para editar preço, quantidade ou desconto">${esc(i.nome)}</div>
+      <div class="cl-info">${i.prodId && prodById(i.prodId) ? fotoTag(prodById(i.prodId).foto, 'cart') : ''}<div><div class="cl-name" data-act="cartEdit" data-key="${i.key}" title="Editar item, desconto ou brinde">${esc(nomeItemVenda(i))}</div>
       <div class="cl-sub">${brl(i.preco)}${i.qtd > 1 ? ' × ' + i.qtd : ''}${i.desc ? ` · <span class="pos">−${brl(i.desc)}</span>` : ''}</div>
       ${i.imeiReq ? `<input class="imei ${i.imei ? '' : 'need'}" data-in="cartImei" data-key="${i.key}" placeholder="IMEI / nº de série" value="${esc(i.imei)}">` : ''}</div></div>
       ${i.imeiReq ? '<span></span>' : `<div class="qty"><button data-act="cartQty" data-key="${i.key}" data-d="-1">−</button><span>${i.qtd}</span><button data-act="cartQty" data-key="${i.key}" data-d="1">+</button></div>`}
@@ -1377,7 +1378,7 @@ function addToCart(p, qtd = 1) {
   if (!podeVenderQuantidade(p, noCart + qtd)) { toast(`Estoque insuficiente de ${p.nome} (disponível: ${Math.max(0, estoqueBalcao(p) - noCart)})`, 'bad'); return false; }
   if (p.imei) { for (let k = 0; k < qtd; k++) pdv.itens.push({ key: uid(), prodId: p.id, nome: nomeProduto(p), qtd: 1, preco: p.preco, custo: p.custo, custoInformado: p.custoInformado === true, desc: 0, imei: '', imeiReq: true }); cartNovo = pdv.itens[pdv.itens.length - 1].key; }
   else {
-    const ex = pdv.itens.find(i => i.prodId === p.id && !i.imeiReq && i.preco === p.preco && i.custo === p.custo && temCustoRegistrado(i) === temCustoRegistrado(p));
+    const ex = pdv.itens.find(i => i.prodId === p.id && !i.imeiReq && !i.brinde && i.preco === p.preco && i.custo === p.custo && temCustoRegistrado(i) === temCustoRegistrado(p));
     if (ex) { ex.qtd += qtd; cartNovo = ex.key; } else { const it = { key: uid(), prodId: p.id, nome: nomeProduto(p), qtd, preco: p.preco, custo: p.custo, custoInformado: p.custoInformado === true, desc: 0, imei: '' }; pdv.itens.push(it); cartNovo = it.key; }
   }
   renderCart(); return true;
@@ -1390,7 +1391,7 @@ ACT.cartQty = el => {
   if (d > 0 && i.prodId) { const p = prodById(i.prodId); const tot = sum(pdv.itens.filter(x => x.prodId === i.prodId), x => x.qtd); if (p && !podeVenderQuantidade(p, tot + 1)) return toast('Estoque insuficiente', 'bad'); }
   i.qtd += d;
   if (i.qtd <= 0) pdv.itens = pdv.itens.filter(x => x !== i);
-  else i.desc = Math.min(i.desc || 0, i.preco * i.qtd);
+  else i.desc = i.brinde ? i.preco * i.qtd : Math.min(i.desc || 0, i.preco * i.qtd);
   renderCart();
 };
 ACT.cartRemove = el => { pdv.itens = pdv.itens.filter(x => x.key !== el.dataset.key); renderCart(); };
@@ -1401,8 +1402,9 @@ ACT.cartEdit = el => {
     ${i.prodId ? '' : fld('Descrição', 'nome', i.nome, 'c12')}
     ${fld('Quantidade', 'qtd', i.qtd, 'c6', `type="number" min="1" step="1" ${i.imeiReq ? 'readonly' : ''}`)}
     ${moneyFld('Preço unitário', 'preco', i.preco, 'c6')}
-    ${moneyFld('Desconto (R$)', 'desc', i.desc, 'c6')}
+    ${moneyFld('Desconto (R$)', 'desc', i.brinde ? 0 : i.desc, 'c6')}
     ${fld('ou desconto (%)', 'descPct', '', 'c6', 'inputmode="decimal" placeholder="ex.: 10"')}
+    ${i.prodId ? chk('Dar como brinde (R$ 0,00)', 'brinde', i.brinde, 'c12') : ''}
     ${i.imeiReq ? fld('IMEI / nº de série', 'imei', i.imei, 'c12') : ''}
   </div></div>${foot('Aplicar')}</form>` });
 };
@@ -1414,7 +1416,8 @@ FORMS.cartEdit = f => {
   i.qtd = qtd; i.preco = parseMoney(d.preco);
   if (d.nome !== undefined && d.nome.trim()) i.nome = d.nome.trim();
   let desc = d.descPct && d.descPct.trim() ? Math.round(i.preco * i.qtd * (parseFloat(d.descPct.replace(',', '.')) || 0) / 100) : parseMoney(d.desc);
-  i.desc = Math.max(0, Math.min(desc, i.preco * i.qtd));
+  i.brinde = Boolean(i.prodId && d.brinde);
+  i.desc = i.brinde ? i.preco * i.qtd : Math.max(0, Math.min(desc, i.preco * i.qtd));
   if (d.imei !== undefined) i.imei = d.imei.trim();
   closeModal(); renderCart();
 };
@@ -1594,6 +1597,9 @@ async function autorizarCarrinho() {
   return true;
 }
 function erroCarrinhoIdentificado() {
+  if (pdv.itens.some(i => i.brinde) && !pdv.itens.some(i => !i.brinde && lineTotal(i) > 0)) {
+    return 'Inclua um item pago para oferecer brindes na venda.';
+  }
   const { osId, orcId } = pdv;
   if (osId || orcId) {
     const existente = state.vendas.find(v => v.status === 'ok' &&
@@ -1724,7 +1730,7 @@ function concluirVenda() {
       return { prodId: i.prodId, nome: i.nome, qtd: i.qtd, preco: i.preco,
         custo: provisao ? (custoTotal === null ? 0 : Math.round(custoTotal / i.qtd)) : i.custo || 0,
         custoInformado: provisao ? custoTotal !== null : i.custoInformado === true,
-        custoTotal, desc: i.desc || 0, imei: i.imei || '', garantiaDias };
+        custoTotal, desc: i.desc || 0, imei: i.imei || '', garantiaDias, ...(i.brinde && { brinde: true }) };
     }),
     subtotal: t.subtotal, descItens: t.descItens, desconto: t.desconto, total: t.total,
     pagamentos: pay.lista.map(p => ({ ...p })), troco: pago - t.total,
@@ -1754,7 +1760,7 @@ function cupomHTML(v) {
   const c = v.clienteId ? cliById(v.clienteId) : null; const u = userById(v.userId);
   return `${lojaHeaderCupom()}<div class="c b">COMPROVANTE DE VENDA</div><div class="c">Nº ${pad(v.num, 6)} · ${fmtDT(v.data)}</div>
   ${v.status === 'cancelada' ? '<div class="c b">*** VENDA CANCELADA ***</div>' : ''}<div class="hr"></div>
-  ${v.itens.map(i => `<div>${esc(i.nome)}</div><div class="row"><span>${i.qtd} x ${brl(i.preco)}${i.desc ? ` (-${brl(i.desc)})` : ''}</span><span>${brl(lineTotal(i))}</span></div>${i.imei ? `<div class="sm">IMEI/Série: ${esc(i.imei)}</div>` : ''}${itemGar(v, i) > 0 ? `<div class="sm">Garantia ${itemGar(v, i)} dias, até ${fmtKey(addDays(dayKey(v.data), itemGar(v, i)))}</div>` : ''}`).join('')}
+  ${v.itens.map(i => `<div>${esc(nomeItemVenda(i))}</div><div class="row"><span>${i.brinde ? i.qtd + ' un. grátis' : `${i.qtd} x ${brl(i.preco)}${i.desc ? ` (-${brl(i.desc)})` : ''}`}</span><span>${brl(lineTotal(i))}</span></div>${i.imei ? `<div class="sm">IMEI/Série: ${esc(i.imei)}</div>` : ''}${itemGar(v, i) > 0 ? `<div class="sm">Garantia ${itemGar(v, i)} dias, até ${fmtKey(addDays(dayKey(v.data), itemGar(v, i)))}</div>` : ''}`).join('')}
   <div class="hr"></div><div class="row"><span>Subtotal</span><span>${brl(v.subtotal)}</span></div>
   ${v.descItens + v.desconto ? `<div class="row"><span>Descontos</span><span>-${brl(v.descItens + v.desconto)}</span></div>` : ''}
   <div class="row big"><span>TOTAL</span><span>${brl(v.total)}</span></div>
@@ -1765,7 +1771,7 @@ function cupomHTML(v) {
 }
 function vendaMsg(v) {
   const c = cliById(v.clienteId);
-  return `Olá, ${c ? c.nome.split(' ')[0] : ''}! Obrigado pela compra na ${state.config.loja.nome}.\n\nComprovante nº ${pad(v.num, 6)} (${fmtDT(v.data)})\n${v.itens.map(i => `• ${i.qtd}x ${i.nome}: ${brl(lineTotal(i))}`).join('\n')}\n\nTotal: ${brl(v.total)}\nPagamento: ${v.pagamentos.map(p => FORMAS[p.forma] + (pagTxt(p) ? ' ' + pagTxt(p) : '')).join(' + ')}${v.garantiaDias ? `\nGarantia: ${v.garantiaDias} dias` : ''}\n\n${state.config.cupomMsg}`;
+  return `Olá, ${c ? c.nome.split(' ')[0] : ''}! Obrigado pela compra na ${state.config.loja.nome}.\n\nComprovante nº ${pad(v.num, 6)} (${fmtDT(v.data)})\n${v.itens.map(i => `• ${i.qtd}x ${nomeItemVenda(i)}: ${brl(lineTotal(i))}`).join('\n')}\n\nTotal: ${brl(v.total)}\nPagamento: ${v.pagamentos.map(p => FORMAS[p.forma] + (pagTxt(p) ? ' ' + pagTxt(p) : '')).join(' + ')}${v.garantiaDias ? `\nGarantia: ${v.garantiaDias} dias` : ''}\n\n${state.config.cupomMsg}`;
 }
 ACT.printVenda = el => printHTML(cupomHTML(state.vendas.find(v => v.id === +el.dataset.id)));
 ACT.whatsVenda = el => { const v = state.vendas.find(x => x.id === +el.dataset.id); const c = cliById(v.clienteId); if (c) whats(c.telefone, vendaMsg(v)); };
@@ -3610,7 +3616,7 @@ function vendaDetalhe(id) {
     <p class="muted">${fmtDT(v.data)} · Atendente: ${esc((userById(v.userId) || {}).nome || '-')} · Caixa nº ${v.caixaId} · Cliente: ${esc(c ? c.nome : 'Consumidor final')}${v.osId ? ` · OS nº ${pad(v.osId, 4)}` : ''}</p>
     ${v.status === 'cancelada' ? `<div class="alert warn">Cancelada em ${fmtDT(v.canceladaEm)} por ${esc((userById(v.canceladaPor) || {}).nome || '-')}. Motivo: ${esc(v.motivo || '-')}</div>` : ''}
     <table class="t"><thead><tr><th>Item</th><th class="right">Qtd</th><th class="right">Unitário</th><th class="right">Desconto</th><th class="right">Total</th></tr></thead><tbody>
-    ${v.itens.map(i => `<tr><td>${esc(i.nome)}${i.imei ? `<small>IMEI/série: ${esc(i.imei)}</small>` : ''}</td><td class="right">${i.qtd}</td><td class="right num">${brl(i.preco)}</td><td class="right num">${i.desc ? brl(i.desc) : '—'}</td><td class="right num">${brl(lineTotal(i))}</td></tr>`).join('')}
+    ${v.itens.map(i => `<tr><td>${esc(nomeItemVenda(i))}${i.imei ? `<small>IMEI/série: ${esc(i.imei)}</small>` : ''}</td><td class="right">${i.qtd}</td><td class="right num">${brl(i.preco)}</td><td class="right num">${i.desc ? brl(i.desc) : '—'}</td><td class="right num">${brl(lineTotal(i))}</td></tr>`).join('')}
     </tbody><tfoot>${v.desconto ? `<tr><td colspan="4">Desconto na venda</td><td class="right num">−${brl(v.desconto)}</td></tr>` : ''}<tr><td colspan="4">Total</td><td class="right num">${brl(v.total)}</td></tr></tfoot></table>
     <div class="grid g2 mt"><div class="card" style="box-shadow:none;border:1px solid var(--line)"><div class="card-h"><h3>Pagamento</h3></div>${v.pagamentos.map((p, indice) => {
       const anexo = controlesPix && p.forma === 'pix' ? state.comprovantesPix.find(x => x.vendaId === v.id && x.indice === indice) : null;
