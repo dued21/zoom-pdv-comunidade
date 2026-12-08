@@ -3635,7 +3635,16 @@ function relatorio(de, ate) {
     v.pagamentos.forEach(p => { forma[p.forma] += p.valor; }); forma.dinheiro -= v.troco || 0;
     descontos += (v.descItens || 0) + (v.desconto || 0);
     const taxa = taxasVenda.get(v.id);
-    const receita = resultadoLoja.ratear(v.total, v.itens.map(i => Math.max(0, lineTotal(i))));
+    // O histórico de estornos usa os valores de venda rateados pelo acumulado de itens.
+    const liquidoItens = sum(v.itens, lineTotal);
+    let liquidoAcumulado = 0, receitaDistribuida = 0;
+    const receita = v.itens.map(i => {
+      liquidoAcumulado += lineTotal(i);
+      const receitaAteAqui = liquidoItens > 0 ? Math.round(v.total * (liquidoAcumulado / liquidoItens)) : 0;
+      const parcela = receitaAteAqui - receitaDistribuida;
+      receitaDistribuida = receitaAteAqui;
+      return parcela;
+    });
     const taxas = resultadoLoja.ratear(taxa.valor, receita);
     taxasRateadas += sum(taxas);
     if (taxa.pendente) vendasTaxaPendente++;
