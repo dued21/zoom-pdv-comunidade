@@ -2637,7 +2637,7 @@ function osModal() {
     },
   });
 }
-function prodOptions(selId) { return state.produtos.filter(p => p.ativo || p.id === selId).sort((a, b) => (b.categoria === 'Peças') - (a.categoria === 'Peças') || a.nome.localeCompare(b.nome)).map(p => `<option value="${p.id}" ${p.id === selId ? 'selected' : ''}>${esc(p.nome)} · ${brl(p.preco)} (est. ${p.estoque})</option>`).join(''); }
+function prodOptions(selId) { return state.produtos.filter(p => p.ativo || p.id === selId).sort((a, b) => (b.categoria === 'Peças') - (a.categoria === 'Peças') || nomeProduto(a).localeCompare(nomeProduto(b))).map(p => `<option value="${p.id}" ${p.id === selId ? 'selected' : ''}>${esc(nomeProduto(p))} · ${brl(p.preco)} (est. ${p.estoque})</option>`).join(''); }
 const OS_TESTES_BANCADA = [
   'Confirmar o sintoma informado', 'Inspecionar o aparelho e registrar evidências',
   'Testar a função afetada', 'Repetir o teste após o reparo',
@@ -4270,13 +4270,16 @@ function orcRerender() { const b = $('#orc-body'); if (!b) return; const st = b.
 IN.orcCalc = () => { orcSync(); $('#orc-total').textContent = brl(orcTotais(orcDraft).total); };
 ACT.orcAdd = () => { orcSync(); orcDraft.itens.push({ prodId: null, nome: '', qtd: 1, preco: 0 }); orcRerender(); };
 ACT.orcDel = el => { orcSync(); orcDraft.itens.splice(+el.dataset.i, 1); orcRerender(); };
-CH.orcProd = el => { orcSync(); const it = orcDraft.itens[+el.dataset.i]; const p = prodById(+el.value); if (p) { it.nome = p.nome; it.preco = p.preco; } orcRerender(); };
+CH.orcProd = el => { orcSync(); const it = orcDraft.itens[+el.dataset.i]; const p = prodById(+el.value); if (p) { it.nome = nomeProduto(p); it.preco = p.preco; } orcRerender(); };
 ACT.orcCli = () => { orcSync(); clienteSelectModal(id => { orcDraft.clienteId = id; orcRerender(); }); };
 ACT.orcCliLimpar = () => { orcSync(); orcDraft.clienteId = null; orcRerender(); };
 function orcPersist() {
   if (orcDraft.status === 'Convertido') return state.orcamentos.find(x => x.id === orcDraft.id);
   orcSync(); const o = orcDraft;
-  o.itens = o.itens.filter(i => i.prodId || i.nome.trim() || i.preco).map(i => ({ ...i, nome: i.nome.trim() || ((prodById(i.prodId) || {}).nome) || 'Item' }));
+  o.itens = o.itens.filter(i => i.prodId || i.nome.trim() || i.preco).map(i => {
+    const produto = prodById(i.prodId);
+    return { ...i, nome: i.nome.trim() || (produto ? nomeProduto(produto) : 'Item') };
+  });
   if (!o.itens.length) { toast('Adicione pelo menos um item', 'warn'); return null; }
   let saved;
   if (!o.id) { const { id, ...rest } = o; saved = orcCreate(rest); }
