@@ -1722,7 +1722,7 @@ function prodTable() {
     <td class="right num">${valorPrivado(brl(p.custo))}</td><td class="right num b">${brl(p.preco)}</td><td class="right num">${valorPrivado(fmtPct(pct(p.preco - p.custo, p.preco)))}</td>
     <td class="right">${p.estoque <= 0 ? badge(p.estoque, 'red') : p.estoque <= p.estoqueMin ? badge(p.estoque, 'orange') : `<b>${p.estoque}</b>`}</td>
     <td><div class="acts"><button class="btn sm" data-act="estMov" data-id="${p.id}">Estoque</button><button class="btn sm" data-act="prodHist" data-id="${p.id}">Histórico</button></div></td></tr>`).join('')}
-  </tbody><tfoot><tr><td colspan="3">${list.length} produto(s)</td><td colspan="5" class="right muted">Em estoque: ${sum(list, p => Math.max(0, p.estoque))} un. · custo ${valorPrivado(brl(sum(list, p => Math.max(0, p.estoque) * p.custo)))}</td></tr></tfoot></table></div>`;
+  </tbody><tfoot><tr><td colspan="3">${list.length} produto(s)</td><td colspan="5" class="right muted">Em estoque: ${sum(list, p => Math.max(0, p.estoque))} un. · custo registrado ${valorPrivado(brl(sum(list, p => custoEstoque.saldo(p).total ?? 0)))}</td></tr></tfoot></table></div>`;
 }
 VIEWS.produtos = {
   title: 'Produtos', render() {
@@ -1974,10 +1974,18 @@ VIEWS.estoque = {
       <div class="card">${list.length ? `<table class="t"><thead><tr><th>Produto</th><th>Categoria</th><th class="right">Estoque</th><th class="right">Mínimo</th><th class="right">Comprar</th><th class="right">Custo estimado</th></tr></thead><tbody>${list.map(p => `<tr class="click" data-act="estMov" data-id="${p.id}"><td><b>${esc(p.nome)}</b></td><td>${esc(p.categoria)}</td><td class="right ${p.estoque <= 0 ? 'neg b' : ''}">${p.estoque}</td><td class="right">${p.estoqueMin}</td><td class="right b">${sug(p)}</td><td class="right num">${valorPrivado(brl(sug(p) * p.custo))}</td></tr>`).join('')}</tbody><tfoot><tr><td colspan="5">Total estimado da compra</td><td class="right num">${valorPrivado(brl(sum(list, p => sug(p) * p.custo)))}</td></tr></tfoot></table>` : '<div class="empty">Nenhum produto precisa de reposição.</div>'}</div>`;
     } else {
       const ps = state.produtos.filter(p => p.ativo && p.estoque > 0);
-      const cats = {}; ps.forEach(p => { const c = cats[p.categoria] = cats[p.categoria] || { q: 0, custo: 0, venda: 0 }; c.q += p.estoque; c.custo += p.estoque * p.custo; c.venda += p.estoque * p.preco; });
-      const tc = sum(ps, p => p.estoque * p.custo), tv = sum(ps, p => p.estoque * p.preco);
-      body = `<div class="grid g4">${kpi('Unidades em estoque', sum(ps, p => p.estoque))}${kpi('Valor de custo', valorPrivado(brl(tc)), '', 'dark')}${kpi('Valor de venda', brl(tv))}${kpi('Lucro potencial', valorPrivado(brl(tv - tc)), valorPrivado('Margem ' + fmtPct(pct(tv - tc, tv))))}</div>
-      <div class="card mt"><table class="t"><thead><tr><th>Categoria</th><th class="right">Unidades</th><th class="right">Custo</th><th class="right">Venda</th><th class="right">Lucro potencial</th></tr></thead><tbody>${Object.entries(cats).sort((a, b) => b[1].custo - a[1].custo).map(([k, c]) => `<tr><td>${esc(k)}</td><td class="right">${c.q}</td><td class="right num">${valorPrivado(brl(c.custo))}</td><td class="right num">${brl(c.venda)}</td><td class="right num pos">${valorPrivado(brl(c.venda - c.custo))}</td></tr>`).join('')}</tbody></table></div>`;
+      const cats = {};
+      for (const p of ps) {
+        const c = cats[p.categoria] ||= { q: 0, custo: 0, venda: 0, incompleto: false };
+        const custo = custoEstoque.saldo(p).total;
+        c.q += p.estoque; c.custo += custo ?? 0; c.venda += p.estoque * p.preco;
+        c.incompleto ||= custo === null;
+      }
+      const categorias = Object.values(cats);
+      const tc = sum(categorias, c => c.custo), tv = sum(categorias, c => c.venda);
+      const incompleto = categorias.some(c => c.incompleto);
+      body = `<div class="grid g4">${kpi('Unidades em estoque', sum(ps, p => p.estoque))}${kpi('Valor de custo', valorPrivado(brl(tc)), incompleto ? 'Custo registrado parcial' : '', 'dark')}${kpi('Valor de venda', brl(tv))}${kpi('Lucro potencial', incompleto ? 'A confirmar' : valorPrivado(brl(tv - tc)), incompleto ? '' : valorPrivado('Margem ' + fmtPct(pct(tv - tc, tv))))}</div>
+      <div class="card mt"><table class="t"><thead><tr><th>Categoria</th><th class="right">Unidades</th><th class="right">Custo</th><th class="right">Venda</th><th class="right">Lucro potencial</th></tr></thead><tbody>${Object.entries(cats).sort((a, b) => b[1].custo - a[1].custo).map(([k, c]) => `<tr><td>${esc(k)}</td><td class="right">${c.q}</td><td class="right num">${valorPrivado(brl(c.custo))}${c.incompleto ? ' · parcial' : ''}</td><td class="right num">${brl(c.venda)}</td><td class="right num pos">${c.incompleto ? 'A confirmar' : valorPrivado(brl(c.venda - c.custo))}</td></tr>`).join('')}</tbody></table></div>`;
     }
     return `<div class="toolbar"><div class="tabs">${tabs.map(([k, l]) => `<button class="tab ${estUI.tab === k ? 'on' : ''}" data-act="estTab" data-t="${k}">${l}</button>`).join('')}</div>
       <div class="sp"></div>${srv.on && isAdmin() ? '<button class="btn" data-act="inventarioAbrir">Contagem de inventário</button>' : ''}</div>${body}`;
