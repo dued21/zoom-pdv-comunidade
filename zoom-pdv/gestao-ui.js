@@ -103,12 +103,13 @@ ACT.fornecedorForm = el => {
   openModal({ title: f ? 'Editar fornecedor' : 'Novo fornecedor', size: 'sm', html: `<form data-form="fornecedor" data-id="${f?.id || ''}">
     <div class="modal-b">${fld('Nome *', 'nome', f?.nome, 'c12', 'required maxlength="100" autofocus')}
     ${fld('Contato', 'contato', f?.contato, 'c12', 'maxlength="120"')}
+    ${fld('WhatsApp com DDD', 'whatsapp', f?.whatsapp, 'c12', 'inputmode="tel" maxlength="40"')}
     ${fld('Prazo em dias', 'prazo', f?.prazoDias, 'c12', 'type="number" min="0" step="1"')}
     ${fld('Condições comerciais', 'condicoes', f?.condicoes, 'c12', 'maxlength="260"')}</div>${foot('Salvar fornecedor')}</form>` });
 };
 FORMS.fornecedor = async f => {
   try {
-    await operarLoja('fornecedor', { id: f.dataset.id || null, nome: f.nome.value, contato: f.contato.value,
+    await operarLoja('fornecedor', { id: f.dataset.id || null, nome: f.nome.value, contato: f.contato.value, whatsapp: f.whatsapp.value,
       prazoDias: f.prazo.value === '' ? null : Number(f.prazo.value), condicoes: f.condicoes.value }, true);
     closeAllModals(); render(); ACT.fornecedoresAbrir();
   } catch (e) { toast(e.message, 'warn'); }
@@ -129,9 +130,10 @@ ACT.fornecedorHistorico = el => {
 };
 
 function compraLinha(p, qtd = '', custo = '') {
-  return `<tr data-compra-produto="${p.id}"><td>${esc(p.nome)}</td>
-    <td><input name="qtd" aria-label="Quantidade de ${esc(p.nome)}" required type="number" min="1" max="1000000" step="1" value="${qtd}"></td>
-    <td><input name="custo" aria-label="Custo de ${esc(p.nome)}" ${entradaPrivada()} inputmode="decimal" autocomplete="off" required value="${esc(custo)}"></td>
+  const nome = esc(nomeProduto(p));
+  return `<tr data-compra-produto="${p.id}"><td>${nome}</td>
+    <td><input name="qtd" aria-label="Quantidade de ${nome}" required type="number" min="1" max="1000000" step="1" value="${qtd}"></td>
+    <td><input name="custo" aria-label="Custo de ${nome}" ${entradaPrivada()} inputmode="decimal" autocomplete="off" required value="${esc(custo)}"></td>
     <td><button class="btn sm" type="button" data-act="compraRemover">Remover</button></td></tr>`;
 }
 ACT.compraNova = el => {
@@ -140,7 +142,7 @@ ACT.compraNova = el => {
   const sugestoes = el.dataset.sugestao ? produtos.filter(p => p.estoque <= p.estoqueMin) : [];
   openModal({ title: 'Novo pedido de compra', size: 'lg', html: `<form data-form="compraNova" data-id="${idOperacao()}"><div class="modal-b">
     <div class="form-grid">${sel('Fornecedor', 'fornecedor', state.fornecedores.map(f => [f.id, f.nome]), '', 'c6')}
-    ${sel('Adicionar produto', 'produto', [['', 'Selecione…'], ...produtos.map(p => [p.id, p.nome])], '', 'c6', 'data-ch="compraAdicionar"')}</div>
+    ${sel('Adicionar produto', 'produto', [['', 'Selecione…'], ...produtos.map(p => [p.id, nomeProduto(p)])], '', 'c6', 'data-ch="compraAdicionar"')}</div>
     <div class="tbl-wrap"><table class="t"><thead><tr><th>Produto</th><th>Quantidade</th><th>Custo unitário</th><th></th></tr></thead>
       <tbody id="compra-linhas">${sugestoes.map(p => compraLinha(p, Math.max(1, p.estoqueMin * 2 - p.estoque),
         temCustoRegistrado(p) ? moneyIn(p.custo) : '')).join('')}</tbody></table></div>
@@ -170,6 +172,7 @@ FORMS.compraNova = async f => {
 ACT.compraDetalhe = el => {
   const p = state.pedidosCompra.find(pedido => pedido.id === el.dataset.id);
   if (!p) return;
+  const fornecedor = state.fornecedores.find(f => f.id === p.fornecedorId);
   const aberto = ['Aberto', 'Parcial'].includes(p.status);
   openModal({ title: 'Pedido de compra nº ' + p.numero, size: 'lg', html: `<div class="modal-b">
     <p><b>${esc(p.fornecedorNome)}</b> · ${esc(p.status)}${p.previsao ? ' · previsão ' + p.previsao.split('-').reverse().join('/') : ''}</p>
@@ -183,16 +186,37 @@ ACT.compraDetalhe = el => {
       · crédito ${valorPrivado(brl(d.credito))} · ${esc(d.status)}</small></div>
       ${d.status === 'A receber' ? `<button class="btn sm" data-act="compraBaixarCredito" data-id="${d.id}" data-pedido="${p.id}">Compensar crédito</button>` : ''}</div>`).join('')}` : ''}</div>
     <div class="modal-f"><button class="btn" data-act="compraCopiar" data-id="${p.id}">Copiar pedido</button>
+    <button class="btn" data-act="compraImprimir" data-id="${p.id}">Imprimir pedido</button>
+    ${fornecedor?.whatsapp ? `<button class="btn" data-act="compraWhats" data-id="${p.id}">Abrir no WhatsApp</button>` : ''}
     ${aberto ? `<button class="btn link-danger" data-act="compraCancelar" data-id="${p.id}">Cancelar saldo</button>
     <button class="btn primary" data-act="compraReceber" data-id="${p.id}">Registrar entrega</button>` : ''}
     ${p.entregas.length ? `<button class="btn" data-act="compraDevolver" data-id="${p.id}">Devolver ao fornecedor</button>` : ''}
     <button class="btn" data-act="closeModal">Fechar</button></div>` });
 };
+function textoPedidoCompra(p) {
+  return [`Pedido nº ${p.numero} · ${p.fornecedorNome}`,
+    p.previsao && `Previsão de entrega em ${fmtKey(p.previsao)}`,
+    `Situação: ${p.status}`, ...p.linhas.map(l => `${l.qtd} × ${l.nome}`), p.obs].filter(Boolean).join('\n');
+}
 ACT.compraCopiar = async el => {
   const p = state.pedidosCompra.find(pedido => pedido.id === el.dataset.id);
   if (!p) return;
-  const texto = [`Pedido nº ${p.numero} · ${p.fornecedorNome}`, ...p.linhas.map(l => `${l.qtd} × ${l.nome}`), p.obs].filter(Boolean).join('\n');
-  toast(await copiarTexto(texto) ? 'Pedido copiado.' : 'Não foi possível copiar.', 'ok');
+  const copiado = await copiarTexto(textoPedidoCompra(p));
+  toast(copiado ? 'Pedido copiado.' : 'Não foi possível copiar.', copiado ? 'ok' : 'warn');
+};
+ACT.compraWhats = el => {
+  const p = state.pedidosCompra.find(pedido => pedido.id === el.dataset.id);
+  const fornecedor = p && state.fornecedores.find(f => f.id === p.fornecedorId);
+  if (fornecedor?.whatsapp) whats(fornecedor.whatsapp, textoPedidoCompra(p));
+};
+ACT.compraImprimir = el => {
+  const p = state.pedidosCompra.find(pedido => pedido.id === el.dataset.id);
+  if (!p) return;
+  printHTML(`${lojaHeaderA4('PEDIDO DE COMPRA Nº ' + p.numero, 'Emitido em ' + fmtD(p.data))}
+    <div class="box"><b>${esc(p.fornecedorNome)}</b><div>${esc(p.status)}${p.previsao ? ' · Previsão de entrega em ' + esc(fmtKey(p.previsao)) : ''}</div></div>
+    <table><thead><tr><th>Produto</th><th class="r">Quantidade</th></tr></thead>
+    <tbody>${p.linhas.map(l => `<tr><td>${esc(l.nome)}</td><td class="r">${l.qtd}</td></tr>`).join('')}</tbody></table>
+    ${p.obs ? `<div class="box">${esc(p.obs)}</div>` : ''}`, 'a4');
 };
 ACT.compraCancelar = async el => {
   if (!await confirmDialog('Cancelar somente o saldo ainda não entregue?', { ok: 'Cancelar saldo' })) return;

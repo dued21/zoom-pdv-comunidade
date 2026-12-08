@@ -79,8 +79,12 @@ function salvarFornecedor(estado, corpo) {
   if (lista.some(f => f.id !== existente?.id && f.nome.toLocaleLowerCase('pt-BR') === nome.toLocaleLowerCase('pt-BR'))) {
     falha(409, 'Já existe um fornecedor com esse nome.');
   }
+  const whatsapp = corpo.whatsapp === undefined ? existente?.whatsapp || '' : texto(corpo.whatsapp, 40);
+  if (whatsapp && (!/^[\d\s()+.-]+$/.test(whatsapp) || !/^(?:55)?[1-9]\d{9,10}$/.test(whatsapp.replace(/\D/g, '')))) {
+    falha(400, 'Informe um WhatsApp com DDD ou deixe o campo vazio.');
+  }
   const registro = { id: existente?.id || randomUUID(), nome, contato: texto(corpo.contato, 120),
-    condicoes: texto(corpo.condicoes, 260), prazoDias: inteiro(corpo.prazoDias) ? corpo.prazoDias : null };
+    whatsapp, condicoes: texto(corpo.condicoes, 260), prazoDias: inteiro(corpo.prazoDias) ? corpo.prazoDias : null };
   if (existente) Object.assign(existente, registro); else lista.push(registro);
   return { registro, mudou: true };
 }
@@ -104,7 +108,8 @@ function criarPedido(estado, corpo, contexto) {
   const linhas = validarLinhas(corpo.linhas, l => {
     const p = produtoPorId(estado, l.prodId);
     if (!inteiro(l.qtd, 1) || !dinheiro(l.custo)) falha(400, 'Confira a quantidade e o custo unitário do pedido.');
-    return { prodId: p.id, nome: p.nome, qtd: l.qtd, custo: l.custo, recebido: 0 };
+    const nome = [p.nome, p.variacao?.cor, p.variacao?.tamanho, p.variacao?.capacidade].filter(Boolean).join(' · ');
+    return { prodId: p.id, nome, qtd: l.qtd, custo: l.custo, recebido: 0 };
   });
   const numero = pedidos.reduce((max, p) => Math.max(max, p.numero), 0) + 1;
   const registro = { id: corpo.id, numero, hash, fornecedorId: fornecedor.id, fornecedorNome: fornecedor.nome,
