@@ -150,7 +150,7 @@ function registrarAuditoria(estado, acao, referencia, operador, data, antes, dep
 
 function aplicarAuditoria(anterior, novo, operadorId, data) {
   // Estas coleções são alteradas somente pelo servidor, inclusive quando clientes antigos enviam o estado.
-  for (const chave of ['auditoria', 'devolucoes', 'portaisOS', 'inventarios', 'fornecedores', 'pedidosCompra']) {
+  for (const chave of ['auditoria', 'devolucoes', 'portaisOS', 'inventarios', 'fornecedores', 'pedidosCompra', 'comprovantesPix']) {
     novo[chave] = [...(anterior?.[chave] || [])];
   }
   if (!anterior) return;

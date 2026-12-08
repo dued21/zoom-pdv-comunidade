@@ -27,6 +27,7 @@ function arquivosDoEstado(state) {
   for (const o of state.os || []) for (const fase of ['entrada','saida'])
     for (const f of o.fotos?.[fase] || []) add('os-fotos', f.nome);
   for (const d of state.despesas || []) add('comprovantes', d.comprovante?.nome);
+  for (const p of state.comprovantesPix || []) add('comprovantes', p.nome);
   return [...files].sort();
 }
 function lerBanco(f, ext) {

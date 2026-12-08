@@ -116,7 +116,7 @@ function criarControle() {
 }
 const GERENCIA = ['auditoria', 'despesas', 'documentosFiscais', 'fornecedores', 'pedidosCompra', 'inventarios'];
 const ATENDIMENTO = ['clientes', 'vendas', 'caixas', 'os', 'fiado', 'orcamentos', 'diagnosticos',
-  'devolucoes', 'portaisOS', 'carrinhos'];
+  'devolucoes', 'portaisOS', 'carrinhos', 'comprovantesPix'];
 function escopoEstado(estado, operador) {
   if (!ativa(estado)) return 'livre';
   if (!operador) return 'entrada';
@@ -136,6 +136,10 @@ function camposPublicos(estado, operador) {
   }
   if (escopo === 'atendimento' || escopo === 'estoque') {
     for (const campo of GERENCIA) delete saida[campo];
+    if (escopo === 'atendimento' && Array.isArray(saida.comprovantesPix)) {
+      const proprias = new Set((estado.vendas || []).filter(v => v.userId === operador.id).map(v => v.id));
+      saida.comprovantesPix = saida.comprovantesPix.filter(p => proprias.has(p.vendaId));
+    }
     if (escopo === 'estoque') {
       for (const campo of ATENDIMENTO) delete saida[campo];
       const { pix, credito, ...config } = saida.config;

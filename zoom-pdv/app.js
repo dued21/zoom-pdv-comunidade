@@ -118,7 +118,7 @@ function seedEmpty() {
     categorias: ['Smartphones', 'Capinhas', 'Películas', 'Carregadores', 'Fones', 'Acessórios', 'Peças'],
     produtos: [], clientes: [], vendas: [], mov: [], caixas: [], os: [], fiado: [], despesas: [], orcamentos: [], diagnosticos: [],
     devolucoes: [], auditoria: [], portaisOS: [], inventarios: [], fornecedores: [], pedidosCompra: [],
-    carrinhos: [], reservasEstoque: [], unidadesSeriais: [],
+    carrinhos: [], reservasEstoque: [], unidadesSeriais: [], comprovantesPix: [],
   };
 }
 function nextId(col, s = state) { s.seq[col] = (s.seq[col] || 0) + 1; return s.seq[col]; }
@@ -3551,13 +3551,22 @@ FORMS.devolucao = async f => {
 };
 function vendaDetalhe(id) {
   const v = state.vendas.find(x => x.id === id); const c = v.clienteId ? cliById(v.clienteId) : null;
+  const controlesPix = srv.on && (isAdmin() || (v.userId === user.id && user.papel !== 'estoque'));
   openModal({ title: `Venda nº ${pad(v.num, 6)} ${v.status === 'ok' ? '' : badge('Cancelada', 'red')}`, size: 'lg', html: `<div class="modal-b">
     <p class="muted">${fmtDT(v.data)} · Atendente: ${esc((userById(v.userId) || {}).nome || '-')} · Caixa nº ${v.caixaId} · Cliente: ${esc(c ? c.nome : 'Consumidor final')}${v.osId ? ` · OS nº ${pad(v.osId, 4)}` : ''}</p>
     ${v.status === 'cancelada' ? `<div class="alert warn">Cancelada em ${fmtDT(v.canceladaEm)} por ${esc((userById(v.canceladaPor) || {}).nome || '-')}. Motivo: ${esc(v.motivo || '-')}</div>` : ''}
     <table class="t"><thead><tr><th>Item</th><th class="right">Qtd</th><th class="right">Unitário</th><th class="right">Desconto</th><th class="right">Total</th></tr></thead><tbody>
     ${v.itens.map(i => `<tr><td>${esc(i.nome)}${i.imei ? `<small>IMEI/série: ${esc(i.imei)}</small>` : ''}</td><td class="right">${i.qtd}</td><td class="right num">${brl(i.preco)}</td><td class="right num">${i.desc ? brl(i.desc) : '—'}</td><td class="right num">${brl(lineTotal(i))}</td></tr>`).join('')}
     </tbody><tfoot>${v.desconto ? `<tr><td colspan="4">Desconto na venda</td><td class="right num">−${brl(v.desconto)}</td></tr>` : ''}<tr><td colspan="4">Total</td><td class="right num">${brl(v.total)}</td></tr></tfoot></table>
-    <div class="grid g2 mt"><div class="card" style="box-shadow:none;border:1px solid var(--line)"><div class="card-h"><h3>Pagamento</h3></div>${v.pagamentos.map(p => `<div class="list-item"><div class="grow">${FORMAS[p.forma]}${p.parcelas > 1 ? ` · ${p.parcelas}x` : ''}</div><b class="num">${brl(p.valor)}</b></div>`).join('')}${v.troco ? `<div class="list-item"><div class="grow">Troco</div><b class="num">${brl(v.troco)}</b></div>` : ''}</div>
+    <div class="grid g2 mt"><div class="card" style="box-shadow:none;border:1px solid var(--line)"><div class="card-h"><h3>Pagamento</h3></div>${v.pagamentos.map((p, indice) => {
+      const anexo = controlesPix && p.forma === 'pix' ? state.comprovantesPix.find(x => x.vendaId === v.id && x.indice === indice) : null;
+      const linhaPix = p.forma === 'pix' ? `<small>${p.pixIntegrado && p.provedorId ? 'Confirmado pelo provedor' : 'Pix registrado manualmente'}${anexo ? ' · comprovante anexado' : ''}</small>` : '';
+      return `<div class="list-item"><div class="grow">${FORMAS[p.forma]}${p.parcelas > 1 ? ` · ${p.parcelas}x` : ''}${linhaPix}</div><b class="num">${brl(p.valor)}</b></div>
+      ${controlesPix && p.forma === 'pix' ? `<div class="row-flex">
+        ${anexo ? `<button class="btn sm" data-act="baixarPixComprovante" data-id="${v.id}" data-indice="${indice}">Baixar comprovante</button>` : ''}
+        ${v.status === 'ok' ? `<button class="btn sm" data-act="anexarPixComprovante" data-id="${v.id}" data-indice="${indice}">${anexo ? 'Substituir comprovante' : 'Anexar comprovante Pix'}</button>` : ''}
+      </div>` : ''}`;
+    }).join('')}${v.troco ? `<div class="list-item"><div class="grow">Troco</div><b class="num">${brl(v.troco)}</b></div>` : ''}</div>
     ${isAdmin() ? `<div class="card" style="box-shadow:none;border:1px solid var(--line)"><div class="card-h"><h3>Resultado</h3></div><div class="list-item"><div class="grow">Custo dos produtos</div><b class="num">${valorPrivado(brl(custoVenda(v)))}</b></div><div class="list-item"><div class="grow">Lucro bruto</div><b class="num pos">${valorPrivado(brl(v.total - custoVenda(v)))}</b></div><div class="list-item"><div class="grow">Margem</div><b>${valorPrivado(fmtPct(pct(v.total - custoVenda(v), v.total)))}</b></div></div>` : ''}</div>
   ${devolucoesResumo(v.id)}
   ${isAdmin() && srv.on && !v.osId ? `<div class="sect"><h3>NFC-e</h3><button class="btn" data-act="fiscalVenda" data-id="${v.id}">Conferir situação fiscal</button></div>` : ''}
@@ -3694,6 +3703,53 @@ FORMS.despesa = f => {
   save(); closeModal(); render(); toast('Conta salva', 'ok');
 };
 ACT.despPagar = el => { const d = state.despesas.find(x => x.id === +el.dataset.id); d.pago = true; d.pagoEm = nowISO(); save(); render(); toast('Conta marcada como paga', 'ok'); };
+function lerComprovante(arquivo) {
+  if (!arquivo || arquivo.size > 4 * 1024 * 1024) return Promise.reject(new Error('Escolha um arquivo de até 4 MB.'));
+  return new Promise((resolve, reject) => {
+    const leitor = new FileReader();
+    leitor.onload = () => resolve(String(leitor.result).split(',')[1]);
+    leitor.onerror = () => reject(new Error('Não foi possível ler o arquivo.'));
+    leitor.readAsDataURL(arquivo);
+  });
+}
+async function baixarComprovanteLoja(rota, dados, nome) {
+  const r = await api('/api/loja/' + rota, { method: 'POST', body: JSON.stringify({
+    bancoId: srv.bancoId, ...dados, operadorId: user.id, pin: controleAtivo() ? undefined : String(user.pin),
+  }), signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error((await r.json()).erro || 'Não foi possível baixar o comprovante.');
+  const ext = /\.(pdf|jpg|png|webp)"$/.exec(r.headers.get('content-disposition') || '')?.[1];
+  if (!ext) throw new Error('Formato de comprovante inválido.');
+  download(nome + '.' + ext, await r.blob(), 'application/octet-stream');
+}
+ACT.anexarPixComprovante = el => openModal({
+  title: 'Comprovante de Pix', size: 'sm', html: `<form data-form="pixComprovante" data-id="${+el.dataset.id}" data-indice="${+el.dataset.indice}">
+    <div class="modal-b"><label class="field">PDF ou imagem de até 4 MB
+      <input type="file" name="arquivo" accept=".pdf,.png,.jpg,.jpeg,.webp" required></label>
+      <p class="muted">O arquivo fica vinculado ao pagamento. Confira o crédito pelo extrato ou pelo provedor.</p></div>${foot('Guardar comprovante')}</form>`,
+});
+FORMS.pixComprovante = async f => {
+  const botao = $('.btn.primary', f);
+  botao.disabled = true;
+  try {
+    const vendaId = +f.dataset.id, indice = +f.dataset.indice;
+    const arquivo = await lerComprovante(f.arquivo.files[0]);
+    const { comprovante } = await operarLoja('pix/anexar', { vendaId, indice, arquivo }, true);
+    const id = String(vendaId) + ':' + indice;
+    state.comprovantesPix = state.comprovantesPix.filter(p => p.id !== id);
+    state.comprovantesPix.push({ ...comprovante, id, vendaId, indice });
+    if (f.isConnected) {
+      closeModal(); closeModal();
+      vendaDetalhe(vendaId);
+    }
+    toast('Comprovante Pix guardado.', 'ok');
+  } catch (e) { toast(e.message, 'warn'); }
+  finally { botao.disabled = false; }
+};
+ACT.baixarPixComprovante = async el => {
+  const vendaId = +el.dataset.id, indice = +el.dataset.indice;
+  try { await baixarComprovanteLoja('pix/baixar-comprovante', { vendaId, indice }, 'comprovante-pix-' + vendaId + '-' + (indice + 1)); }
+  catch (e) { toast(e.message, 'warn'); }
+};
 ACT.despesaComprovante = el => openModal({
   title: 'Comprovante da conta', size: 'sm', html: `<form data-form="despesaComprovante" data-id="${+el.dataset.id}">
     <div class="modal-b"><label class="field">PDF ou imagem de até 4 MB
@@ -3701,17 +3757,10 @@ ACT.despesaComprovante = el => openModal({
     ${foot('Guardar comprovante')}</form>`,
 });
 FORMS.despesaComprovante = async f => {
-  const arquivo = f.arquivo.files[0];
-  if (!arquivo || arquivo.size > 4 * 1024 * 1024) return toast('Escolha um arquivo de até 4 MB.', 'warn');
   const botao = $('.btn.primary', f);
   botao.disabled = true;
   try {
-    const base64 = await new Promise((resolve, reject) => {
-      const leitor = new FileReader();
-      leitor.onload = () => resolve(String(leitor.result).split(',')[1]);
-      leitor.onerror = () => reject(new Error('Não foi possível ler o arquivo.'));
-      leitor.readAsDataURL(arquivo);
-    });
+    const base64 = await lerComprovante(f.arquivo.files[0]);
     const id = +f.dataset.id;
     const { comprovante } = await operarLoja('despesas/comprovante', { despesaId: id, arquivo: base64 }, true);
     const despesa = state.despesas.find(d => d.id === id);
@@ -3725,18 +3774,9 @@ FORMS.despesaComprovante = async f => {
   finally { botao.disabled = false; }
 };
 ACT.despesaBaixarComprovante = async el => {
-  try {
-    const despesa = state.despesas.find(d => d.id === +el.dataset.id);
-    const r = await api('/api/loja/despesas/baixar-comprovante', { method: 'POST', body: JSON.stringify({
-      bancoId: srv.bancoId, despesaId: despesa.id, operadorId: user.id, pin: controleAtivo() ? undefined : String(user.pin),
-    }), signal: AbortSignal.timeout(15000) });
-    if (!r.ok) throw new Error((await r.json()).erro || 'Não foi possível baixar o comprovante.');
-    const url = URL.createObjectURL(await r.blob());
-    const a = document.createElement('a');
-    a.href = url; a.download = 'comprovante-' + despesa.id + '.' + despesa.comprovante.nome.split('.').at(-1);
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  } catch (e) { toast(e.message, 'warn'); }
+  const despesaId = +el.dataset.id;
+  try { await baixarComprovanteLoja('despesas/baixar-comprovante', { despesaId }, 'comprovante-' + despesaId); }
+  catch (e) { toast(e.message, 'warn'); }
 };
 ACT.despDel = async el => { const id = +el.dataset.id; if (await confirmDialog('Excluir esta conta?', { ok: 'Excluir', danger: true })) { state.despesas = state.despesas.filter(x => x.id !== id); save(); closeAllModals(); render(); } };
 

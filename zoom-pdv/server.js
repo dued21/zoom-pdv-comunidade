@@ -98,6 +98,32 @@ function tipoFoto(buf) {
   if (buf.length > 8 && buf.readUInt32BE(0) === 0x89504E47) return 'png';
   return null;
 }
+const TAMANHO_COMPROVANTE = 4 * 1024 * 1024;
+function guardarComprovante(base64, gravarReferencia) {
+  if (typeof base64 !== 'string') throw new operacoesLoja.ErroOperacao(400, 'Escolha um arquivo.');
+  const arquivo = Buffer.from(base64, 'base64');
+  if (!arquivo.length || arquivo.length > TAMANHO_COMPROVANTE) {
+    throw new operacoesLoja.ErroOperacao(413, 'O comprovante pode ter até 4 MB.');
+  }
+  const pdf = arquivo.subarray(0, 5).toString('ascii') === '%PDF-' && arquivo.subarray(-2048).includes(Buffer.from('%%EOF'));
+  const ext = pdf ? 'pdf' : tipoFoto(arquivo);
+  if (!ext) throw new operacoesLoja.ErroOperacao(422, 'Escolha um PDF, PNG, JPG ou WebP.');
+  const nome = crypto.randomBytes(12).toString('hex') + '.' + ext;
+  const destino = path.join(COMPROVANTES, nome);
+  const comprovante = { nome, data: new Date().toISOString() };
+  fs.writeFileSync(destino, arquivo, { flag: 'wx' });
+  try { gravarReferencia(comprovante); }
+  catch (e) { fs.unlinkSync(destino); throw e; }
+  return comprovante;
+}
+async function enviarComprovante(res, comprovante, rotulo = 'comprovante') {
+  if (!/^[a-f0-9]{24}\.(pdf|jpg|png|webp)$/.test(comprovante?.nome || '')) return enviar(res, 404, { erro: 'Comprovante não encontrado.' });
+  const arquivo = await fs.promises.readFile(path.join(COMPROVANTES, comprovante.nome)).catch(() => null);
+  if (!arquivo) return enviar(res, 404, { erro: 'Arquivo do comprovante não encontrado.' });
+  res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, no-store',
+    'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'attachment; filename="' + rotulo + '.' + comprovante.nome.split('.').at(-1) + '"' });
+  return res.end(arquivo);
+}
 // ao ligar, apaga fotos que nenhum produto usa mais (só as com mais de 2 dias, para não pegar uma recém-enviada)
 setTimeout(() => {
   try {
@@ -258,7 +284,7 @@ const PORTAL_URL = (() => {
 async function apiOperacoesLoja(req, res, rota) {
   if (req.method !== 'POST') return enviar(res, 405, { erro: 'Método inválido.' });
   let corpo;
-  const limite = rota === '/api/loja/despesas/comprovante' ? 6 * 1024 * 1024 : 32768;
+  const limite = ['/api/loja/despesas/comprovante', '/api/loja/pix/anexar'].includes(rota) ? 6 * 1024 * 1024 : 32768;
   try { corpo = JSON.parse(await lerCorpo(req, limite)); } catch { return enviar(res, 400, { erro: 'Pedido inválido.' }); }
   try {
     if (corpo?.bancoId !== cfg.bancoId) return enviar(res, 412, { erro: 'O banco mudou. Reabra o aplicativo.' });
@@ -291,6 +317,30 @@ async function apiOperacoesLoja(req, res, rota) {
       if (rota === '/api/loja/pix/listar') return enviar(res, 200, { cobrancas: servicoPix.listar(operador) });
       if (rota === '/api/loja/pix/criar') return enviar(res, 200, await servicoPix.criar(corpo, operador));
       if (rota === '/api/loja/pix/status') return enviar(res, 200, await servicoPix.status(corpo.id, operador, corpo));
+      if (rota === '/api/loja/pix/anexar' || rota === '/api/loja/pix/baixar-comprovante') {
+        const venda = db.state?.vendas?.find(v => v.id === corpo.vendaId);
+        const indice = corpo.indice;
+        if (!Number.isSafeInteger(indice) || indice < 0 || venda?.pagamentos?.[indice]?.forma !== 'pix') {
+          return enviar(res, 404, { erro: 'Pagamento Pix não encontrado.' });
+        }
+        if (operador.papel !== 'admin' && (operador.papel === 'estoque' || venda.userId !== operador.id)) {
+          return enviar(res, 403, { erro: 'Somente o operador da venda ou um administrador pode acessar este comprovante.' });
+        }
+        const id = String(venda.id) + ':' + indice;
+        const anterior = db.state.comprovantesPix?.find(p => p.id === id);
+        if (rota === '/api/loja/pix/baixar-comprovante') return enviarComprovante(res, anterior, 'comprovante-pix');
+        if (venda.status !== 'ok') return enviar(res, 422, { erro: 'O comprovante só pode ser anexado a uma venda concluída.' });
+        const comprovante = guardarComprovante(corpo.arquivo, arquivo => {
+          const novo = structuredClone(db.state);
+          const registros = (novo.comprovantesPix || []).filter(p => p.id !== id);
+          registros.push({ ...arquivo, id, vendaId: venda.id, indice });
+          novo.comprovantesPix = registros;
+          operacoesLoja.registrarAuditoria(novo, 'Comprovante de Pix', 'Venda nº ' + venda.num, operador, arquivo.data,
+            { anexado: Boolean(anterior) }, { anexado: true });
+          salvarEstado(novo);
+        });
+        return enviar(res, 200, { rev: db.rev, comprovante });
+      }
       return enviar(res, 404, { erro: 'Operação Pix não encontrada.' });
     }
     if (rota.startsWith('/api/loja/carrinhos/')) {
@@ -313,35 +363,19 @@ async function apiOperacoesLoja(req, res, rota) {
     if (rota === '/api/loja/despesas/comprovante') {
       const despesa = db.state?.despesas?.find(d => d.id === corpo.despesaId);
       if (!despesa?.pago) return enviar(res, 422, { erro: 'Marque a conta como paga antes de anexar o comprovante.' });
-      if (typeof corpo.arquivo !== 'string') return enviar(res, 400, { erro: 'Escolha um arquivo.' });
-      const arquivo = Buffer.from(corpo.arquivo, 'base64');
-      if (!arquivo.length || arquivo.length > 4 * 1024 * 1024) return enviar(res, 413, { erro: 'O comprovante pode ter até 4 MB.' });
-      const pdf = arquivo.subarray(0, 5).toString('ascii') === '%PDF-' && arquivo.subarray(-2048).includes(Buffer.from('%%EOF'));
-      const ext = pdf ? 'pdf' : tipoFoto(arquivo);
-      if (!ext) return enviar(res, 422, { erro: 'Escolha um PDF, PNG, JPG ou WebP.' });
-      const nome = crypto.randomBytes(12).toString('hex') + '.' + ext;
-      const novo = structuredClone(db.state);
-      const d = novo.despesas.find(d => d.id === despesa.id);
-      d.comprovante = { nome, data: new Date().toISOString() };
-      fs.writeFileSync(path.join(COMPROVANTES, nome), arquivo, { flag: 'wx' });
-      try {
-        operacoesLoja.registrarAuditoria(novo, 'Comprovante de despesa', d.desc, operador, d.comprovante.data,
+      const comprovante = guardarComprovante(corpo.arquivo, arquivo => {
+        const novo = structuredClone(db.state);
+        const d = novo.despesas.find(d => d.id === despesa.id);
+        d.comprovante = arquivo;
+        operacoesLoja.registrarAuditoria(novo, 'Comprovante de despesa', d.desc, operador, arquivo.data,
           { anexado: !!despesa.comprovante }, { anexado: true });
         salvarEstado(novo);
-      } catch (e) {
-        fs.unlinkSync(path.join(COMPROVANTES, nome));
-        throw e;
-      }
-      return enviar(res, 200, { rev: db.rev, comprovante: d.comprovante });
+      });
+      return enviar(res, 200, { rev: db.rev, comprovante });
     }
     if (rota === '/api/loja/despesas/baixar-comprovante') {
       const comprovante = db.state?.despesas?.find(d => d.id === corpo.despesaId)?.comprovante;
-      if (!/^[a-f0-9]{24}\.(pdf|jpg|png|webp)$/.test(comprovante?.nome || '')) return enviar(res, 404, { erro: 'Comprovante não encontrado.' });
-      const arquivo = await fs.promises.readFile(path.join(COMPROVANTES, comprovante.nome)).catch(() => null);
-      if (!arquivo) return enviar(res, 404, { erro: 'Arquivo do comprovante não encontrado.' });
-      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, no-store',
-        'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'attachment; filename="comprovante.' + comprovante.nome.split('.').at(-1) + '"' });
-      return res.end(arquivo);
+      return enviarComprovante(res, comprovante);
     }
     if (rota.startsWith('/api/loja/fiscal/')) {
       const acao = rota.split('/').pop();

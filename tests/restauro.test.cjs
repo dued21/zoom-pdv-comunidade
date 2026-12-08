@@ -14,10 +14,11 @@ test('copia todos os anexos antes de exportar e restaura o conjunto em outro ser
   const entrada = 'bb'.repeat(12) + '.png';
   const saida = 'cc'.repeat(12) + '.png';
   const comprovante = 'dd'.repeat(12) + '.pdf';
+  const comprovantePix = 'ff'.repeat(12) + '.pdf';
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+y1ioAAAAASUVORK5CYII=', 'base64');
   const pdf = Buffer.from('%PDF-1.4\n%%EOF\n');
   const anexos = new Map([['fotos/' + prod, png], ['os-fotos/' + entrada, png], ['os-fotos/' + saida, png],
-    ['comprovantes/' + comprovante, pdf]]);
+    ['comprovantes/' + comprovante, pdf], ['comprovantes/' + comprovantePix, pdf]]);
   const filhos = [];
   const chamar = (porta, rota, corpo, method = corpo === undefined ? 'GET' : 'POST') => fetch('http://127.0.0.1:' + porta + rota, {
     method, body: corpo === undefined ? undefined : JSON.stringify(corpo),
@@ -52,7 +53,9 @@ test('copia todos os anexos antes de exportar e restaura o conjunto em outro ser
       clientes: [{ id: 1, nome: 'Cliente de restauração' }],
       produtos: [{ id: 1, nome: 'Produto restaurado', foto: prod, estoque: 2 }],
       os: [{ id: 1, num: 1, status: 'Entregue', fotos: { entrada: [{ nome: entrada }], saida: [{ nome: saida }] } }],
-      despesas: [{ id: 1, desc: 'Despesa restaurada', pago: true, comprovante: { nome: comprovante } }] };
+      despesas: [{ id: 1, desc: 'Despesa restaurada', pago: true, comprovante: { nome: comprovante } }],
+      vendas: [{ id: 1, num: 1, userId: 1, status: 'ok', pagamentos: [{ forma: 'pix', valor: 5000 }], itens: [] }],
+      comprovantesPix: [{ id: '1:0', vendaId: 1, indice: 0, nome: comprovantePix }] };
     assert.equal((await chamar(origemPorta, '/api/migrar', fixture)).status, 200);
     const copia = await (await chamar(origemPorta, '/api/protecao/pasta', { pasta: externa })).json();
     assert.equal(copia.ok, true, copia.erro);
@@ -61,7 +64,7 @@ test('copia todos os anexos antes de exportar e restaura o conjunto em outro ser
     const verificavel = await (await chamar(origemPorta, '/api/protecao/restauro', {})).json();
     assert.equal(verificavel.ok, true, verificavel.erro);
     assert.equal(verificavel.fotos, 3);
-    assert.equal(verificavel.comprovantes, 1);
+    assert.equal(verificavel.comprovantes, 2);
     const { restauro } = await (await chamar(origemPorta, '/api/protecao')).json();
     const conjunto = path.join(diario, 'restauraveis', restauro.pasta);
     const dbOriginal = await fs.readFile(copia.arquivo);
@@ -89,6 +92,10 @@ test('copia todos os anexos antes de exportar e restaura o conjunto em outro ser
       { bancoId: novo.bancoId, operadorId: 1, pin: '7274', despesaId: 1 });
     assert.equal(anexo.status, 200);
     assert.deepEqual(Buffer.from(await anexo.arrayBuffer()), pdf);
+    const anexoPix = await chamar(destinoPorta, '/api/loja/pix/baixar-comprovante',
+      { bancoId: novo.bancoId, operadorId: 1, pin: '7274', vendaId: 1, indice: 0 });
+    assert.equal(anexoPix.status, 200);
+    assert.deepEqual(Buffer.from(await anexoPix.arrayBuffer()), pdf);
   } finally {
     for (const { filho } of filhos) if (filho.exitCode == null && !filho.signalCode) filho.kill();
     await Promise.all(filhos.map(({ fim }) => fim));

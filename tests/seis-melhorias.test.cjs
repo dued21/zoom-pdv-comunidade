@@ -66,7 +66,8 @@ test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeo
     const fixture = { config: { loja: { nome: 'Teste' } }, seq: {},
       users: [{ id: 1, nome: 'Admin teste', papel: 'admin', pin: '3875' },
         { id: 2, nome: 'Balcão teste', papel: 'vendedor', pin: '5832' },
-        { id: 3, nome: 'Estoque teste', papel: 'estoque', pin: '6724' }],
+        { id: 3, nome: 'Estoque teste', papel: 'estoque', pin: '6724' },
+        { id: 4, nome: 'Técnico teste', papel: 'tecnico', pin: '3296' }],
       produtos: [{ id: 1, nome: 'Cabo fictício', custo: 1000, preco: 4000, estoque: 10, barras: '7891234512344' }],
       clientes: [{ id: 1, nome: 'Cliente fictício', telefone: '11900000001' }],
       despesas: [{ id: 1, desc: 'Despesa fictícia reservada', valor: 1234 }],
@@ -183,6 +184,20 @@ test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeo
     snap.state.vendas.push(venda);
     movimentar(snap.state.produtos[0], -1);
     assert.equal((await salvar(snap, [autorizacao])).status, 200);
+    const dadosPix = { vendaId: 1, indice: 0 };
+    const arquivoPix = Buffer.from('%PDF-1.4\n%%EOF\n');
+    const anexado = await loja('pix/anexar', { ...dadosPix, arquivo: arquivoPix.toString('base64') }, vendedor);
+    assert.equal(anexado.status, 200);
+    assert.match((await anexado.json()).comprovante.nome, /^[a-f0-9]{24}\.pdf$/);
+    const baixarPix = await loja('pix/baixar-comprovante', dadosPix, vendedor);
+    assert.equal(baixarPix.status, 200);
+    assert.deepEqual(Buffer.from(await baixarPix.arrayBuffer()), arquivoPix);
+    assert.match(baixarPix.headers.get('content-disposition'), /^attachment/);
+    assert.equal((await loja('pix/anexar', { ...dadosPix, indice: 1, arquivo: arquivoPix.toString('base64') }, vendedor)).status, 404);
+    const tecnico = (await entrar(4, '3296')).sessao;
+    assert.equal((await loja('pix/baixar-comprovante', dadosPix, tecnico)).status, 403);
+    assert.deepEqual((await get('/api/estado', tecnico)).state.comprovantesPix, []);
+    assert.equal((await get('/api/estado', vendedor)).state.comprovantesPix[0].vendaId, 1);
     const persistido = await get('/api/estado');
     assert.equal(persistido.state.vendas[0].pagamentos[0].provedorId, cobranca.provedorId);
     assert.ok(!Object.hasOwn(persistido.state, 'cobrancasPix'));
