@@ -17,6 +17,8 @@ const ESTATICOS = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/index.html': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/custo-estoque.js': ['custo-estoque.js', 'text/javascript; charset=utf-8'],
+  '/gestao-ui.js': ['gestao-ui.js', 'text/javascript; charset=utf-8'],
   '/microscopio.js': ['microscopio.js', 'text/javascript; charset=utf-8'],
   '/microscopio/ao-vivo': ['microscopio-ao-vivo.html', 'text/html; charset=utf-8'],
   '/microscopio-ao-vivo.js': ['microscopio-ao-vivo.js', 'text/javascript; charset=utf-8'],
@@ -53,7 +55,7 @@ if (!cfg.chave || !cfg.bancoId) {
 // banco de dados SQLite em dados\zoom-pdv.db (traz o estado.json antigo sozinho na primeira vez)
 const db = require('./banco').criar({ dados: DADOS, backups: BACKUPS });
 const salvarEstado = (state, operacao) => db.salvar(state, operacao);
-const respostaEstado = () => `{"rev":${db.rev},"bancoId":${JSON.stringify(cfg.bancoId)},"state":${db.json || 'null'}}`;
+const respostaEstado = () => JSON.stringify({ rev: db.rev, bancoId: cfg.bancoId, state: permissoes.camposPublicos(db.state) });
 // cópia na nuvem (Google Drive / OneDrive) e início com o Windows
 // fotos dos produtos: arquivos em dados\fotos, com nome aleatório; o produto guarda só o nome do arquivo
 const FOTOS = path.join(DADOS, 'fotos');
@@ -200,6 +202,22 @@ function lerBuffer(req, limite = 80 * 1024 * 1024) {
 const lerCorpo = async (req, limite) => (await lerBuffer(req, limite)).toString('utf8');
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Private-Network': 'true' };
 const operacoesLoja = require('./operacoes-loja');
+const permissoes = require('./permissoes-loja');
+const controle = permissoes.criarControle();
+const pixIntegrado = require('./pix-integrado');
+const mercadoPago = () => {
+  const credencial = (process.env.ZOOM_MP_ACCESS_TOKEN || '').trim();
+  return credencial ? pixIntegrado.adaptadorMercadoPago(credencial) : null;
+};
+const servicoPix = pixIntegrado.criarServicoPix({ estado: () => db.state, salvar: salvarEstado, integracao: mercadoPago });
+const gestaoEstoque = require('./gestao-estoque');
+const operacoesEstoque = new Map([
+  ['/api/loja/inventario/aplicar', gestaoEstoque.contagem],
+  ['/api/loja/fornecedor', gestaoEstoque.salvarFornecedor],
+  ['/api/loja/compras/criar', gestaoEstoque.criarPedido],
+  ['/api/loja/compras/receber', gestaoEstoque.receberPedido],
+  ['/api/loja/compras/cancelar', gestaoEstoque.cancelarPedido],
+]);
 const atendimentoPublico = require('./portal-os').criarAtendimento({ estado: () => db.state, salvar: salvarEstado, lerCorpo });
 const PORTAL_LAN = LAN_MICROSCOPIO || process.env.ZOOM_PORTAL_LAN === '1';
 const PORTAL_URL = (() => {
@@ -215,8 +233,38 @@ async function apiOperacoesLoja(req, res, rota) {
   let corpo;
   try { corpo = JSON.parse(await lerCorpo(req, 32768)); } catch { return enviar(res, 400, { erro: 'Pedido inválido.' }); }
   try {
-    const operador = operacoesLoja.operadorAdmin(db.state, corpo?.operadorId, corpo?.pin);
-    if (corpo.bancoId !== cfg.bancoId) return enviar(res, 412, { erro: 'O banco mudou. Reabra o aplicativo.' });
+    if (corpo?.bancoId !== cfg.bancoId) return enviar(res, 412, { erro: 'O banco mudou. Reabra o aplicativo.' });
+    const sessao = req.headers['x-zoom-sessao'], aparelho = req.headers['x-aparelho'];
+    if (rota === '/api/loja/sessao/iniciar') return enviar(res, 200, controle.iniciar(db.state, corpo.operadorId, corpo.pin, aparelho));
+    if (rota === '/api/loja/sessao/sair') { controle.sair(sessao); return enviar(res, 200, { ok: true }); }
+    const gerenciado = permissoes.ativa(db.state);
+    const operador = gerenciado ? controle.sessao(db.state, sessao, aparelho) :
+      permissoes.encontrarOperador(db.state, corpo.operadorId, corpo.pin);
+    if (rota === '/api/loja/autorizar') return enviar(res, 200, {
+      autorizacao: controle.autorizar(db.state, operador, corpo.responsavelId, corpo.pinResponsavel, corpo.acao),
+    });
+    if (rota.startsWith('/api/loja/pix/')) {
+      if (rota === '/api/loja/pix/listar') return enviar(res, 200, { cobrancas: servicoPix.listar(operador) });
+      if (rota === '/api/loja/pix/criar') return enviar(res, 200, await servicoPix.criar(corpo, operador));
+      if (rota === '/api/loja/pix/status') return enviar(res, 200, await servicoPix.status(corpo.id, operador, corpo));
+      return enviar(res, 404, { erro: 'Operação Pix não encontrada.' });
+    }
+    const eDevolucao = /^\/api\/loja\/devolucao(?:\/(?:itens|previa))?$/.test(rota);
+    if (operador.papel !== 'admin' && !(gerenciado && eDevolucao)) {
+      return enviar(res, 403, { erro: 'Esta operação precisa de um administrador.' });
+    }
+    if (rota === '/api/loja/permissoes') {
+      const novo = structuredClone(db.state);
+      const politica = permissoes.salvarPolitica(novo, corpo, operador);
+      salvarEstado(novo);
+      return enviar(res, 200, { politica, rev: db.rev });
+    }
+    if (rota === '/api/loja/operador') {
+      const novo = structuredClone(db.state);
+      const id = permissoes.editarUsuario(novo, corpo, operador);
+      salvarEstado(novo);
+      return enviar(res, 200, { id, rev: db.rev });
+    }
     if (rota === '/api/loja/auditoria') {
       const eventos = db.state.auditoria || [];
       const pagina = Number.isSafeInteger(corpo.pagina) ? Math.max(0, corpo.pagina) : 0;
@@ -232,10 +280,30 @@ async function apiOperacoesLoja(req, res, rota) {
       return enviar(res, 200, { total, pagamentos });
     }
     const data = new Date().toISOString();
+    if (rota === '/api/loja/inventario/catalogo') {
+      return enviar(res, 200, { catalogo: gestaoEstoque.catalogoContagem(db.state), inventarios: (db.state.inventarios || []).slice(-30).reverse() });
+    }
     const novo = structuredClone(db.state);
+    const operacaoEstoque = operacoesEstoque.get(rota);
+    if (operacaoEstoque) {
+      const { registro, mudou } = operacaoEstoque(novo, corpo, { operador, data });
+      if (mudou) salvarEstado(novo);
+      return enviar(res, 200, { registro, rev: db.rev });
+    }
     if (rota === '/api/loja/devolucao') {
+      const anterior = (novo.devolucoes || []).find(d => d.id === corpo.id);
+      let prova;
+      if (!anterior) {
+        const previa = operacoesLoja.calcularDevolucao(novo, corpo.vendaId, corpo.itens);
+        prova = controle.verificar(novo, operador, { tipo: 'devolucao', ref: String(corpo.vendaId) + '/' + corpo.id,
+          valor: previa.total }, corpo.autorizacao);
+      }
       const { registro, repetido } = operacoesLoja.registrarDevolucao(novo, corpo, operador, data);
-      if (!repetido) salvarEstado(novo);
+      if (!repetido) {
+        if (prova) registro.aprovadoPor = prova.responsavel.id;
+        salvarEstado(novo);
+        controle.consumir([prova]);
+      }
       return enviar(res, 200, { registro, rev: db.rev });
     }
     if (rota === '/api/loja/os-link') {
@@ -252,6 +320,7 @@ async function apiOperacoesLoja(req, res, rota) {
     }
     return enviar(res, 404, { erro: 'Operação não encontrada.' });
   } catch (e) {
+    if (e instanceof permissoes.AprovacaoNecessaria) return enviar(res, e.status, { erro: e.message, acao: e.acao });
     if (e instanceof operacoesLoja.ErroOperacao) return enviar(res, e.status, { erro: e.message });
     console.error('Operação de loja:', e.message);
     return enviar(res, 500, { erro: 'Não foi possível registrar a operação.' });
@@ -282,7 +351,7 @@ async function api(req, res, rota) {
 
   if (rota === '/api/pix-config' && req.method === 'GET') {
     const config = db.state?.config;
-    return enviar(res, 200, { pix: config?.pix || {}, loja: { nome: config?.loja?.nome, cidade: config?.loja?.cidade } });
+    return enviar(res, 200, { pix: config?.pix || {}, loja: { nome: config?.loja?.nome, cidade: config?.loja?.cidade }, integrado: Boolean(mercadoPago()) });
   }
   if (rota === '/api/rev' && req.method === 'GET') return enviar(res, 200, { rev: db.rev });
   if (rota === '/api/estado' && req.method === 'GET') {
@@ -307,9 +376,20 @@ async function api(req, res, rota) {
     }
     if (!corpo.forcar && corpo.baseRev !== db.rev) return enviar(res, 409, respostaEstado());
     try {
-      operacoesLoja.aplicarAuditoria(db.state, corpo.state, corpo.operadorId, new Date().toISOString());
+      const ativo = permissoes.ativa(db.state);
+      const operador = ativo ? controle.sessao(db.state, req.headers['x-zoom-sessao'], req.headers['x-aparelho']) : null;
+      if (ativo && corpo.forcar && operador.papel !== 'admin') return enviar(res, 403, { erro: 'Somente um administrador pode restaurar um estado do banco.' });
+      if (!ativo && corpo.state.config) corpo.state.config.controleOperadores = db.state?.config?.controleOperadores;
+      const aprovacoes = permissoes.validarMudancas(db.state, corpo.state, operador, controle, corpo.aprovacoes);
+      const data = new Date().toISOString();
+      operacoesLoja.aplicarAuditoria(db.state, corpo.state, operador?.id ?? corpo.operadorId, data);
+      pixIntegrado.vincularPix(db.state, corpo.state);
+      for (const a of aprovacoes) operacoesLoja.registrarAuditoria(corpo.state, 'Autorização de ' + a.acao.tipo,
+        a.acao.ref, a.responsavel, data, { operador: operador.nome }, { total: a.acao.valor });
       salvarEstado(corpo.state, operacao);
+      controle.consumir(aprovacoes);
     } catch (e) {
+      if (e instanceof permissoes.AprovacaoNecessaria) return enviar(res, e.status, { erro: e.message, acao: e.acao });
       if (e instanceof operacoesLoja.ErroOperacao) return enviar(res, e.status, { erro: e.message });
       console.error('Erro ao gravar no banco:', e.message);
       return enviar(res, 500, { erro: 'gravar' });

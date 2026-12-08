@@ -1,0 +1,163 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { setTimeout: esperar } = require('node:timers/promises');
+const { saldo, custoSaida, movimentar } = require('../zoom-pdv/custo-estoque');
+const { validarProvedor } = require('../zoom-pdv/pix-integrado');
+
+test('custo usa o saldo em centavos sem perder o arredondamento', () => {
+  const p = { estoque: 10, custo: 1000 };
+  movimentar(p, 5, 2000);
+  assert.equal(p.custo, 1333);
+  assert.equal(saldo(p).total, 20000);
+  assert.equal(custoSaida(p, 5), 6667);
+  movimentar(p, -5);
+  assert.equal(saldo(p).total, 13333);
+  const unidade = custoSaida(p, 1);
+  movimentar(p, -1);
+  movimentar(p, 1, null, unidade);
+  assert.equal(saldo(p).total, 13333);
+  movimentar(p, -10);
+  movimentar(p, 3, 2000);
+  assert.equal(saldo(p).total, 6000);
+  const legado = { estoque: 2, custo: 0 };
+  movimentar(legado, 2, 500);
+  assert.equal(custoSaida(legado, 4), null);
+});
+
+test('confirmação de Pix exige valor, moeda, estado e referência corretos', () => {
+  const c = { id: 'abc', valor: 100, provedorId: '1' };
+  const resposta = { id: 1, external_reference: 'abc', payment_method_id: 'pix',
+    currency_id: 'BRL', status: 'approved', transaction_amount: 1 };
+  assert.equal(validarProvedor(c, resposta).status, 'approved');
+  for (const alteracao of [{ transaction_amount: 1.01 }, { currency_id: 'USD' }, { external_reference: 'xyz' }, { id: 2 }]) {
+    assert.throws(() => validarProvedor(c, { ...resposta, ...alteracao }), { status: 502 });
+  }
+});
+
+test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeout: 30000 }, async () => {
+  const pasta = await fs.mkdtemp(path.join(os.tmpdir(), 'zoom-seis-'));
+  const base = 'http://127.0.0.1:57391';
+  const mock = path.join(__dirname, 'mercado-pago-ficticio.cjs');
+  const processo = spawn(process.execPath, ['--require', mock, process.env.ZOOM_TEST_ENTRY || 'zoom-pdv/server.js'], {
+    env: { ...process.env, ZOOM_DADOS: pasta, ZOOM_PORTA: '57391', ZOOM_MICRO_LAN: '0',
+      ZOOM_WHATSAPP_IA: '0', ZOOM_MP_ACCESS_TOKEN: 'teste-mercado-pago', ZOOM_PORTAL_PORTA: '0' },
+    stdio: ['ignore', 'ignore', 'inherit'],
+  });
+  const terminou = once(processo, 'exit');
+  const headers = { 'content-type': 'application/json', 'x-zoom': '1', 'x-aparelho': '1234567890abcdef' };
+  function api(rota, corpo, sessao, method = 'POST') {
+    return fetch(base + rota, { method, headers: { ...headers, ...(sessao ? { 'x-zoom-sessao': sessao } : {}) },
+      body: corpo === undefined ? undefined : JSON.stringify(corpo), signal: AbortSignal.timeout(4000) });
+  }
+  const get = rota => api(rota, undefined, undefined, 'GET').then(r => r.json());
+  try {
+    let ping;
+    for (let i = 0; i < 35 && !ping; i++) {
+      assert.equal(processo.exitCode, null);
+      try { ping = await get('/api/ping'); } catch { await esperar(70); }
+    }
+    assert.equal(ping?.app, 'zoom-pdv');
+    const fixture = { config: { loja: { nome: 'Teste' } }, seq: {},
+      users: [{ id: 1, nome: 'Admin teste', papel: 'admin', pin: '3875' },
+        { id: 2, nome: 'Balcão teste', papel: 'vendedor', pin: '5832' }],
+      produtos: [{ id: 1, nome: 'Cabo fictício', custo: 1000, preco: 4000, estoque: 10, barras: '7891234512344' }],
+      vendas: [], mov: [], caixas: [{ id: 1, status: 'aberto', abertura: new Date().toISOString(), movs: [] }] };
+    assert.equal((await api('/api/migrar', fixture)).status, 200);
+    let snap = await get('/api/estado');
+    const bancoId = snap.bancoId;
+    const admin = { bancoId, operadorId: 1, pin: '3875' };
+    const loja = (rota, c, sessao, credencial = admin) => api('/api/loja/' + rota, { ...credencial, ...c }, sessao);
+    const entrar = (operadorId, pin) => loja('sessao/iniciar', { operadorId, pin }).then(r => r.json());
+    const fornecedor = (await loja('fornecedor', { nome: 'Distribuidora exemplo' }).then(r => r.json())).registro;
+    const pedidoId = '01'.repeat(16);
+    assert.equal((await loja('compras/criar', { id: pedidoId, fornecedorId: fornecedor.id, linhas: [{ prodId: 1, qtd: 10, custo: 2000 }] })).status, 200);
+    const entrega = { id: '02'.repeat(16), pedidoId, linhas: [{ prodId: 1, qtd: 5, custo: 2000 }], nota: 'NF fictícia' };
+    assert.equal((await loja('compras/receber', entrega)).status, 200);
+    assert.equal((await loja('compras/receber', entrega)).status, 200);
+    assert.equal((await loja('compras/receber', { ...entrega, id: '09'.repeat(16), linhas: [{ prodId: 1, qtd: 6, custo: 2000 }] })).status, 409);
+    snap = await get('/api/estado');
+    assert.equal(snap.state.produtos[0].estoque, 15);
+    assert.equal(snap.state.produtos[0].valorEstoque.total, 20000);
+    assert.equal(snap.state.pedidosCompra[0].status, 'Parcial');
+    assert.equal(snap.state.pedidosCompra[0].entregas.length, 1);
+    const catalogo = (await loja('inventario/catalogo', {}).then(r => r.json())).catalogo;
+    const contagem = { id: '03'.repeat(16), linhas: [{ prodId: 1, esperado: 15, contado: 14,
+      movimento: catalogo[0].movimento }], obs: 'Contagem fictícia' };
+    assert.equal((await loja('inventario/aplicar', contagem)).status, 200);
+    assert.equal((await loja('inventario/aplicar', { ...contagem, id: '04'.repeat(16) })).status, 409);
+    const final = await loja('compras/receber', { ...entrega, id: '05'.repeat(16) }).then(r => r.json());
+    assert.equal(final.registro.status, 'Recebido');
+    assert.equal(final.registro.linhas[0].recebido, 10);
+
+    const regra = { preco: false, estoque: false, cancelar: false, desconto: 100, devolucao: 500 };
+    assert.equal((await loja('permissoes', { ativo: true, regras: { vendedor: regra,
+      tecnico: { ...regra, desconto: 0 }, estoque: { ...regra, estoque: true } } })).status, 200);
+    snap = await get('/api/estado');
+    assert.ok(snap.state.users.every(u => !Object.hasOwn(u, 'pin')));
+    const vendedor = (await entrar(2, '5832')).sessao;
+    assert.ok(vendedor);
+    const id = '06'.repeat(16), checkoutId = '07'.repeat(16);
+    const itens = [{ prodId: 1, nome: 'Cabo fictício', qtd: 1, preco: 4000, custo: 1600, desc: 0 }];
+    const cobranca = await loja('pix/criar', { id, checkoutId, itens, total: 3500, valor: 3500,
+      email: 'teste@example.invalid', documento: '11122233396', tipoDocumento: 'CPF' }, vendedor).then(r => r.json());
+    assert.equal(cobranca.status, 'pending');
+    assert.equal((await loja('pix/criar', { id: 'a0'.repeat(16), checkoutId, itens, total: 3500, valor: 3500,
+      email: 'teste@example.invalid', documento: '11122233396', tipoDocumento: 'CPF' }, vendedor)).status, 409);
+    const salvar = (atual, aprovacoes = [], sessao = vendedor) =>
+      api('/api/estado', { bancoId, baseRev: atual.rev, state: atual.state, aprovacoes }, sessao, 'PUT');
+    const venda = { id: 1, num: 1, userId: 2, status: 'ok', caixaId: 1, data: new Date().toISOString(), checkoutId,
+      itens, subtotal: 4000, descItens: 0, desconto: 500, total: 3500, pagamentos: [{ forma: 'pix', valor: 3500, pixIntegrado: id }] };
+    snap = await get('/api/estado');
+    snap.state.vendas.push(venda);
+    snap.state.produtos[0].estoque--;
+    const bloqueio = await salvar(snap);
+    assert.equal(bloqueio.status, 428);
+    const { acao } = await bloqueio.json();
+    assert.deepEqual(acao, { tipo: 'desconto', ref: checkoutId, valor: 500 });
+    assert.equal((await loja('autorizar', { acao, responsavelId: 1, pinResponsavel: '0000' }, vendedor)).status, 403);
+    const { autorizacao } = await loja('autorizar', { acao, responsavelId: 1, pinResponsavel: '3875' }, vendedor).then(r => r.json());
+    assert.equal((await salvar(snap, [autorizacao])).status, 422);
+    await esperar(4200);
+    assert.equal((await loja('pix/status', { id, itens, total: 3500 }, vendedor).then(r => r.json())).status, 'approved');
+    snap = await get('/api/estado');
+    snap.state.vendas.push(venda);
+    movimentar(snap.state.produtos[0], -1);
+    assert.equal((await salvar(snap, [autorizacao])).status, 200);
+    const persistido = await get('/api/estado');
+    assert.equal(persistido.state.vendas[0].pagamentos[0].provedorId, cobranca.provedorId);
+    assert.ok(!Object.hasOwn(persistido.state, 'cobrancasPix'));
+    assert.ok(persistido.state.auditoria.some(a => a.acao === 'Autorização de desconto' && a.operador === 'Admin teste'));
+
+    const duplicada = structuredClone(venda);
+    Object.assign(duplicada, { id: 2, num: 2 });
+    persistido.state.vendas.push(duplicada);
+    movimentar(persistido.state.produtos[0], -1);
+    const repetir = await salvar(persistido, [autorizacao]);
+    assert.equal(repetir.status, 428);
+    const outro = await loja('autorizar', { acao, responsavelId: 1, pinResponsavel: '3875' }, vendedor).then(r => r.json());
+    assert.equal((await salvar(persistido, [outro.autorizacao])).status, 422);
+    assert.equal((await api('/api/estado', { bancoId, baseRev: persistido.rev, state: persistido.state }, null, 'PUT')).status, 401);
+    const itensDevolvidos = [{ indice: 0, qtd: 1, repor: true }];
+    const previa = await loja('devolucao/previa', { vendaId: 1, itens: itensDevolvidos }, vendedor).then(r => r.json());
+    const retorno = { id: '18'.repeat(16), vendaId: 1, itens: itensDevolvidos, motivo: 'Devolução de teste',
+      totalConfirmado: previa.total, formasConfirmadas: previa.pagamentos };
+    const bloqueioRetorno = await loja('devolucao', retorno, vendedor);
+    assert.equal(bloqueioRetorno.status, 428);
+    const { autorizacao: liberarRetorno } = await loja('autorizar', { acao: (await bloqueioRetorno.json()).acao,
+      responsavelId: 1, pinResponsavel: '3875' }, vendedor).then(r => r.json());
+    assert.equal((await loja('devolucao', { ...retorno, autorizacao: liberarRetorno }, vendedor)).status, 200);
+    assert.equal((await loja('devolucao', retorno, vendedor)).status, 200);
+    const depoisDoRetorno = await get('/api/estado');
+    assert.equal(depoisDoRetorno.state.devolucoes.length, 1);
+    assert.equal(depoisDoRetorno.state.devolucoes[0].aprovadoPor, 1);
+  } finally {
+    if (processo.exitCode === null && !processo.signalCode) processo.kill();
+    await terminou;
+    await fs.rm(pasta, { recursive: true, force: true });
+  }
+});

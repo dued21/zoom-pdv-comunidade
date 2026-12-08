@@ -94,6 +94,7 @@ const logoMark = () => `<span class="logo-mark"><svg viewBox="0 0 32 32"><path d
 let state = null;
 let user = null;
 let view = 'dashboard';
+const nomePerfil = papel => ({ admin: 'Administrador', vendedor: 'Vendedor', tecnico: 'Técnico', estoque: 'Estoque' })[papel] || 'Operador';
 
 function seedEmpty() {
   return {
@@ -115,7 +116,7 @@ function seedEmpty() {
     users: [],
     categorias: ['Smartphones', 'Capinhas', 'Películas', 'Carregadores', 'Fones', 'Acessórios', 'Peças'],
     produtos: [], clientes: [], vendas: [], mov: [], caixas: [], os: [], fiado: [], despesas: [], orcamentos: [], diagnosticos: [],
-    devolucoes: [], auditoria: [], portaisOS: [],
+    devolucoes: [], auditoria: [], portaisOS: [], inventarios: [], fornecedores: [], pedidosCompra: [],
   };
 }
 function nextId(col, s = state) { s.seq[col] = (s.seq[col] || 0) + 1; return s.seq[col]; }
@@ -150,6 +151,7 @@ function save(opt) {
   if (srv.on) {
     srv.operadorId = user?.id;
     srv.pendente = true; srv.edicao++;
+    anotarSincronizacao(opt?.evento || rotuloSincronizacao(view));
     if (opt?.substituir) srv.forcar = srv.edicao;
     srvCache();
   }
@@ -198,6 +200,84 @@ async function load() {
 const SRV_PORTA = 5270;
 const srv = { on: false, local: false, chave: '', bancoId: null, rev: 0, base: null, enviando: false, consultando: false,
   pendente: false, forcar: 0, edicao: 0, envio: null, status: 'ok', renderPendente: false, retry: null, espera: 1000, cacheOk: true };
+let filaSincronizacao = [];
+let autorizacoesPendentes = [];
+let sessaoOperador = '';
+try { sessaoOperador = sessionStorage.getItem('zoom-pdv-sessao') || ''; } catch { }
+const controleAtivo = () => state?.config?.controleOperadores?.ativo === true;
+const regraOperador = () => state?.config?.controleOperadores?.regras?.[user?.papel] || {};
+const tituloAcao = acao => ({ preco: 'Alteração de preço ou custo', estoque: 'Ajuste de estoque', desconto: 'Desconto em venda',
+  devolucao: 'Devolução acima do limite', cancelamento: 'Cancelamento de venda' })[acao.tipo] || 'Autorização';
+function guardarSessao(valor) {
+  sessaoOperador = valor;
+  try { if (valor) sessionStorage.setItem('zoom-pdv-sessao', valor); else sessionStorage.removeItem('zoom-pdv-sessao'); } catch { }
+}
+async function abrirSessaoOperador(id, pin) {
+  const r = await api('/api/loja/sessao/iniciar', { method: 'POST',
+    body: JSON.stringify({ bancoId: srv.bancoId, operadorId: id, pin }), signal: AbortSignal.timeout(6000) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.erro || 'Não foi possível entrar.');
+  guardarSessao(j.sessao);
+}
+function acaoPermitidaLocal(acao) {
+  if (!controleAtivo() || isAdmin()) return true;
+  const r = regraOperador();
+  if (acao.tipo === 'preco') return r.preco === true;
+  if (acao.tipo === 'estoque') return r.estoque === true;
+  if (acao.tipo === 'cancelamento') return r.cancelar === true;
+  return acao.valor <= (r[acao.tipo] || 0);
+}
+function pedirAutorizacao(acao) {
+  return new Promise(resolve => {
+    const admins = state.users.filter(u => u.ativo !== false && u.papel === 'admin');
+    let resolvido = false;
+    openModal({ title: tituloAcao(acao), size: 'sm', html: `<form data-form="aprovarOperacao"><div class="modal-b">
+      <p>Um responsável precisa confirmar esta operação.${['desconto','devolucao','cancelamento'].includes(acao.tipo) ? ' Valor: ' + brl(acao.valor) + '.' : ''}</p>
+      ${sel('Responsável', 'responsavel', admins.map(u => [u.id, u.nome]), '', 'c12')}
+      ${fld('PIN do responsável', 'pin', '', 'c12', 'type="password" required inputmode="numeric" maxlength="8" autocomplete="off" autofocus')}
+      </div>${foot('Autorizar')}</form>`,
+      onOpen: bg => {
+        const form = $('form', bg);
+        form.acao = acao;
+        form.resolver = prova => { resolvido = true; resolve(prova); };
+      },
+      onClose: () => { if (!resolvido) resolve(null); },
+    });
+  });
+}
+async function prepararAutorizacao(acao) {
+  if (acaoPermitidaLocal(acao)) return true;
+  if (autorizacoesPendentes.some(p => jeq(p.acao, acao))) return true;
+  const prova = await pedirAutorizacao(acao);
+  if (!prova) return false;
+  autorizacoesPendentes.push({ acao, id: prova });
+  return true;
+}
+const rotuloSincronizacao = pagina => ({
+  pdv: 'Movimentação no caixa', caixa: 'Caixa', os: 'Ordem de serviço', produtos: 'Cadastro de produto',
+  estoque: 'Movimentação de estoque', vendas: 'Alteração em venda', clientes: 'Cadastro de cliente',
+  financeiro: 'Alteração financeira', config: 'Configuração da loja', orcamentos: 'Orçamento',
+})[pagina] || 'Alteração no PDV';
+function anotarSincronizacao(rotulo, status = 'pendente', rev = null) {
+  filaSincronizacao.push({ id: idOperacao(), edicao: srv.edicao, data: nowISO(), rotulo, status, rev });
+  if (status === 'confirmada') limitarHistoricoSincronizacao();
+}
+function marcarSincronizacao(edicao, status, rev = null) {
+  for (const item of filaSincronizacao) {
+    if (item.edicao > edicao || ['confirmada', 'revisar-confirmada'].includes(item.status)) continue;
+    if (status === 'confirmada' && item.conflito) item.status = 'revisar-confirmada';
+    else item.status = status;
+    item.rev = rev;
+  }
+  limitarHistoricoSincronizacao();
+}
+function limitarHistoricoSincronizacao() {
+  const concluidas = filaSincronizacao.filter(i => i.status === 'confirmada');
+  if (concluidas.length > 100) {
+    const antigas = new Set(concluidas.slice(0, -100).map(i => i.id));
+    filaSincronizacao = filaSincronizacao.filter(i => !antigas.has(i.id));
+  }
+}
 const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { } };
 const aparelhoId = lsGet('zoom-pdv-aparelho') || (() => { const id = uid() + uid(); lsSet('zoom-pdv-aparelho', id); return id; })();
@@ -216,6 +296,7 @@ function srvPegarChave() {
 function api(p, opt = {}) {
   const h = { 'x-chave': srv.chave, 'x-aparelho': aparelhoId, 'x-usuario': encodeURIComponent(user ? user.nome : ''), 'x-zoom': '1' };
   if (opt.body) h['content-type'] = opt.tipo || 'application/json';
+  if (sessaoOperador) h['x-zoom-sessao'] = sessaoOperador;
   return fetch(p, { cache: 'no-store', ...opt, headers: { ...h, ...opt.headers } });
 }
 async function srvCache() {
@@ -223,10 +304,11 @@ async function srvCache() {
     const pendente = srv.pendente;
     const dados = { bancoId: srv.bancoId, local: srv.local, rev: srv.rev, state };
     const json = JSON.stringify(pendente ? { ...dados, base: srv.base, pendente, edicao: srv.edicao, forcar: srv.forcar,
-      envio: srv.envio, operadorId: srv.operadorId } : dados);
+      envio: srv.envio, operadorId: srv.operadorId, autorizacoesPendentes } : dados);
     const db = await idb();
     await new Promise((resolve, reject) => {
       const tx = db.transaction('kv', 'readwrite'), kv = tx.objectStore('kv');
+      kv.put(JSON.stringify(filaSincronizacao), 'fila-' + srvCacheKey);
       if (pendente) kv.put(json, srvCacheKey);
       else {
         kv.delete(srvCacheKey);
@@ -346,7 +428,27 @@ function mergeEstado(base, mine, theirs, avisar = false) {
       m.saldo = saldo; saldos.set(m.prodId, saldo - m.qtd);
     }
   }
-  if (avisar && ctx.conflitos) toast('Houve edições no mesmo campo em dois aparelhos. A edição deste dispositivo foi mantida.', 'warn');
+  const produtosBase = new Map((base?.produtos || []).map(p => [p.id, p]));
+  const produtosRemotos = new Map((theirs.produtos || []).map(p => [p.id, p]));
+  const novosPorProduto = new Map();
+  for (const m of out.mov || []) {
+    if (!ctx.novosMovimentos.has(m)) continue;
+    const lista = novosPorProduto.get(m.prodId) || [];
+    lista.push(m); novosPorProduto.set(m.prodId, lista);
+  }
+  for (const p of out.produtos || []) {
+    const origem = produtosBase.get(p.id), remoto = produtosRemotos.get(p.id), movimentos = novosPorProduto.get(p.id);
+    if (!origem || !remoto || !movimentos || jeq(origem, remoto)) continue;
+    const ajuste = { ...remoto };
+    if (ajuste.estoque + sum(movimentos, m => m.qtd) !== p.estoque) continue;
+    for (const m of movimentos) custoEstoque.movimentar(ajuste, m.qtd, m.custoUnitarioEntrada, m.custoTotalEntrada);
+    p.custo = ajuste.custo; p.custoInformado = ajuste.custoInformado;
+    if (ajuste.valorEstoque) p.valorEstoque = ajuste.valorEstoque; else delete p.valorEstoque;
+  }
+  if (avisar && (ctx.conflitos || Object.keys(ctx.remap).length)) {
+    for (const item of filaSincronizacao.filter(i => i.status === 'pendente' || i.status === 'revisar')) item.conflito = true;
+  }
+  if (avisar && ctx.conflitos) toast('Houve edições no mesmo campo em dois aparelhos. Confira o histórico de sincronização.', 'warn');
   if (avisar && Object.keys(ctx.remap).length) toast('A numeração de registros novos foi ajustada ao sincronizar. Confira o número antes de imprimir.', 'warn');
   return out;
 }
@@ -361,17 +463,30 @@ function srvLer(versao) {
   return api('/api/estado', { headers, signal: AbortSignal.timeout(15000) });
 }
 async function operarLoja(rota, dados = {}, atualizar = false) {
-  if (!srv.on || !isAdmin()) throw new Error('Entre como administrador no servidor da loja.');
-  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await persist(); }
-  for (let i = 0; i < 25 && (srv.pendente || srv.enviando); i++) {
-    await new Promise(resolve => setTimeout(resolve, 120));
+  if (!srv.on || !user) throw new Error('Entre no servidor da loja.');
+  if (!['autorizar', 'pix/listar', 'pix/status'].includes(rota)) {
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await persist(); }
+    for (let i = 0; i < 25 && (srv.pendente || srv.enviando); i++) {
+      await new Promise(resolve => setTimeout(resolve, 120));
+    }
+    if (srv.pendente || srv.enviando) throw new Error('Aguarde o servidor salvar as alterações e tente novamente.');
   }
-  if (srv.pendente || srv.enviando) throw new Error('Aguarde o servidor salvar as alterações e tente novamente.');
   const r = await api('/api/loja/' + rota, { method: 'POST', body: JSON.stringify({
-    ...dados, bancoId: srv.bancoId, operadorId: user.id, pin: String(user.pin),
+    ...dados, bancoId: srv.bancoId, operadorId: user.id, pin: controleAtivo() ? undefined : String(user.pin),
   }), signal: AbortSignal.timeout(15000) });
   const resposta = await r.json();
-  if (!r.ok) throw new Error(resposta.erro || 'Não foi possível concluir a operação.');
+  if (!r.ok) {
+    const erro = new Error(resposta.erro || 'Não foi possível concluir a operação.');
+    erro.acao = resposta.acao;
+    throw erro;
+  }
+  if (atualizar && Number.isSafeInteger(resposta.rev)) {
+    const rotulo = ({ devolucao: 'Devolução ou troca', 'inventario/aplicar': 'Contagem de inventário',
+      'compras/criar': 'Pedido de compra', 'compras/receber': 'Recebimento de compra', 'compras/cancelar': 'Cancelamento de pedido',
+      fornecedor: 'Cadastro de fornecedor', 'os-link': 'Link da assistência', 'os-link/revogar': 'Revogação de link' })[rota];
+    if (rotulo) anotarSincronizacao(rotulo, 'confirmada', resposta.rev);
+    srvCache();
+  }
   if (atualizar && !srv.pendente && !srv.enviando) {
     const edicao = srv.edicao;
     try {
@@ -396,12 +511,13 @@ async function srvPush() {
   if (!srv.envio) srv.envio = {
     id: idOperacao(), json: JSON.stringify(state), edicao: srv.edicao, forcar: srv.forcar,
     rev: srv.rev, bancoId: srv.bancoId, operadorId: srv.operadorId ?? user?.id,
+    aprovacoes: autorizacoesPendentes.map(p => p.id),
   };
   const envio = srv.envio;
   await srvCache();
   try {
-    const { id, json, rev, bancoId, forcar, operadorId } = envio;
-    const dados = JSON.stringify({ operacao: id, baseRev: rev, bancoId, forcar: !!forcar, operadorId });
+    const { id, json, rev, bancoId, forcar, operadorId, aprovacoes } = envio;
+    const dados = JSON.stringify({ operacao: id, baseRev: rev, bancoId, forcar: !!forcar, operadorId, aprovacoes });
     const r = await api('/api/estado', { method: 'PUT', body: dados.slice(0, -1) + ',"state":' + json + '}', signal: AbortSignal.timeout(30000) });
     if (r.status === 409) {
       const j = await r.json();
@@ -414,6 +530,11 @@ async function srvPush() {
       }
     } else if (r.status === 401 || r.status === 403) srv.status = 'negado';
     else if (r.status === 412) srv.status = 'outroBanco';
+    else if (r.status === 428) {
+      srv.acaoPendente = (await r.json()).acao;
+      srv.envio = null; srv.status = 'erro';
+      autorizacoesPendentes = autorizacoesPendentes.filter(p => !jeq(p.acao, srv.acaoPendente));
+    }
     else if ([400, 413, 422].includes(r.status)) srv.status = 'erro';
     else if (r.ok) {
       const j = await r.json();
@@ -422,6 +543,9 @@ async function srvPush() {
       srv.envio = null;
       if (srv.forcar === forcar) srv.forcar = 0;
       srv.pendente = srv.edicao !== envio.edicao;
+      autorizacoesPendentes = autorizacoesPendentes.filter(p => !(aprovacoes || []).includes(p.id));
+      srv.acaoPendente = null;
+      marcarSincronizacao(envio.edicao, 'confirmada', j.rev);
       if (!srv.pendente) saveStatus = 'salvo';
       else if (!saveTimer) srvReagendar(0);
     } else throw new Error('HTTP ' + r.status);
@@ -429,6 +553,7 @@ async function srvPush() {
     srv.status = 'offline';
     srvReagendar(); srv.espera = Math.min(srv.espera * 2, 30000);
   }
+  if (['negado', 'erro', 'outroBanco'].includes(srv.status)) marcarSincronizacao(envio.edicao, 'revisar');
   await srvCache();
   srv.enviando = false;
   if (srv.pendente && !saveTimer && !srv.retry && srv.status === 'ok') srvReagendar(0);
@@ -514,11 +639,13 @@ async function srvConectar() {
     srv.on = true; srv.local = !!cache.local; srv.status = 'offline';
   }
   const recuperar = cache?.state && (cache.pendente || !sj);
+  try { filaSincronizacao = JSON.parse(await idbGet('fila-' + srvCacheKey) || '[]'); } catch { filaSincronizacao = []; }
   if (recuperar) {
     state = migrate(cache.state);
     srv.rev = cache.rev; srv.bancoId = cache.bancoId || sj?.bancoId || null;
     srv.base = cache.base || (cache.pendente ? null : JSON.stringify(state));
     srv.pendente = !!cache.pendente; srv.envio = cache.envio || null; srv.operadorId = cache.operadorId;
+    autorizacoesPendentes = Array.isArray(cache.autorizacoesPendentes) ? cache.autorizacoesPendentes : [];
     srv.edicao = cache.edicao || 0; srv.forcar = cache.forcar || 0;
     if (sj && ((cache.bancoId && cache.bancoId !== sj.bancoId) || srv.rev > sj.rev)) srv.status = 'outroBanco';
     else if (sj && !srv.envio && srv.rev !== sj.rev && !srv.forcar) {
@@ -611,18 +738,20 @@ const saldoFiado = id => sum(state.fiado.filter(f => f.clienteId === id), f => f
 const vendasNoPeriodo = (de, ate) => state.vendas.filter(v => { if (v.status !== 'ok') return false; const k = dayKey(v.data); return k >= de && k <= ate; });
 const devolucoesNoPeriodo = (de, ate) => state.devolucoes.filter(d => { const k = dayKey(d.data); return k >= de && k <= ate; });
 const faturamentoNoPeriodo = (de, ate) => sum(vendasNoPeriodo(de, ate), v => v.total) - sum(devolucoesNoPeriodo(de, ate), d => d.total);
-const custoDevolvido = d => sum(d.itens, i => i.repor ? i.custo * i.qtd : 0);
+const custoLinha = i => Number.isSafeInteger(i.custoTotal) ? i.custoTotal : (i.custo || 0) * i.qtd;
+const custoDevolvido = d => sum(d.itens, i => i.repor ? custoLinha(i) : 0);
 const temCustoRegistrado = i => Number.isSafeInteger(i.custo) &&
   (i.custo > 0 || (i.custo === 0 && i.custoInformado === true));
-const custoVenda = v => sum(v.itens, i => (i.custo || 0) * i.qtd);
+const custoVenda = v => sum(v.itens, custoLinha);
 function metricas(vs, devolucoes = []) {
   const vendas = sum(vs, v => v.total), fat = vendas - sum(devolucoes, d => d.total);
   const custo = sum(vs, custoVenda) - sum(devolucoes, custoDevolvido), n = vs.length;
   return { fat, n, ticket: n ? vendas / n : 0, custo, lucro: fat - custo, margem: pct(fat - custo, fat) };
 }
-function addMov(p, tipo, delta, obs = '', ref = '') {
-  p.estoque += delta;
-  state.mov.push({ id: nextId('mov'), data: nowISO(), prodId: p.id, nome: p.nome, tipo, qtd: delta, saldo: p.estoque, obs, ref, userId: user ? user.id : null });
+function addMov(p, tipo, delta, obs = '', ref = '', custoUnitarioEntrada = null, custoTotalEntrada = null) {
+  custoEstoque.movimentar(p, delta, custoUnitarioEntrada, custoTotalEntrada);
+  state.mov.push({ id: nextId('mov'), data: nowISO(), prodId: p.id, nome: p.nome, tipo, qtd: delta, saldo: p.estoque,
+    obs, ref, userId: user ? user.id : null, custoUnitarioEntrada, custoTotalEntrada });
 }
 function catStyle(name) { let h = 0; for (const ch of String(name)) h = (h * 31 + ch.charCodeAt(0)) % 360; return `background:hsl(${h} 80% 95%);color:hsl(${h} 55% 32%)`; }
 const badge = (t, cor = 'gray') => `<span class="badge b-${cor}">${esc(t)}</span>`;
@@ -790,6 +919,7 @@ const NAV = [
   { id: 'garantias', label: 'Garantias', icon: 'shield' },
   { id: 'produtos', label: 'Produtos', icon: 'box' },
   { id: 'estoque', label: 'Estoque', icon: 'layers' },
+  { id: 'compras', label: 'Compras', icon: 'box', admin: true },
   { id: 'clientes', label: 'Clientes', icon: 'users' },
   { id: 'vendas', label: 'Vendas', icon: 'receipt' },
   { id: 'financeiro', label: 'Financeiro', icon: 'money', admin: true },
@@ -810,11 +940,11 @@ function render() {
     <div class="brand">${logoMark()}<div><b>${esc(state.config.loja.nome)}</b><small>Sistema PDV</small></div></div>
     ${NAV.filter(n => !n.admin || isAdmin()).map(n => `<button class="nav ${view === n.id ? 'on' : ''}" data-act="nav" data-v="${n.id}">${icon(n.icon)}<span>${n.label}</span>${n.id === 'os' && nOs ? `<em class="cnt">${nOs}</em>` : ''}</button>`).join('')}
     <button class="nav" data-act="abrirWhatsIA" title="Abre o painel do atendimento com IA no WhatsApp">${icon('chat')}<span>WhatsApp IA</span></button>
-    <div class="side-foot"><div class="me"><span class="avatar">${esc(initials(user.nome))}</span><div><b>${esc(user.nome)}</b><small>${user.papel === 'admin' ? 'Administrador' : 'Vendedor'}</small></div></div>
+    <div class="side-foot"><div class="me"><span class="avatar">${esc(initials(user.nome))}</span><div><b>${esc(user.nome)}</b><small>${nomePerfil(user.papel)}</small></div></div>
     <button class="nav" data-act="logout">${icon('logout')}<span>Trocar operador</span></button></div>
   </aside>
   <main class="main"><header class="top"><h1>${V.title}</h1><div class="sp"></div>
-    <span id="save-ind"></span>
+    <span id="save-ind"></span>${srv.on ? '<button class="btn sm" data-act="syncPainel">Sincronização</button>' : ''}
     <button class="pill ${cx ? 'ok' : ''}" data-act="nav" data-v="caixa"><i class="dot"></i>${cx ? 'Caixa aberto' : 'Caixa fechado'}</button>
     <span class="clock" id="clock"></span>
     ${isAdmin() ? `<button class="btn sm" data-act="toggleFinanceiro" aria-pressed="${verFinanceiro()}" title="A exibição dura até um minuto e é encerrada ao sair da janela">${textoFinanceiro()}</button>` : ''}
@@ -829,6 +959,7 @@ VIEWS.microscopio = { title: 'Microscópio', render: microscopio.render, mount: 
 VIEWS.reparos = { title: 'Central de reparos', render: reparos.render, mount: reparos.montar };
 VIEWS['reparos-iphone'] = { title: 'Acervo iPhone', render: reparosIphone.render, mount: reparosIphone.montar };
 function updateSaveInd() {
+  if (typeof atualizarPainelSincronizacao === 'function') atualizarPainelSincronizacao();
   const el = $('#save-ind'); if (!el) return;
   if (srv.on) {
     if (srv.status === 'negado') { el.innerHTML = '<span class="pill warn">Acesso negado. Use o link ou QR code novo.</span>'; return; }
@@ -863,7 +994,14 @@ ACT.abrirWhatsIA = () => {
   });
 };
 ACT.toggleFinanceiro = () => definirFinanceiroVisivel(!verFinanceiro());
-ACT.logout = () => { definirFinanceiroVisivel(false); user = null; try { sessionStorage.removeItem('zoom-pdv-user'); } catch (e) { } closeAllModals(); render(); };
+ACT.logout = () => {
+  definirFinanceiroVisivel(false);
+  if (srv.on && sessaoOperador && !srv.pendente) api('/api/loja/sessao/sair', { method: 'POST',
+    body: JSON.stringify({ bancoId: srv.bancoId }) }).catch(() => {});
+  guardarSessao(''); user = null;
+  try { sessionStorage.removeItem('zoom-pdv-user'); } catch (e) { }
+  closeAllModals(); render();
+};
 ACT.ajuda = () => openModal({
   title: 'Atalhos de teclado', size: 'sm', html: `<div class="modal-b kbd-list">
   <div><span>Ir para a tela de venda</span><kbd>F10</kbd></div>
@@ -883,7 +1021,7 @@ function loginView() {
   const users = state.users.filter(u => u.ativo !== false);
   if (!users.some(u => u.id === loginSel)) loginSel = users[0] ? users[0].id : null;
   return `<div class="login"><div class="login-card">${logoMark()}<h1>${esc(state.config.loja.nome)}</h1><p class="muted">Selecione o operador e digite o PIN</p>
-    <div class="login-users">${users.map(u => `<button type="button" class="login-user ${loginSel === u.id ? 'sel' : ''}" data-act="loginSel" data-id="${u.id}"><span class="avatar">${esc(initials(u.nome))}</span>${esc(u.nome)}<small>${u.papel === 'admin' ? 'Administrador' : 'Vendedor'}</small></button>`).join('')}</div>
+    <div class="login-users">${users.map(u => `<button type="button" class="login-user ${loginSel === u.id ? 'sel' : ''}" data-act="loginSel" data-id="${u.id}"><span class="avatar">${esc(initials(u.nome))}</span>${esc(u.nome)}<small>${nomePerfil(u.papel)}</small></button>`).join('')}</div>
     <form data-form="login"><input type="password" id="login-pin" inputmode="numeric" maxlength="8" placeholder="PIN" autocomplete="off"><button class="btn primary lg">Entrar</button></form>
     ${state.config.primeiroAcesso ? `<p class="hint">Primeiro acesso: o PIN do Administrador é <b>1234</b>. Troque em Configurações → Usuários.</p>` : ''}
   </div>${temaBtn('login-tema')}</div>`;
@@ -891,16 +1029,23 @@ function loginView() {
 ACT.temaTrocar = () => definirTema(temaAtual() === 'escuro' ? 'claro' : 'escuro');
 ACT.temaSet = el => definirTema(el.dataset.t);
 ACT.loginSel = el => { loginSel = +el.dataset.id; $$('.login-user').forEach(b => b.classList.toggle('sel', +b.dataset.id === loginSel)); $('#login-pin').focus(); };
-FORMS.login = () => {
+FORMS.login = async () => {
   const pin = $('#login-pin').value;
   const u = state.users.find(x => x.id === loginSel && x.ativo !== false);
   if (!u) return toast('Selecione o operador', 'warn');
-  if (u.pin !== pin) {
+  if (controleAtivo()) {
+    try { await abrirSessaoOperador(u.id, pin); }
+    catch (e) { toast(e.message || 'Conecte ao servidor para entrar.', 'bad'); return; }
+  } else if (u.pin !== pin) {
     toast('PIN incorreto', 'bad'); $('#login-pin').value = '';
     const c = $('.login-card'); if (c) { c.classList.remove('erro'); void c.offsetWidth; c.classList.add('erro'); }
     return;
   }
   user = u; try { sessionStorage.setItem('zoom-pdv-user', String(u.id)); } catch (e) { }
+  if (srv.status === 'negado') {
+    srv.status = 'ok';
+    if (srv.pendente && (srv.operadorId == null || srv.operadorId === user.id)) srvReagendar(0);
+  }
   view = caixaAberto() ? 'pdv' : 'dashboard'; render();
   if (state.config.primeiroAcesso && u.papel === 'admin') toast('Dica: troque o PIN padrão em Configurações → Usuários');
 };
@@ -978,7 +1123,7 @@ ACT.limparExemplo = async () => {
 };
 
 // ===================== PDV (VENDER) =====================
-const newCart = () => ({ itens: [], clienteId: null, desconto: 0, osId: null, orcId: null, trocaId: null });
+const newCart = () => ({ itens: [], clienteId: null, desconto: 0, osId: null, orcId: null, trocaId: null, checkoutId: idOperacao() });
 let pdv = newCart();
 const pdvUI = { busca: '', cat: 'Todas' };
 const lineTotal = i => i.preco * i.qtd - (i.desc || 0);
@@ -1185,6 +1330,7 @@ async function copiarTexto(t) {
 ACT.pixCopiar = async el => { const ok = await copiarTexto(el.dataset.c); toast(ok ? 'Código Pix copiado. Cole no WhatsApp do cliente.' : 'Não foi possível copiar', ok ? 'ok' : 'warn'); };
 ACT.pixConfig = () => { closeAllModals(); view = 'config'; render(); setTimeout(() => { const c = $('#cfg-pix'); if (c) c.scrollIntoView({ block: 'center' }); }, 50); };
 function payPixHTML(valor) {
+  if (pay.pix.config?.integrado && pay.pix.modo !== 'manual') return pixIntegradoHTML(valor);
   if (!srv.on || pay.pix.config) return pixBox(valor, pay.pix.config || state.config);
   return `<div class="pix-box vazio muted small" role="status">${pay.pix.falhou
     ? 'Não foi possível confirmar o Pix com o PC servidor. O QR volta quando a conexão for restabelecida.'
@@ -1193,6 +1339,10 @@ function payPixHTML(valor) {
 async function payPixAtualizar() {
   if (!srv.on || !$('#pix-box') || pay.pix.buscando) return;
   const atual = pay.pix;
+  if (atual.cobranca && atual.modo !== 'manual' && !['cancelled', 'rejected', 'refunded'].includes(atual.cobranca.status)) {
+    await atualizarPixIntegrado(atual);
+    return;
+  }
   atual.buscando = true;
   let config = null;
   try {
@@ -1206,7 +1356,12 @@ async function payPixAtualizar() {
   const campo = $('#pay-valor');
   if (campo) IN.payPixValor(campo);
 }
-IN.payPixValor = el => { const b = $('#pix-box'); if (b) b.innerHTML = payPixHTML(parseMoney(el.value || '0')); };
+function desenharPix() {
+  const b = $('#pix-box'), campo = $('#pay-valor');
+  if (campo) campo.readOnly = Boolean(pay.pix.cobranca && pay.pix.modo !== 'manual');
+  if (b && campo) b.innerHTML = payPixHTML(parseMoney(campo.value || '0'));
+}
+IN.payPixValor = () => desenharPix();
 
 // ---------- cartão de crédito: no máximo 3x, juros por conta do cliente ----------
 const MAX_PARC = 3;
@@ -1245,9 +1400,20 @@ function pagTxt(p) {
 
 // ---------- pagamento ----------
 let pay = { lista: [], forma: 'dinheiro', txt: null, parc: 1, pix: {} };
-ACT.finalizar = () => {
+async function autorizarCarrinho() {
+  if (!controleAtivo() || isAdmin()) return true;
+  const total = cartTotals();
+  const desconto = total.desconto + total.descItens;
+  const alterados = pdv.itens.filter(i => i.prodId && prodById(i.prodId) && i.preco !== prodById(i.prodId).preco);
+  if (desconto && !await prepararAutorizacao({ tipo: 'desconto', ref: pdv.checkoutId, valor: desconto })) return false;
+  if (alterados.length && !await prepararAutorizacao({ tipo: 'preco', ref: pdv.checkoutId,
+    valor: sum(alterados, i => i.qtd * i.preco) })) return false;
+  return true;
+}
+ACT.finalizar = async () => {
   if (!pdv.itens.length) return toast('Carrinho vazio', 'warn');
   if (!caixaAberto()) return toast('Abra o caixa primeiro', 'warn');
+  if (!await autorizarCarrinho()) return;
   pay = { lista: [], forma: 'dinheiro', txt: null, parc: 1, pix: {} };
   openModal({ title: 'Pagamento', size: 'md', html: `<div class="modal-b" id="pay-body"></div><div class="modal-f"><button class="btn" data-act="closeModal">Voltar</button><button class="btn primary lg" id="pay-ok" data-act="concluirVenda" disabled>Concluir venda</button></div>`, onOpen: renderPay });
 };
@@ -1273,7 +1439,7 @@ function renderPay() {
   if (inp) { inp.focus(); inp.select(); } else ok.focus();
   payPixAtualizar();
 }
-ACT.payForma = el => { const inp = $('#pay-valor'); const cur = inp ? inp.value : null; const t = cartTotals(); const rest = t.total - sum(pay.lista, p => p.valor); pay.txt = cur && parseMoney(cur) !== rest ? cur : null; if (pay.forma !== el.dataset.f) pay.pix = {}; pay.forma = el.dataset.f; renderPay(); };
+ACT.payForma = el => { const inp = $('#pay-valor'); const cur = inp ? inp.value : null; const t = cartTotals(); const rest = t.total - sum(pay.lista, p => p.valor); pay.txt = cur && parseMoney(cur) !== rest ? cur : null; pay.forma = el.dataset.f; renderPay(); };
 ACT.payAdd = () => {
   const t = cartTotals(); const rest = t.total - sum(pay.lista, p => p.valor);
   if (rest <= 0) { const ok = $('#pay-ok'); if (ok && !ok.disabled) concluirVenda(); return; }
@@ -1284,6 +1450,15 @@ ACT.payAdd = () => {
   const parc = pay.forma === 'credito' ? Math.min(MAX_PARC, Math.max(1, +(($('#pay-parc') || {}).value || 1))) : 1;
   if (pay.forma === 'credito' && parc > 1 && !taxaParc(parc)) return toast(`Cadastre a taxa de ${parc}x em Configurações > Cartão de crédito`, 'warn');
   const it = { forma: pay.forma, valor: v, parcelas: parc };
+  if (pay.forma === 'pix' && pay.pix.config?.integrado && pay.pix.modo !== 'manual') {
+    const c = pay.pix.cobranca;
+    if (!c || c.status !== 'approved' || c.vendaId) return toast('Aguarde a confirmação do Mercado Pago ou use o Pix manual.', 'warn');
+    if (c.valor !== v || v > rest || pay.lista.some(p => p.pixIntegrado === c.id)) return toast('Cobrança Pix já usada ou valor diferente do saldo.', 'warn');
+    it.pixIntegrado = c.id;
+    it.provedor = 'Mercado Pago';
+    it.provedorId = c.provedorId;
+    pay.pix = { config: pay.pix.config };
+  }
   if (pay.forma === 'credito') { const c = comJuros(v, parc); if (c > v) it.cobrado = c; }
   pay.lista.push(it);
   pay.txt = null; pay.parc = 1; renderPay();
@@ -1300,16 +1475,24 @@ function concluirVenda() {
   const ok = $('#pay-ok'); if (ok) ok.disabled = true;
   const os = pdv.osId ? state.os.find(o => o.id === pdv.osId) : null;
   const id = nextId('vendas');
+  const saldoPorProduto = new Map();
   const v = {
     id, num: id, data: nowISO(),
     itens: pdv.itens.map(i => {
       const p = i.prodId ? prodById(i.prodId) : null;
       const garantiaDias = os ? os.garantiaDias : p ? (p.garantiaDias != null ? p.garantiaDias : state.config.garantiaVenda) : 0;
-      return { prodId: i.prodId, nome: i.nome, qtd: i.qtd, preco: i.preco, custo: i.custo || 0, custoInformado: i.custoInformado === true, desc: i.desc || 0, imei: i.imei || '', garantiaDias };
+      const provisao = p && (saldoPorProduto.get(p.id) || { ...p });
+      const custoTotal = provisao ? custoEstoque.custoSaida(provisao, i.qtd) : custoLinha(i);
+      if (provisao) { custoEstoque.movimentar(provisao, -i.qtd); saldoPorProduto.set(p.id, provisao); }
+      return { prodId: i.prodId, nome: i.nome, qtd: i.qtd, preco: i.preco,
+        custo: provisao ? (custoTotal === null ? 0 : Math.round(custoTotal / i.qtd)) : i.custo || 0,
+        custoInformado: provisao ? custoTotal !== null : i.custoInformado === true,
+        custoTotal, desc: i.desc || 0, imei: i.imei || '', garantiaDias };
     }),
     subtotal: t.subtotal, descItens: t.descItens, desconto: t.desconto, total: t.total,
     pagamentos: pay.lista.map(p => ({ ...p })), troco: pago - t.total,
     clienteId: pdv.clienteId, userId: user.id, caixaId: cx.id, status: 'ok', osId: pdv.osId, orcId: pdv.orcId, trocaId: pdv.trocaId,
+    checkoutId: pdv.checkoutId,
     garantiaDias: os ? os.garantiaDias : state.config.garantiaVenda,
   };
   v.itens.forEach(i => { if (i.prodId) { const p = prodById(i.prodId); if (p) addMov(p, 'venda', -i.qtd, i.imei ? 'IMEI ' + i.imei : '', 'Venda nº ' + pad(v.num, 6)); } });
@@ -1317,7 +1500,7 @@ function concluirVenda() {
   if (cred) state.fiado.push({ id: nextId('fiado'), clienteId: v.clienteId, data: v.data, tipo: 'debito', valor: cred, vendaId: v.id, obs: 'Venda nº ' + pad(v.num, 6), userId: user.id });
   if (os) { os.status = 'Entregue'; os.entregueEm = v.data; os.vendaId = v.id; os.historico.push({ data: v.data, status: 'Entregue', userId: user.id, obs: 'Pago na venda nº ' + pad(v.num, 6) }); }
   if (pdv.orcId) { const oc = state.orcamentos.find(x => x.id === pdv.orcId); if (oc) { oc.status = 'Convertido'; oc.vendaId = v.id; } }
-  state.vendas.push(v); save();
+  state.vendas.push(v); save({ evento: 'Venda nº ' + pad(v.num, 6) });
   pdv = newCart(); closeModal(); renderCart();
   const g = $('#pdv-grid'); if (g) g.innerHTML = pdvGrid();
   vendaOkModal(v);
@@ -1629,7 +1812,7 @@ IN.prodCalc = el => {
   if (el.name !== 'markup') f.markup.value = custo ? ((preco / custo - 1) * 100).toFixed(0) : '';
   $('#prod-margem [data-finance-value]').textContent = preco ? fmtPct(pct(preco - custo, preco)) + ' · ' + brl(preco - custo) : '—';
 };
-FORMS.produto = f => {
+FORMS.produto = async f => {
   const d = formData(f); const id = +f.dataset.id || null;
   if (!d.nome.trim()) return toast('Informe o nome', 'warn');
   const preco = parseMoney(d.preco);
@@ -1641,6 +1824,12 @@ FORMS.produto = f => {
   if (codigo && state.produtos.some(p => p.id !== id && norm(p.codigo) === norm(codigo))) return toast('Já existe produto com esse código', 'bad');
   if (barras && state.produtos.some(p => p.id !== id && p.barras === barras)) return toast('Já existe produto com esse código de barras', 'bad');
   if (fotoEnviando) return toast('Espere a foto terminar de enviar', 'warn');
+  const pAtual = id && prodById(id);
+  const idProposto = id || (state.seq.produtos || 0) + 1;
+  if ((!pAtual || pAtual.preco !== preco || pAtual.custo !== custo) &&
+      !await prepararAutorizacao({ tipo: 'preco', ref: idProposto + '/' + preco + '/' + custo, valor: Math.max(preco, custo) })) return;
+  const estoqueInicial = parseInt(d.estoque, 10) || 0;
+  if (!id && estoqueInicial && !await prepararAutorizacao({ tipo: 'estoque', ref: idProposto + '/' + estoqueInicial, valor: estoqueInicial })) return;
   const data = { foto: d.foto || '', nome: d.nome.trim(), categoria: d.categoria, marca: d.marca.trim(), barras, custo, custoInformado: true, preco, estoqueMin: parseInt(d.estoqueMin, 10) || 0, imei: d.imei, ativo: d.ativo, obs: d.obs, garantiaDias: String(d.garantiaDias).trim() === '' ? null : Math.max(0, parseInt(d.garantiaDias, 10) || 0) };
   if (id) { const p = prodById(id); Object.assign(p, data, { codigo: codigo || p.codigo }); delete p.exemplo; }
   else {
@@ -1670,13 +1859,19 @@ function estMovModal(id) {
     ${fld('Quantidade', 'qtd', '', 'c6', 'type="number" min="0" step="1" required autofocus')}${moneyFld('Custo unit. (opcional)', 'custo', 0, 'c6')}${fld('Motivo / observação', 'obs', '', 'c12')}
   </div></div>${foot('Confirmar')}</form>` });
 }
-FORMS.estMov = f => {
+FORMS.estMov = async f => {
   const p = prodById(+f.dataset.id); const d = formData(f); const q = parseInt(d.qtd, 10);
   if (isNaN(q) || q < 0 || (q === 0 && d.tipo !== 'ajuste')) return toast('Quantidade inválida', 'warn');
   const delta = d.tipo === 'entrada' ? q : d.tipo === 'saida' ? -q : q - p.estoque;
   if (delta === 0) return toast('O estoque já está nessa quantidade', 'warn');
-  if (d.tipo === 'entrada' && d.custo.trim()) { p.custo = parseMoney(d.custo); p.custoInformado = true; }
-  addMov(p, d.tipo, delta, d.obs.trim()); save(); closeAllModals(); toast('Estoque atualizado', 'ok'); render();
+  const custo = d.tipo === 'entrada' && d.custo.trim() ? parseMoney(d.custo) : null;
+  if (custo !== null && (!Number.isSafeInteger(custo) || custo < 0)) return toast('Informe um custo válido.', 'warn');
+  if (!await prepararAutorizacao({ tipo: 'estoque', ref: p.id + '/' + (p.estoque + delta), valor: Math.abs(delta) })) return;
+  const simulado = { ...p };
+  custoEstoque.movimentar(simulado, delta, custo);
+  if (simulado.custo !== p.custo && !await prepararAutorizacao({ tipo: 'preco', ref: p.id + '/' + p.preco + '/' + simulado.custo,
+    valor: Math.max(p.preco, simulado.custo) })) return;
+  addMov(p, d.tipo, delta, d.obs.trim(), '', custo); save(); closeAllModals(); toast('Estoque atualizado', 'ok'); render();
 };
 // entrada de mercadoria (várias linhas)
 let entDraft = null;
@@ -1711,7 +1906,11 @@ ACT.entSalvar = () => {
   const rows = entDraft.rows.filter(r => r.prodId && parseInt(r.qtd, 10) > 0);
   if (!rows.length) return toast('Adicione pelo menos um produto com quantidade', 'warn');
   const obs = ['Entrada', entDraft.fornecedor && 'de ' + entDraft.fornecedor, entDraft.nota && 'NF ' + entDraft.nota].filter(Boolean).join(' ');
-  rows.forEach(r => { const p = prodById(+r.prodId); if (!p) return; if (r.custo.trim()) { p.custo = parseMoney(r.custo); p.custoInformado = true; } addMov(p, 'entrada', parseInt(r.qtd, 10), obs); });
+  const entradas = rows.map(r => ({ p: prodById(+r.prodId), qtd: Number(r.qtd), custo: r.custo.trim() ? parseMoney(r.custo) : null }));
+  if (entradas.some(r => !r.p || !Number.isSafeInteger(r.qtd) || (r.custo !== null && (!Number.isSafeInteger(r.custo) || r.custo < 0)))) {
+    return toast('Confira produtos, quantidades inteiras e custos da entrada.', 'warn');
+  }
+  entradas.forEach(r => addMov(r.p, 'entrada', r.qtd, obs, '', r.custo));
   save(); closeModal(); toast(`Entrada lançada: ${rows.length} produto(s)`, 'ok'); render();
 };
 // importar / exportar
@@ -1780,7 +1979,8 @@ VIEWS.estoque = {
       body = `<div class="grid g4">${kpi('Unidades em estoque', sum(ps, p => p.estoque))}${kpi('Valor de custo', valorPrivado(brl(tc)), '', 'dark')}${kpi('Valor de venda', brl(tv))}${kpi('Lucro potencial', valorPrivado(brl(tv - tc)), valorPrivado('Margem ' + fmtPct(pct(tv - tc, tv))))}</div>
       <div class="card mt"><table class="t"><thead><tr><th>Categoria</th><th class="right">Unidades</th><th class="right">Custo</th><th class="right">Venda</th><th class="right">Lucro potencial</th></tr></thead><tbody>${Object.entries(cats).sort((a, b) => b[1].custo - a[1].custo).map(([k, c]) => `<tr><td>${esc(k)}</td><td class="right">${c.q}</td><td class="right num">${valorPrivado(brl(c.custo))}</td><td class="right num">${brl(c.venda)}</td><td class="right num pos">${valorPrivado(brl(c.venda - c.custo))}</td></tr>`).join('')}</tbody></table></div>`;
     }
-    return `<div class="tabs" style="margin-bottom:16px">${tabs.map(([k, l]) => `<button class="tab ${estUI.tab === k ? 'on' : ''}" data-act="estTab" data-t="${k}">${l}</button>`).join('')}</div>${body}`;
+    return `<div class="toolbar"><div class="tabs">${tabs.map(([k, l]) => `<button class="tab ${estUI.tab === k ? 'on' : ''}" data-act="estTab" data-t="${k}">${l}</button>`).join('')}</div>
+      <div class="sp"></div>${srv.on && isAdmin() ? '<button class="btn" data-act="inventarioAbrir">Contagem de inventário</button>' : ''}</div>${body}`;
   }
 };
 ACT.estTab = el => { estUI.tab = el.dataset.t; render(); };
@@ -2970,7 +3170,11 @@ FORMS.devolucao = async f => {
     const previa = await operarLoja('devolucao/previa', pedido);
     const texto = previa.pagamentos.map(p => `${FORMAS[p.forma]} ${brl(p.valor)}`).join(' · ');
     if (!await confirmDialog(`Registrar devolução de ${brl(previa.total)}?${texto ? ' Meios: ' + texto : ''}`, { ok: 'Registrar devolução' })) return;
-    const { registro } = await operarLoja('devolucao', { ...pedido, totalConfirmado: previa.total, formasConfirmadas: previa.pagamentos }, true);
+    const acao = { tipo: 'devolucao', ref: String(pedido.vendaId) + '/' + pedido.id, valor: previa.total };
+    const autorizacao = acaoPermitidaLocal(acao) ? null : await pedirAutorizacao(acao);
+    if (!acaoPermitidaLocal(acao) && !autorizacao) return;
+    const { registro } = await operarLoja('devolucao', { ...pedido, autorizacao, totalConfirmado: previa.total,
+      formasConfirmadas: previa.pagamentos }, true);
     closeAllModals(); render(); toast(registro.tipo === 'troca' ? 'Retorno da troca registrado.' : 'Devolução registrada.', 'ok');
     if (registro.tipo === 'troca') ACT.venderTroca({ dataset: { id: registro.id } });
   } catch (e) { toast(e.message, 'warn'); } finally { botao.disabled = false; }
@@ -2986,17 +3190,19 @@ function vendaDetalhe(id) {
     <div class="grid g2 mt"><div class="card" style="box-shadow:none;border:1px solid var(--line)"><div class="card-h"><h3>Pagamento</h3></div>${v.pagamentos.map(p => `<div class="list-item"><div class="grow">${FORMAS[p.forma]}${p.parcelas > 1 ? ` · ${p.parcelas}x` : ''}</div><b class="num">${brl(p.valor)}</b></div>`).join('')}${v.troco ? `<div class="list-item"><div class="grow">Troco</div><b class="num">${brl(v.troco)}</b></div>` : ''}</div>
     ${isAdmin() ? `<div class="card" style="box-shadow:none;border:1px solid var(--line)"><div class="card-h"><h3>Resultado</h3></div><div class="list-item"><div class="grow">Custo dos produtos</div><b class="num">${valorPrivado(brl(custoVenda(v)))}</b></div><div class="list-item"><div class="grow">Lucro bruto</div><b class="num pos">${valorPrivado(brl(v.total - custoVenda(v)))}</b></div><div class="list-item"><div class="grow">Margem</div><b>${valorPrivado(fmtPct(pct(v.total - custoVenda(v), v.total)))}</b></div></div>` : ''}</div>
   ${devolucoesResumo(v.id)}
-  </div><div class="modal-f"><button class="btn" data-act="printVenda" data-id="${v.id}">Imprimir comprovante</button>${garBtn(v)}${c && c.telefone ? `<button class="btn" data-act="whatsVenda" data-id="${v.id}">Enviar no WhatsApp</button>` : ''}<div class="sp"></div>${isAdmin() && v.status === 'ok' ? `<button class="btn" data-act="devolverItens" data-id="${v.id}">Devolver itens</button>${devolucoesDaVenda(v.id).length ? '' : `<button class="btn link-danger" data-act="cancelarVenda" data-id="${v.id}">Cancelar venda</button>`}` : ''}<button class="btn primary" data-act="closeModal">Fechar</button></div>` });
+  </div><div class="modal-f"><button class="btn" data-act="printVenda" data-id="${v.id}">Imprimir comprovante</button>${garBtn(v)}${c && c.telefone ? `<button class="btn" data-act="whatsVenda" data-id="${v.id}">Enviar no WhatsApp</button>` : ''}<div class="sp"></div>${(isAdmin() || controleAtivo()) && v.status === 'ok' ? `<button class="btn" data-act="devolverItens" data-id="${v.id}">Devolver itens</button>${devolucoesDaVenda(v.id).length ? '' : `<button class="btn link-danger" data-act="cancelarVenda" data-id="${v.id}">Cancelar venda</button>`}` : ''}<button class="btn primary" data-act="closeModal">Fechar</button></div>` });
 }
 ACT.cancelarVenda = async el => {
   const v = state.vendas.find(x => x.id === +el.dataset.id);
   if (devolucoesDaVenda(v.id).length) return toast('Use a devolução por item para o saldo restante.', 'warn');
+  if (!await prepararAutorizacao({ tipo: 'cancelamento', ref: String(v.id), valor: v.total })) return;
   const motivo = await promptDialog('Cancelar venda nº ' + pad(v.num, 6), 'Motivo do cancelamento *', { ok: 'Cancelar venda', danger: true });
   if (motivo === null) return;
   if (!motivo.trim()) return toast('Informe o motivo', 'warn');
   const data = nowISO();
   Object.assign(v, { status: 'cancelada', canceladaEm: data, canceladaPor: user.id, motivo: motivo.trim() });
-  v.itens.forEach(i => { if (i.prodId) { const p = prodById(i.prodId); if (p) addMov(p, 'cancelamento', i.qtd, '', 'Venda nº ' + pad(v.num, 6)); } });
+  v.itens.forEach(i => { if (i.prodId) { const p = prodById(i.prodId); if (p) addMov(p, 'cancelamento', i.qtd,
+    '', 'Venda nº ' + pad(v.num, 6), null, temCustoRegistrado(i) ? custoLinha(i) : false); } });
   const cred = sum(v.pagamentos.filter(p => p.forma === 'crediario'), p => p.valor);
   if (cred) state.fiado.push({ id: nextId('fiado'), clienteId: v.clienteId, data, tipo: 'pagamento', valor: cred, obs: 'Estorno da venda nº ' + pad(v.num, 6), userId: user.id });
   if (v.osId) { const o = state.os.find(x => x.id === v.osId); if (o) { o.status = 'Pronta'; o.vendaId = null; o.entregueEm = null; o.historico.push({ data, status: 'Pronta', userId: user.id, obs: 'Venda cancelada' }); } }
@@ -3097,12 +3303,12 @@ function relatorio(de, ate) {
       receitaDistribuida = receitaAteAqui;
       const p = i.prodId ? prodById(i.prodId) : null;
       const cn = p ? p.categoria : 'Serviços / avulsos'; if (!i.prodId) servicos += val;
-      const c = cat[cn] = cat[cn] || { v: 0, q: 0, c: 0 }; c.v += val; c.q += i.qtd; c.c += (i.custo || 0) * i.qtd;
+      const c = cat[cn] = cat[cn] || { v: 0, q: 0, c: 0 }; c.v += val; c.q += i.qtd; c.c += custoLinha(i);
       const k = i.prodId ? 'p' + i.prodId : 'a' + i.nome;
       const pr = prod[k] = prod[k] || { nome: i.nome, prodId: i.prodId, v: 0, q: 0, c: 0, semCusto: 0 };
       pr.v += val;
       pr.q += i.qtd;
-      pr.c += (i.custo || 0) * i.qtd;
+      pr.c += custoLinha(i);
       if (i.prodId && !temCustoRegistrado(i)) pr.semCusto += i.qtd;
     });
     const u = (userById(v.userId) || {}).nome || '—'; const vv = vend[u] = vend[u] || { v: 0, n: 0 }; vv.v += v.total; vv.n++;
@@ -3115,7 +3321,7 @@ function relatorio(de, ate) {
       const c = cat[nomeCategoria] ||= { v: 0, q: 0, c: 0 };
       const k = item.prodId ? 'p' + item.prodId : 'a' + item.nome;
       const pr = prod[k] ||= { nome: item.nome, prodId: item.prodId, v: 0, q: 0, c: 0, semCusto: 0 };
-      const custoReposto = item.repor ? item.custo * item.qtd : 0;
+      const custoReposto = item.repor ? custoLinha(item) : 0;
       c.v -= item.valor; c.q -= item.qtd; c.c -= custoReposto;
       pr.v -= item.valor; pr.q -= item.qtd; pr.c -= custoReposto;
       if (item.repor && !temCustoRegistrado(item)) pr.semCusto += item.qtd;
@@ -3240,9 +3446,10 @@ VIEWS.config = {
         ${area('Texto no rodapé do orçamento', 'orcTexto', C.orcTexto, 'c12', 'rows="2"')}
       </div><div class="mt" style="text-align:right"><button class="btn primary">Salvar configurações</button></div></form>
     </div><div>
-      <div class="card"><h3>Usuários</h3><p class="muted">Cada pessoa entra com seu PIN. Vendedores não veem Financeiro, Relatórios e Configurações, nem cancelam vendas.</p>
-        ${state.users.map(u => `<div class="list-item"><span class="avatar">${esc(initials(u.nome))}</span><div class="grow">${esc(u.nome)} ${u.ativo === false ? badge('inativo') : ''}<small>${u.papel === 'admin' ? 'Administrador' : 'Vendedor'}${u.id === user.id ? ' · você' : ''}</small></div><button class="btn sm" data-act="userModal" data-id="${u.id}">Editar</button></div>`).join('')}
-        <button class="btn sm ghost mt" data-act="userModal">+ Adicionar usuário</button></div>
+      <div class="card"><h3>Usuários</h3><p class="muted">Cada operador entra com seu PIN.</p>
+        ${state.users.map(u => `<div class="list-item"><span class="avatar">${esc(initials(u.nome))}</span><div class="grow">${esc(u.nome)} ${u.ativo === false ? badge('inativo') : ''}<small>${nomePerfil(u.papel)}${u.id === user.id ? ' · você' : ''}</small></div><button class="btn sm" data-act="userModal" data-id="${u.id}">Editar</button></div>`).join('')}
+        <button class="btn sm ghost mt" data-act="userModal">+ Adicionar usuário</button>
+        ${srv.on ? '<button class="btn sm mt" data-act="permissoesAbrir">Permissões por função</button>' : ''}</div>
       ${srv.on && srv.local ? '<div class="card mt" id="cfg-protecao"><h3>Segurança dos dados</h3><p class="muted">Carregando…</p></div>' : ''}
       <form class="card mt" id="cfg-pix" data-form="pix"><h3>Pix</h3><p class="muted">Com a chave cadastrada, a tela de pagamento mostra um QR code com o valor da venda. O dinheiro cai direto na sua conta, sem taxa e sem precisar de internet no PDV.</p>
         <div class="form-grid">${sel('Tipo de chave', 'tipo', PIX_TIPOS, (C.pix || {}).tipo || 'cpf', 'c5')}${fld('Chave Pix', 'chave', (C.pix || {}).chave, 'c7', 'autocomplete="off"')}
@@ -3365,15 +3572,23 @@ ACT.userModal = el => {
   const id = el.dataset.id ? +el.dataset.id : null; const u = id ? userById(id) : { papel: 'vendedor', ativo: true };
   openModal({ title: id ? 'Editar usuário' : 'Novo usuário', size: 'sm', html: `<form data-form="usuario" data-id="${id || ''}"><div class="modal-b"><div class="form-grid">
     ${fld('Nome *', 'nome', u.nome, 'c12', 'required autofocus')}${fld(id ? 'Novo PIN (deixe vazio para manter)' : 'PIN (4 a 8 números) *', 'pin', '', 'c12', 'type="password" inputmode="numeric" maxlength="8" autocomplete="new-password"')}
-    ${sel('Perfil', 'papel', [['vendedor', 'Vendedor'], ['admin', 'Administrador']], u.papel, 'c12')}${chk('Ativo', 'ativo', u.ativo !== false)}
+    ${sel('Perfil', 'papel', [['vendedor', 'Vendedor'], ['tecnico', 'Técnico'], ['estoque', 'Estoque'], ['admin', 'Administrador']], u.papel, 'c12')}${chk('Ativo', 'ativo', u.ativo !== false)}
   </div></div>${foot('Salvar', id && id !== user.id ? `<button type="button" class="btn link-danger" data-act="userDel" data-id="${id}">Excluir</button>` : '')}</form>` });
 };
-FORMS.usuario = f => {
+FORMS.usuario = async f => {
   const d = formData(f); const id = +f.dataset.id || null;
   if (!d.nome.trim()) return toast('Informe o nome', 'warn');
   if ((!id || d.pin) && !/^\d{4,8}$/.test(d.pin)) return toast('O PIN deve ter de 4 a 8 números', 'warn');
   const outrosAdmins = state.users.filter(u => u.id !== id && u.papel === 'admin' && u.ativo !== false).length;
   if (!outrosAdmins && (d.papel !== 'admin' || !d.ativo)) return toast('É preciso ter pelo menos um administrador ativo', 'bad');
+  if (controleAtivo()) {
+    try {
+      await operarLoja('operador', { id, ...d }, true);
+      if (id === user.id && d.pin) await abrirSessaoOperador(id, d.pin);
+      closeModal(); render(); toast('Usuário salvo', 'ok');
+    } catch (e) { toast(e.message, 'warn'); }
+    return;
+  }
   if (id) { const u = userById(id); Object.assign(u, { nome: d.nome.trim(), papel: d.papel, ativo: d.ativo }); if (d.pin) { u.pin = d.pin; if (u.papel === 'admin') state.config.primeiroAcesso = false; } }
   else state.users.push({ id: nextId('users'), nome: d.nome.trim(), pin: d.pin, papel: d.papel, ativo: d.ativo });
   save(); closeModal(); render(); toast('Usuário salvo', 'ok');
@@ -3382,6 +3597,12 @@ ACT.userDel = async el => {
   const id = +el.dataset.id; const u = userById(id);
   if (u.papel === 'admin' && state.users.filter(x => x.papel === 'admin' && x.ativo !== false).length <= 1) return toast('Não dá para excluir o único administrador', 'bad');
   const temHist = state.vendas.some(v => v.userId === id);
+  if (controleAtivo()) {
+    if (!await confirmDialog('Desativar este operador?', { ok: 'Desativar', danger: true })) return;
+    try { await operarLoja('operador', { id, acao: 'desativar' }, true); closeAllModals(); render(); }
+    catch (e) { toast(e.message, 'warn'); }
+    return;
+  }
   if (await confirmDialog(temHist ? `${esc(u.nome)} tem vendas registradas. Ele será desativado para manter o histórico.` : `Excluir ${esc(u.nome)}?`, { ok: temHist ? 'Desativar' : 'Excluir', danger: true })) {
     if (temHist) u.ativo = false; else state.users = state.users.filter(x => x.id !== id);
     save(); closeAllModals(); render();
@@ -4236,7 +4457,8 @@ function qrSVG(texto, px = 220, rotulo = '') {
     try { r = await srvConectar(); } catch (e) { console.error(e); r = 'offline'; }
     if (r !== 'ok') { $('#app').innerHTML = srvTela(r); return; }
   }
-  try { const id = +sessionStorage.getItem('zoom-pdv-user'); user = state.users.find(u => u.id === id && u.ativo !== false) || null; } catch (e) { }
+  try { const id = +sessionStorage.getItem('zoom-pdv-user'); user = (!controleAtivo() || sessaoOperador) &&
+    state.users.find(u => u.id === id && u.ativo !== false) || null; } catch (e) { }
   render();
   setInterval(tick, 15000);
 })();

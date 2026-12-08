@@ -16,7 +16,8 @@ $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $files = @('app.css','app.js','banco.js','diagnostico.js','icone.ico','icone.svg','index.html',
   'iphone-modelos.json','iphone.js','manifest.webmanifest','microscopio-ao-vivo.html',
   'microscopio-ao-vivo.js','microscopio.js','protecao.js','reparos-busca.js','reparos-dados.json',
-  'reparos-iphone.js','reparos-iphone.json','reparos.js','restauro.js','server.js','operacoes-loja.js','portal-os.js','teste.html','whatsapp-ia.js')
+  'reparos-iphone.js','reparos-iphone.json','reparos.js','restauro.js','server.js','operacoes-loja.js','portal-os.js',
+  'custo-estoque.js','gestao-estoque.js','gestao-ui.js','pix-integrado.js','permissoes-loja.js','teste.html','whatsapp-ia.js')
 
 & $node -e "if(process.arch!=='x64'||typeof require('node:sqlite').DatabaseSync!=='function')process.exit(1);console.log(process.version)"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

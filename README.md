@@ -26,6 +26,10 @@ O Zoom PDV Comunidade é gratuito, em português e de código aberto. Foi feito 
 - **Vendas → Devolver itens** permite registrar um estorno parcial, escolher quais unidades retornam ao estoque e lançar uma venda vinculada quando houver troca.
 - **Caixa → Conciliar Pix e cartões** registra os recebimentos líquidos, as taxas, os valores pendentes e as diferenças. A conferência pode ser concluída depois do fechamento.
 - **Relatórios → Histórico de alterações** mostra quem registrou mudanças de preço, custo ou estoque, descontos, cancelamentos e devoluções, com valores antes e depois quando disponíveis.
+- **Estoque → Contagem de inventário** aceita leitor de código de barras, entrada pelo nome e revisão das diferenças antes do ajuste. Se o produto se mover durante a contagem, o sistema pede que ele seja contado novamente.
+- **Compras** reúne fornecedores, sugestões para estoque baixo, pedidos, entregas parciais e saldo a receber. A entrada atualiza a média ponderada do custo das unidades em estoque. Cada venda guarda o custo aplicado aos seus itens.
+- **Sincronização** mostra as operações desse navegador, a revisão confirmada pelo servidor e os envios que aguardam conexão ou conferência.
+- **Configurações → Usuários → Permissões por função** define quais operações cada perfil pode fazer e o limite por venda ou devolução. Acima do limite, o servidor exige o PIN de um responsável. Para ativar, troque o PIN inicial do administrador.
 
 <a id="telas"></a>
 
@@ -70,6 +74,12 @@ No modo padrão, o link funciona neste computador. Para usar na rede da loja, ro
 ### 💬 Atende IA
 
 O código do Atende IA está em `atende-ia/`. Ele é um módulo separado e os serviços de WhatsApp e IA dependem da configuração e dos provedores escolhidos. Para rodar o módulo, use `npm ci` dentro da pasta, configure `PDV_URL=http://127.0.0.1:5270` em um arquivo `.env` local e execute `npm start`.
+
+### 💠 Pix com confirmação pelo Mercado Pago
+
+Configure a variável `ZOOM_MP_ACCESS_TOKEN` no ambiente do **servidor** e reinicie o Zoom PDV. Guarde a credencial no perfil da máquina que roda o servidor. No pagamento, escolha **Pix → Gerar cobrança Pix**. O servidor consulta o Mercado Pago e libera o vínculo à venda quando a confirmação, o valor e a referência conferem. As cobranças ainda sem venda podem ser recuperadas em **Cobranças pendentes** ao abrir novamente o carrinho correspondente.
+
+Sem integração configurada, o caixa pode usar a chave Pix manual. A confirmação automática requer internet e uma conta habilitada no Mercado Pago. [Documentação do Pix no Mercado Pago](https://www.mercadopago.com.br/developers/pt/docs/checkout-api-payments/integration-configuration/integrate-pix)
 
 <a id="executar-pelo-codigo"></a>
 

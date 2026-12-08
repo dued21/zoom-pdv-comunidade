@@ -1,5 +1,6 @@
 'use strict';
 const { createHash, randomBytes, randomUUID, timingSafeEqual } = require('node:crypto');
+const { movimentar } = require('./custo-estoque');
 
 const FORMAS = ['dinheiro', 'pix', 'debito', 'credito', 'crediario'];
 const STATUS_PUBLICOS = new Set(['Aberta', 'Em análise', 'Aguardando aprovação', 'Aprovada', 'Aguardando peça', 'Em reparo', 'Em teste', 'Pronta', 'Entregue', 'Cancelada']);
@@ -70,9 +71,12 @@ function calcularDevolucao(estado, vendaId, selecao) {
     indices.add(indice);
     const original = venda.itens[indice];
     const valorAte = n => Math.round(item.total * (n / item.qtd));
+    const custoOriginal = Number.isSafeInteger(original.custoTotal) ? original.custoTotal : dinheiro(original.custo) * item.qtd;
+    const custoAte = n => Math.round(custoOriginal * (n / item.qtd));
     return { indice, qtd, repor, nome: original.nome, prodId: original.prodId ?? null,
       valor: valorAte(item.devolvido + qtd) - valorAte(item.devolvido),
-      custo: dinheiro(original.custo), custoInformado: original.custoInformado === true };
+      custo: dinheiro(original.custo), custoInformado: original.custoInformado === true,
+      custoTotal: custoAte(item.devolvido + qtd) - custoAte(item.devolvido) };
   });
   const total = soma(linhas.map(i => i.valor));
   const totalAnterior = soma(anteriores.map(d => d.total));
@@ -120,7 +124,8 @@ function registrarDevolucao(estado, corpo, operador, data) {
   (estado.devolucoes ||= []).push(registro);
   for (const item of itens.filter(i => i.repor)) {
     const produto = estado.produtos.find(p => p.id === item.prodId);
-    produto.estoque += item.qtd;
+    const conhecido = item.custo > 0 || item.custoInformado;
+    movimentar(produto, item.qtd, null, conhecido ? item.custoTotal : false);
     (estado.mov ||= []).push({ id: proximo(estado, 'mov'), data, tipo: 'devolucao', prodId: produto.id,
       nome: produto.nome, qtd: item.qtd, saldo: produto.estoque, obs: motivo, ref: 'Venda nº ' + venda.num, userId: operador.id });
   }
@@ -145,7 +150,9 @@ function registrarAuditoria(estado, acao, referencia, operador, data, antes, dep
 
 function aplicarAuditoria(anterior, novo, operadorId, data) {
   // Estas coleções são alteradas somente pelo servidor, inclusive quando clientes antigos enviam o estado.
-  for (const chave of ['auditoria', 'devolucoes', 'portaisOS']) novo[chave] = [...(anterior?.[chave] || [])];
+  for (const chave of ['auditoria', 'devolucoes', 'portaisOS', 'inventarios', 'fornecedores', 'pedidosCompra']) {
+    novo[chave] = [...(anterior?.[chave] || [])];
+  }
   if (!anterior) return;
   const operador = (anterior.users || []).find(u => u.id === operadorId && u.ativo !== false);
   const produtos = new Map((anterior.produtos || []).map(p => [p.id, p]));
@@ -241,5 +248,5 @@ function responderPortal(estado, token, tipo, versao, data) {
   return true;
 }
 
-module.exports = { ErroOperacao, TOKEN, operadorAdmin, modeloVenda, calcularDevolucao, registrarDevolucao,
+module.exports = { ErroOperacao, TOKEN, operadorAdmin, proximo, registrarAuditoria, modeloVenda, calcularDevolucao, registrarDevolucao,
   aplicarAuditoria, criarPortal, portalPublico, responderPortal };
