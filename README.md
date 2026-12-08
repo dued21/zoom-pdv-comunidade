@@ -4,7 +4,7 @@
 
 O Zoom PDV Comunidade é gratuito, em português e de código aberto. Foi feito para pequenas lojas e oficinas que precisam registrar vendas, acompanhar o estoque e organizar reparos. As tarefas do caixa funcionam sem internet, com os dados salvos no computador em SQLite.
 
-[![Baixar para Windows x64](https://img.shields.io/badge/Baixar_para_Windows-x64-0677E8?style=for-the-badge)](https://github.com/dued21/zoom-pdv-comunidade/releases/download/v1.0.0/Zoom-PDV-Comunidade-1.0.0-Windows-x64.exe)
+[![Baixar para Windows x64](https://img.shields.io/badge/Baixar_para_Windows-x64-0677E8?style=for-the-badge)](https://github.com/dued21/zoom-pdv-comunidade/releases/latest)
 [![Licença MIT](https://img.shields.io/badge/Licen%C3%A7a-MIT-278650?style=for-the-badge)](LICENSE)
 
 [📦 Ver todas as versões](https://github.com/dued21/zoom-pdv-comunidade/releases) · [📸 Conhecer as telas](#telas) · [🛠️ Executar pelo código](#executar-pelo-codigo)
@@ -23,11 +23,12 @@ O Zoom PDV Comunidade é gratuito, em português e de código aberto. Foi feito 
 
 ### Operações da loja
 
+- **Vendas** permite marcar acessórios como brindes, baixar as unidades do estoque e registrar o desconto integral no comprovante.
 - **Vendas → Devolver itens** permite registrar um estorno parcial, escolher quais unidades retornam ao estoque e lançar uma venda vinculada quando houver troca.
 - **Caixa → Conciliar Pix e cartões** registra os recebimentos líquidos, as taxas, os valores pendentes e as diferenças. A conferência pode ser concluída depois do fechamento.
 - **Relatórios → Histórico de alterações** mostra quem registrou mudanças de preço, custo ou estoque, descontos, cancelamentos e devoluções, com valores antes e depois quando disponíveis.
 - **Estoque → Contagem de inventário** aceita leitor de código de barras, entrada pelo nome e revisão das diferenças antes do ajuste. Se o produto se mover durante a contagem, o sistema pede que ele seja contado novamente.
-- **Compras** reúne fornecedores, sugestões para estoque baixo, pedidos, entregas parciais e saldo a receber. A entrada atualiza a média ponderada do custo das unidades em estoque. Cada venda guarda o custo aplicado aos seus itens.
+- **Compras** reúne fornecedores, tabelas de preços com importação CSV, sugestões para estoque baixo, pedidos e entregas parciais. A entrada atualiza a média ponderada do custo das unidades em estoque. Cada venda guarda o custo aplicado aos seus itens.
 - **Sincronização** mostra as operações desse navegador, a revisão confirmada pelo servidor e os envios que aguardam conexão ou conferência.
 - **Configurações → Usuários → Permissões por função** define quais operações cada perfil pode fazer e o limite por venda ou devolução. Acima do limite, o servidor exige o PIN de um responsável. Para ativar, troque o PIN inicial do administrador.
 
@@ -49,7 +50,7 @@ Busque ordens de serviço por cliente, aparelho, IMEI ou número de série. Os f
 
 ## 🚀 Instalação no Windows
 
-1. [Baixe o instalador para Windows x64](https://github.com/dued21/zoom-pdv-comunidade/releases/download/v1.0.0/Zoom-PDV-Comunidade-1.0.0-Windows-x64.exe).
+1. Abra a [versão mais recente](https://github.com/dued21/zoom-pdv-comunidade/releases/latest) e baixe o arquivo Windows-x64.exe na seção Assets.
 2. Instale e abra **Zoom PDV Comunidade** pelo menu Iniciar.
 3. Entre com o PIN inicial `1234` e altere-o em **Configurações → Usuários**.
 
