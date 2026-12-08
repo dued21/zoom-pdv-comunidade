@@ -3454,6 +3454,9 @@ function mostrarFiscalVenda(vendaId, configurado, registro) {
     </div><div class="modal-f">
     ${configurado ? `<button class="btn" data-act="fiscalOperar" data-modo="consultar" data-id="${vendaId}">Consultar emissor</button>` : ''}
     ${configurado && venda?.status === 'ok' && !registro ? `<button class="btn primary" data-act="fiscalOperar" data-modo="emitir" data-id="${vendaId}">Emitir teste</button>` : ''}
+    ${configurado && ['autorizado', 'cancelado'].includes(registro?.status) ? `
+      <button class="btn" data-act="fiscalBaixar" data-tipo="xml" data-id="${vendaId}">Baixar XML</button>
+      <button class="btn" data-act="fiscalBaixar" data-tipo="danfce" data-id="${vendaId}">Baixar DANFC-e</button>` : ''}
     <div class="sp"></div><button class="btn" data-act="closeModal">Fechar</button></div>` });
 }
 ACT.fiscalOperar = async el => {
@@ -3463,6 +3466,20 @@ ACT.fiscalOperar = async el => {
   try {
     const { registro } = await operarLoja('fiscal/' + el.dataset.modo, { vendaId }, true);
     if (modals.at(-1) === modal) { closeModal(); mostrarFiscalVenda(vendaId, true, registro); }
+  } catch (e) { toast(e.message, 'warn'); }
+  finally { el.disabled = false; }
+};
+ACT.fiscalBaixar = async el => {
+  el.disabled = true;
+  try {
+    const r = await api('/api/loja/fiscal/' + el.dataset.tipo, { method: 'POST', body: JSON.stringify({
+      bancoId: srv.bancoId, vendaId: +el.dataset.id, operadorId: user.id, pin: controleAtivo() ? undefined : String(user.pin),
+    }), signal: AbortSignal.timeout(25000) });
+    if (!r.ok) throw new Error((await r.json()).erro || 'Não foi possível baixar o documento fiscal.');
+    const nome = /^attachment; filename="(zoom-[a-f0-9]{32}-(?:xml|danfce)\.(?:xml|html?|pdf))"$/
+      .exec(r.headers.get('content-disposition') || '')?.[1];
+    if (!nome) throw new Error('O servidor retornou um documento fiscal inválido.');
+    download(nome, await r.blob(), 'application/octet-stream');
   } catch (e) { toast(e.message, 'warn'); }
   finally { el.disabled = false; }
 };
@@ -3611,25 +3628,29 @@ function relatorio(de, ate) {
   const vs = vendasNoPeriodo(de, ate), devolucoes = devolucoesNoPeriodo(de, ate);
   const m = metricas(vs, devolucoes);
   const forma = { dinheiro: 0, pix: 0, debito: 0, credito: 0, crediario: 0 };
-  const cat = Object.create(null), prod = Object.create(null), vend = Object.create(null); let servicos = 0, descontos = 0;
+  const cat = Object.create(null), prod = Object.create(null), vend = Object.create(null);
+  const taxasVenda = resultadoLoja.taxasPorVenda(state.caixas, state.vendas, state.devolucoes);
+  let servicos = 0, descontos = 0, taxasRateadas = 0, vendasTaxaPendente = 0;
   vs.forEach(v => {
     v.pagamentos.forEach(p => { forma[p.forma] += p.valor; }); forma.dinheiro -= v.troco || 0;
-    descontos += v.descItens + v.desconto;
-    const liquidoItens = sum(v.itens, lineTotal);
-    let liquidoAcumulado = 0, receitaDistribuida = 0;
-    v.itens.forEach(i => {
-      liquidoAcumulado += lineTotal(i);
-      const receitaAteAqui = liquidoItens > 0 ? Math.round(v.total * (liquidoAcumulado / liquidoItens)) : 0;
-      const val = receitaAteAqui - receitaDistribuida;
-      receitaDistribuida = receitaAteAqui;
+    descontos += (v.descItens || 0) + (v.desconto || 0);
+    const taxa = taxasVenda.get(v.id);
+    const receita = resultadoLoja.ratear(v.total, v.itens.map(i => Math.max(0, lineTotal(i))));
+    const taxas = resultadoLoja.ratear(taxa.valor, receita);
+    taxasRateadas += sum(taxas);
+    if (taxa.pendente) vendasTaxaPendente++;
+    v.itens.forEach((i, indice) => {
+      const val = receita[indice];
       const p = i.prodId ? prodById(i.prodId) : null;
       const cn = p ? p.categoria : 'Serviços / avulsos'; if (!i.prodId) servicos += val;
       const c = cat[cn] = cat[cn] || { v: 0, q: 0, c: 0 }; c.v += val; c.q += i.qtd; c.c += custoLinha(i);
       const k = i.prodId ? 'p' + i.prodId : 'a' + i.nome;
-      const pr = prod[k] = prod[k] || { nome: i.nome, prodId: i.prodId, v: 0, q: 0, c: 0, semCusto: 0 };
+      const pr = prod[k] = prod[k] || { nome: i.nome, prodId: i.prodId, v: 0, q: 0, c: 0, semCusto: 0, taxas: 0, estornos: 0, taxaPendente: false };
       pr.v += val;
       pr.q += i.qtd;
       pr.c += custoLinha(i);
+      pr.taxas += taxas[indice];
+      if (taxa.pendente && val) pr.taxaPendente = true;
       if (i.prodId && !temCustoRegistrado(i)) pr.semCusto += i.qtd;
     });
     const u = (userById(v.userId) || {}).nome || '—'; const vv = vend[u] = vend[u] || { v: 0, n: 0 }; vv.v += v.total; vv.n++;
@@ -3641,10 +3662,10 @@ function relatorio(de, ate) {
       const nomeCategoria = p ? p.categoria : 'Serviços / avulsos';
       const c = cat[nomeCategoria] ||= { v: 0, q: 0, c: 0 };
       const k = item.prodId ? 'p' + item.prodId : 'a' + item.nome;
-      const pr = prod[k] ||= { nome: item.nome, prodId: item.prodId, v: 0, q: 0, c: 0, semCusto: 0 };
+      const pr = prod[k] ||= { nome: item.nome, prodId: item.prodId, v: 0, q: 0, c: 0, semCusto: 0, taxas: 0, estornos: 0, taxaPendente: false };
       const custoReposto = item.repor ? custoLinha(item) : 0;
       c.v -= item.valor; c.q -= item.qtd; c.c -= custoReposto;
-      pr.v -= item.valor; pr.q -= item.qtd; pr.c -= custoReposto;
+      pr.v -= item.valor; pr.q -= item.qtd; pr.c -= custoReposto; pr.estornos += item.valor;
       if (item.repor && !temCustoRegistrado(item)) pr.semCusto += item.qtd;
       if (!item.prodId) servicos -= item.valor;
     }
@@ -3669,7 +3690,8 @@ function relatorio(de, ate) {
       k = mo === 12 ? `${yy + 1}-01` : `${yy}-${pad(mo + 1)}`;
     }
   }
-  return { vs, m, forma, cat, prod, vend, servicos, descontos, despTot, lucroLiq: m.lucro - despTot,
+  return { vs, m, forma, cat, prod, vend, servicos, descontos, despTot, taxasRateadas, vendasTaxaPendente,
+    lucroLiq: m.lucro - despTot - taxasRateadas,
     osEnt, osAb, canc, serie, nd, devolucoes, totalDevolvido: sum(devolucoes, d => d.total) };
 }
 function relProdutosTabela(produtos, imprimir = false) {
@@ -3681,8 +3703,11 @@ function relProdutosTabela(produtos, imprimir = false) {
   return `
     ${!imprimir && temPendencias ? '<p class="muted small">Há vendas antigas com custo sem confirmação. Os resultados desses produtos e os totais gerais de lucro podem estar incompletos.</p>' : ''}
     <div class="${imprimir ? '' : 'tbl-wrap'}"><table class="${imprimir ? '' : 't'}">
-      <thead><tr><th>Produto</th><th class="${num}">Qtd. vendida</th><th class="${num}">Receita após descontos</th>${imprimir ? '' : `<th class="${num}">Custo dos vendidos</th><th class="${num}">Lucro bruto</th><th class="${num}">Margem</th>`}</tr></thead>
-      <tbody>${lista.map(p => `<tr><td>${esc(p.nome)}${!imprimir && p.semCusto ? `<div class="muted small">Custo a confirmar em ${p.semCusto} un.</div>` : ''}</td><td class="${num}">${p.q}</td><td class="${num}">${brl(p.v)}</td>${imprimir ? '' : `<td class="${num}">${valorPrivado((p.semCusto ? 'Parcial · ' : '') + brl(p.c))}</td><td class="${num}">${valorPrivado(p.semCusto ? '—' : brl(p.v - p.c))}</td><td class="${num}">${valorPrivado(p.semCusto || !p.v ? '—' : fmtPct(pct(p.v - p.c, p.v)))}</td>`}</tr>`).join('')}</tbody>
+      <thead><tr><th>Produto</th><th class="${num}">Qtd. líquida</th><th class="${num}">Receita após descontos e estornos</th>${imprimir ? '' : `<th class="${num}">Estornos</th><th class="${num}">Custo dos vendidos</th><th class="${num}">Taxas rateadas</th><th class="${num}">Resultado após taxas</th><th class="${num}">Margem</th>`}</tr></thead>
+      <tbody>${lista.map(p => {
+        const resultado = p.v - p.c - p.taxas;
+        return `<tr><td>${esc(p.nome)}${!imprimir && p.semCusto ? `<div class="muted small">Custo a confirmar em ${p.semCusto} un.</div>` : ''}</td><td class="${num}">${p.q}</td><td class="${num}">${brl(p.v)}</td>${imprimir ? '' : `<td class="${num}">${brl(p.estornos)}</td><td class="${num}">${valorPrivado((p.semCusto ? 'Parcial · ' : '') + brl(p.c))}</td><td class="${num}">${valorPrivado(p.taxaPendente ? 'Parcial · ' + brl(p.taxas) : brl(p.taxas))}</td><td class="${num}">${valorPrivado(p.semCusto || p.taxaPendente ? '—' : brl(resultado))}</td><td class="${num}">${valorPrivado(p.semCusto || p.taxaPendente || !p.v ? '—' : fmtPct(pct(resultado, p.v)))}</td>`}</tr>`;
+      }).join('')}</tbody>
     </table></div>`;
 }
 const AUDITORIA_CAMPOS = { custo: 'Custo', preco: 'Preço', estoque: 'Estoque', desconto: 'Desconto', total: 'Total',
@@ -3719,9 +3744,11 @@ VIEWS.relatorios = {
     return `<div class="toolbar"><div class="tabs">${P.map(([k, l]) => `<button class="tab ${relUI.periodo === k ? 'on' : ''}" data-act="relPer" data-p="${k}">${l}</button>`).join('')}</div>
       ${relUI.periodo === 'custom' ? `<input type="date" value="${de}" data-ch="relDe"><span class="muted">até</span><input type="date" value="${ate}" data-ch="relAte">` : `<span class="muted">${fmtKey(de)}${de !== ate ? ' a ' + fmtKey(ate) : ''}</span>`}
       <div class="sp"></div><button class="btn" data-act="relComparar">Comparar períodos</button><button class="btn" data-act="relIdadeEstoque">Idade do estoque</button><button class="btn" data-act="auditoriaLoja">Histórico de alterações</button><button class="btn" data-act="relCSV">Exportar CSV</button><button class="btn" data-act="relPrint">Imprimir relatório</button></div>
-    <div class="grid g4">${kpi('Faturamento', brl(r.m.fat), `${r.m.n} vendas · ticket ${brl(r.m.ticket)}`, 'dark')}${kpi('Lucro bruto', valorPrivado(brl(r.m.lucro)), valorPrivado('Margem ' + fmtPct(r.m.margem)))}${kpi('Despesas pagas', brl(r.despTot))}${kpi('Lucro líquido', valorPrivado(brl(r.lucroLiq)), 'Lucro bruto − despesas')}</div>
+    <div class="grid g4">${kpi('Faturamento', brl(r.m.fat), `${r.m.n} vendas · ticket ${brl(r.m.ticket)}`, 'dark')}${kpi('Lucro bruto', valorPrivado(brl(r.m.lucro)), valorPrivado('Margem ' + fmtPct(r.m.margem)))}${kpi('Despesas pagas', brl(r.despTot))}${kpi(r.vendasTaxaPendente || Object.values(r.prod).some(p => p.semCusto) ? 'Resultado parcial' : 'Resultado após despesas e taxas', valorPrivado(brl(r.lucroLiq)), valorPrivado('Taxas das vendas ' + brl(r.taxasRateadas)))}</div>
     <div class="grid g4 mt">${kpi('Custo das mercadorias', valorPrivado(brl(r.m.custo)))}${kpi('Descontos concedidos', brl(r.descontos))}${kpi('Receita de serviços', brl(r.servicos), `${r.osAb} OS abertas · ${r.osEnt} entregues`)}${kpi('Vendas canceladas', r.canc.length, brl(sum(r.canc, v => v.total)))}</div>
-    <section class="card mt"><div class="card-h"><h3>Resultado por produto</h3></div>${relProdutosTabela(r.prod)}</section>
+    <section class="card mt"><div class="card-h"><h3>Resultado por produto</h3></div>
+    ${r.vendasTaxaPendente ? `<p class="muted small">${r.vendasTaxaPendente} venda(s) com conciliação pendente ou divergente no período.</p>` : ''}
+    <p class="muted small">As taxas conciliadas são rateadas pelo valor capturado em cada meio de pagamento.</p>${relProdutosTabela(r.prod)}</section>
     ${r.devolucoes.length ? `<div class="card mt"><div class="card-h"><h3>Devoluções do período</h3></div>
       <p>${r.devolucoes.length} registro(s) · ${brl(r.totalDevolvido)} em estornos</p></div>` : ''}
     <div class="card mt"><div class="card-h"><h3>Faturamento ${r.nd <= 62 ? 'por dia' : 'por mês'}</h3></div>${barChart(r.serie, { h: 220 })}</div>

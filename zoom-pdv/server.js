@@ -18,6 +18,7 @@ const ESTATICOS = {
   '/index.html': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/custo-estoque.js': ['custo-estoque.js', 'text/javascript; charset=utf-8'],
+  '/resultado-loja.js': ['resultado-loja.js', 'text/javascript; charset=utf-8'],
   '/gestao-ui.js': ['gestao-ui.js', 'text/javascript; charset=utf-8'],
   '/balcao-ui.js': ['balcao-ui.js', 'text/javascript; charset=utf-8'],
   '/crediario-loja.js': ['crediario-loja.js', 'text/javascript; charset=utf-8'],
@@ -345,8 +346,16 @@ async function apiOperacoesLoja(req, res, rota) {
     }
     if (rota.startsWith('/api/loja/fiscal/')) {
       const acao = rota.split('/').pop();
-      if (!['situacao', 'consultar', 'emitir'].includes(acao)) return enviar(res, 404, { erro: 'Operação fiscal não encontrada.' });
-      return enviar(res, 200, await fiscalLoja(acao, corpo.vendaId));
+      if (!['situacao', 'consultar', 'emitir', 'xml', 'danfce'].includes(acao)) return enviar(res, 404, { erro: 'Operação fiscal não encontrada.' });
+      const resposta = await fiscalLoja(acao, corpo.vendaId);
+      if (!resposta.arquivo) {
+        if (['xml', 'danfce'].includes(acao)) return enviar(res, 404, { erro: 'Documento fiscal não encontrado.' });
+        return enviar(res, 200, resposta);
+      }
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': resposta.arquivo.length,
+        'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': 'attachment; filename="' + resposta.nome + '"' });
+      return res.end(resposta.arquivo);
     }
     if (rota === '/api/loja/permissoes') {
       const novo = structuredClone(db.state);

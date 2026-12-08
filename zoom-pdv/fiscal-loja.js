@@ -3,6 +3,8 @@ const crypto = require('node:crypto');
 const { ErroOperacao } = require('./operacoes-loja');
 
 const AMBIENTE = 'https://homologacao.focusnfe.com.br/v2/nfce';
+const ORIGEM = new URL(AMBIENTE).origin;
+const LIMITE_ARQUIVO = 6 * 1024 * 1024;
 const FORMAS = { dinheiro: '01', credito: '03', debito: '04', pix: '17' };
 const dinheiro = centavos => (centavos / 100).toFixed(2);
 const campo = (valor, formato) => typeof valor === 'string' && formato.test(valor);
@@ -75,18 +77,55 @@ function preparar(venda, perfil, data) {
 
 function criar({ bancoId, token, lerPerfil, lerEstado, salvarEstado, requisitar = fetch }) {
   const emAndamento = new Set();
+  const authorization = 'Basic ' + Buffer.from((token || '') + ':').toString('base64');
   async function chamar(url, opcoes) {
     let resp, documento;
     try {
       resp = await requisitar(url, {
         ...opcoes, redirect: 'error', signal: AbortSignal.timeout(11000),
-        headers: { authorization: 'Basic ' + Buffer.from(token + ':').toString('base64'), 'content-type': 'application/json' },
+        headers: { authorization, 'content-type': 'application/json' },
       });
       documento = await resp.json();
     } catch {
       throw new ErroOperacao(502, 'Resposta fiscal indisponível. Consulte a referência antes de tentar novamente.');
     }
     return { resp, documento };
+  }
+  async function baixar(documento, tipo, ref) {
+    if (!['autorizado', 'cancelado'].includes(documento.status)) {
+      throw new ErroOperacao(409, 'O emissor ainda não disponibilizou o documento.');
+    }
+    const caminho = tipo === 'xml' ? documento.caminho_xml_nota_fiscal : documento.caminho_danfe;
+    if (typeof caminho !== 'string' || !caminho) throw new ErroOperacao(404, 'O arquivo ainda não está disponível no emissor.');
+    let url;
+    try { url = new URL(caminho, ORIGEM); }
+    catch { throw new ErroOperacao(502, 'Caminho fiscal inválido.'); }
+    const extensao = (tipo === 'xml' ? /\.(xml)$/i : /\.(html?|pdf)$/i).exec(url.pathname)?.[1]?.toLowerCase();
+    if (url.origin !== ORIGEM || url.username || url.password || !url.pathname.startsWith('/arquivos/') || !extensao) {
+      throw new ErroOperacao(502, 'O emissor informou um caminho de arquivo inesperado.');
+    }
+    try {
+      const resposta = await requisitar(url, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(11000),
+        headers: { authorization } });
+      const aceitos = { xml: ['application/xml', 'text/xml'], htm: ['text/html'], html: ['text/html'], pdf: ['application/pdf'] };
+      const mime = resposta.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+      if (!resposta.ok || Number(resposta.headers.get('content-length')) > LIMITE_ARQUIVO || !resposta.body ||
+          (mime !== 'application/octet-stream' && !aceitos[extensao].includes(mime))) {
+        throw new ErroOperacao(502, 'O emissor não disponibilizou um arquivo no formato esperado.');
+      }
+      const partes = [];
+      let tamanho = 0;
+      for await (const parte of resposta.body) {
+        tamanho += parte.byteLength;
+        if (tamanho > LIMITE_ARQUIVO) throw new ErroOperacao(502, 'O arquivo fiscal excede o tamanho máximo.');
+        partes.push(parte);
+      }
+      if (!tamanho) throw new ErroOperacao(502, 'O emissor devolveu um arquivo vazio.');
+      return { arquivo: Buffer.concat(partes, tamanho), nome: ref + '-' + tipo + '.' + extensao };
+    } catch (e) {
+      if (e instanceof ErroOperacao) throw e;
+      throw new ErroOperacao(502, 'Não foi possível baixar o documento do emissor.');
+    }
   }
   return async (acao, vendaId) => {
     const atual = lerEstado();
@@ -118,9 +157,10 @@ function criar({ bancoId, token, lerPerfil, lerEstado, salvarEstado, requisitar 
         (documento.cnpj_emitente && documento.cnpj_emitente !== perfil.cnpj)) {
         throw new ErroOperacao(502, 'O emissor não retornou uma situação fiscal reconhecida para esta referência.');
       }
+      if (['xml', 'danfce'].includes(acao)) return await baixar(documento, acao, ref);
       const registro = {
         id: ref, vendaId, ref, status, ambiente: 'homologação',
-        chave: campo(documento.chave_nfe, /^\d{44}$/) ? documento.chave_nfe : null,
+        chave: /^(?:nfe|nfce)?(\d{44})$/i.exec(documento.chave_nfe || '')?.[1] || null,
         mensagem: String(documento.mensagem_sefaz || '').slice(0, 300),
         data: new Date().toISOString(),
       };
