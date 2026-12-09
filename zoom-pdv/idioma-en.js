@@ -1,6 +1,19 @@
 'use strict';
 // English interface catalog. Business values are kept in the source language.
 const mensagensIngles = Object.freeze({
+  "Mais": "More",
+  "Mais opções": "More options",
+  "Telas do sistema": "App sections",
+  "Navegação principal": "Main navigation",
+  "Sem conexão": "Offline",
+  "Ver sincronização": "Check sync",
+  "Sincronizando…": "Syncing…",
+  "Sincronizado": "Synced",
+  "Buscar produto ou código": "Search by product or code",
+  "Voltar aos produtos": "Back to products",
+  "Ver carrinho": "View cart",
+  "item": "item",
+  "itens": "items",
   "Cadastrar seminovo": "Add pre-owned phone",
   "Ficha do seminovo": "Pre-owned phone record",
   "Condição física": "Physical condition",

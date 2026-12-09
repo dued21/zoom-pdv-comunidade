@@ -69,9 +69,10 @@ const ICONS = {
   sol: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   lua: '<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/>',
   chat: '<path d="M21 12a8.5 8.5 0 0 1-12.6 7.4L3 21l1.6-5.2A8.5 8.5 0 1 1 21 12z"/><path d="M8.5 12h.01M12 12h.01M15.5 12h.01"/>',
+  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
 };
 ICONS.microscope = '<path d="M6 21h14M9 21v-4m-4 0h9m0 4a6 6 0 0 0 1-11M8 12l-2 2m1-4 6-7 4 3-6 7z"/>';
-const icon = n => `<svg class="i" viewBox="0 0 24 24">${ICONS[n] || ''}</svg>`;
+const icon = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
 
 /* ---------- tema claro / escuro (escolha de cada aparelho) ---------- */
 const TEMA_KEY = 'zoom-pdv-tema';
@@ -876,12 +877,13 @@ function toast(msg, type = '') {
 const modals = [];
 function openModal({ title = '', html = '', size = '', onOpen, onClose }) {
   const bg = document.createElement('div'); bg.className = 'modal-bg';
-  bg.innerHTML = `<div class="modal ${size}" role="dialog"><div class="modal-h"><h2>${title}</h2><button type="button" class="x" data-act="closeModal" aria-label="${traduzirTextoHtml("Fechar")}">×</button></div><div class="modal-c">${html}</div></div>`;
+  bg.innerHTML = `<div class="modal ${size}" role="dialog"><div class="modal-h"><h2 tabindex="-1">${title}</h2><button type="button" class="x" data-act="closeModal" aria-label="${traduzirTextoHtml("Fechar")}">×</button></div><div class="modal-c">${html}</div></div>`;
   document.body.appendChild(bg);
   modals.push({ el: bg, onClose });
   if (onOpen) onOpen(bg);
   const f = bg.querySelector('[autofocus]') || bg.querySelector('.modal-c input:not([type=hidden]):not([type=checkbox]):not([readonly]), .modal-c textarea');
-  if (f) setTimeout(() => f.focus(), 30);
+  const alvo = emToqueMovel() ? $('.modal-h h2', bg) : f;
+  if (alvo) setTimeout(() => { if (modals.at(-1)?.el === bg) alvo.focus({ preventScroll: emToqueMovel() }); }, 30);
   return bg;
 }
 function closeModal() {
@@ -993,7 +995,11 @@ document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if (!el || el.disabled) return;
   const fn = ACT[el.dataset.act];
-  if (fn) { e.preventDefault(); fn(el, e); }
+  if (fn) {
+    e.preventDefault();
+    if (el.hasAttribute('data-menu-movel') && modals.at(-1)?.el.contains(el)) closeModal();
+    fn(el, e);
+  }
 });
 document.addEventListener('input', e => { const el = e.target.closest('[data-in]'); if (el && IN[el.dataset.in]) IN[el.dataset.in](el, e); });
 document.addEventListener('change', e => { const el = e.target.closest('[data-ch]'); if (el && CH[el.dataset.ch]) CH[el.dataset.ch](el, e); });
@@ -1013,6 +1019,24 @@ document.addEventListener('keydown', e => {
 });
 
 // ===================== layout =====================
+const telaMovel = matchMedia('(max-width: 700px), (max-width: 960px) and (max-height: 550px) and (pointer: coarse)');
+const toque = matchMedia('(pointer: coarse)');
+const emToqueMovel = () => telaMovel.matches && toque.matches;
+if (window.visualViewport) {
+  const ajustarJanelaMovel = () => {
+    const viewport = window.visualViewport;
+    const raiz = document.documentElement;
+    if (emToqueMovel() && viewport.scale === 1 && window.innerHeight - viewport.height > 90) {
+      raiz.style.setProperty('--altura-visual', viewport.height + 'px');
+      raiz.style.setProperty('--topo-visual', viewport.offsetTop + 'px');
+    } else {
+      raiz.style.removeProperty('--altura-visual');
+      raiz.style.removeProperty('--topo-visual');
+    }
+  };
+  window.visualViewport.addEventListener('resize', ajustarJanelaMovel);
+  window.visualViewport.addEventListener('scroll', ajustarJanelaMovel);
+}
 const NAV = [
   { id: 'dashboard', label: 'Início', icon: 'home' },
   { id: 'pdv', label: 'Vender', icon: 'cart' },
@@ -1034,26 +1058,58 @@ const NAV = [
   { id: 'config', label: 'Configurações', icon: 'gear', admin: true },
 ];
 let ultimaView = null;
+const NAV_MOVEL = ['dashboard', 'pdv', 'os', 'estoque', 'produtos'];
 function podeVerTela(id) {
   if (VIEWS[id]?.admin && !isAdmin()) return false;
   return srv.escopo !== 'estoque' || ['estoque', 'produtos'].includes(id);
 }
+function navItem(n, nOs, extra = '') {
+  const atual = view === n.id;
+  return `<button class="nav ${atual ? 'on' : ''}" data-act="nav" data-v="${n.id}" ${atual ? 'aria-current="page"' : ''} ${extra}>${icon(n.icon)}<span>${traduzirTextoHtml(n.label)}</span>
+    ${n.id === 'os' && nOs ? `<em class="cnt">${nOs}</em>` : ''}</button>`;
+}
+function atalhosMoveis() {
+  return NAV_MOVEL.filter(podeVerTela).slice(0, 4).map(id => NAV.find(n => n.id === id));
+}
+ACT.menuMovel = el => {
+  const rapidos = new Set(atalhosMoveis().map(n => n.id));
+  const outrasTelas = NAV.filter(n => !rapidos.has(n.id) && podeVerTela(n.id));
+  const produtos = outrasTelas.findIndex(n => n.id === 'produtos');
+  if (produtos > 0) outrasTelas.unshift(...outrasTelas.splice(produtos, 1));
+  const botao = (acao, icone, texto, attrs = '') => `<button class="nav" data-act="${acao}" data-menu-movel ${attrs}>${icon(icone)}<span>${traduzirTextoHtml(texto)}</span></button>`;
+  openModal({ title: traduzirTextoHtml('Mais opções'), size: 'menu-movel', html: `<div class="modal-b">
+    ${outrasTelas.length ? `<nav class="menu-movel-grid" aria-label="${traduzirTextoHtml('Telas do sistema')}">${outrasTelas.map(n => navItem(n, 0, 'data-menu-movel')).join('')}</nav>` : ''}
+    <div class="menu-movel-preferencias">
+      ${srv.on ? botao('syncPainel', 'pulse', 'Sincronização') : ''}
+      ${isAdmin() ? `<button class="nav" data-act="toggleFinanceiro" data-menu-movel aria-pressed="${verFinanceiro()}">${textoFinanceiro()}</button>` : ''}
+      ${botao('temaTrocar', temaAtual() === 'escuro' ? 'sol' : 'lua', temaAtual() === 'escuro' ? 'Mudar para o modo claro' : 'Mudar para o modo escuro')}
+      ${seletorIdiomaPdv()}
+      ${srv.escopo !== 'estoque' ? botao('abrirWhatsIA', 'chat', 'WhatsApp IA') : ''}
+      ${botao('logout', 'logout', 'Trocar operador')}
+    </div>
+  </div>`, onClose: () => {
+    if (el.isConnected) { el.setAttribute('aria-expanded', 'false'); el.focus({ preventScroll: true }); }
+  } });
+  el.setAttribute('aria-expanded', 'true');
+};
 function render() {
   const app = $('#app');
+  const scroll = telaMovel.matches && view === ultimaView ? $('#content')?.scrollTop : 0;
   if ((!user || view !== 'microscopio') && ultimaView === 'microscopio') microscopio.parar();
-  if (!user) { ultimaView = null; app.innerHTML = loginView(); setTimeout(() => { const p = $('#login-pin'); if (p) p.focus(); }, 30); return; }
+  if (!user) { ultimaView = null; app.innerHTML = loginView(); if (!emToqueMovel()) setTimeout(() => $('#login-pin')?.focus(), 30); return; }
   let V = VIEWS[view];
   if (!V || !podeVerTela(view)) { view = srv.escopo === 'estoque' ? 'estoque' : 'dashboard'; V = VIEWS[view]; }
   const cx = caixaAberto();
   const nOs = state.os.filter(osAtiva).length;
   app.innerHTML = `<aside class="side">
     <div class="brand">${logoMark()}<div><b>${esc(state.config.loja.nome)}</b><small>${traduzirTextoHtml("Sistema PDV")}</small></div></div>
-    ${NAV.filter(n => podeVerTela(n.id)).map(n => `<button class="nav ${view === n.id ? 'on' : ''}" data-act="nav" data-v="${n.id}">${icon(n.icon)}<span>${traduzirTextoHtml(n.label)}</span>${n.id === 'os' && nOs ? `<em class="cnt">${nOs}</em>` : ''}</button>`).join('')}
+    ${NAV.filter(n => podeVerTela(n.id)).map(n => navItem(n, nOs)).join('')}
     <button class="nav" data-act="abrirWhatsIA" title="${traduzirTextoHtml("Abre o painel do atendimento com IA no WhatsApp")}">${icon('chat')}<span>${traduzirTextoHtml("WhatsApp IA")}</span></button>
     <div class="side-foot"><div class="me"><span class="avatar">${esc(initials(user.nome))}</span><div><b>${esc(user.nome)}</b><small>${nomePerfil(user.papel)}</small></div></div>
     <button class="nav" data-act="logout">${icon('logout')}<span>${traduzirTextoHtml("Trocar operador")}</span></button></div>
   </aside>
   <main class="main"><header class="top"><h1>${traduzirTextoHtml(V.title)}</h1><div class="sp"></div>
+    ${srv.on ? `<button class="sync-movel" data-act="syncPainel"><i></i><span></span></button>` : ''}
     <span id="save-ind"></span>${srv.on ? ("<button class=\"btn sm\" data-act=\"syncPainel\">" + traduzirTextoHtml("Sincronização") + "</button>") : ''}
     <button class="pill ${cx ? 'ok' : ''}" data-act="nav" data-v="caixa"><i class="dot"></i>${traduzirTextoHtml(cx ? 'Caixa aberto' : 'Caixa fechado')}</button>
     <span class="clock" id="clock"></span>
@@ -1061,8 +1117,14 @@ function render() {
     ${seletorIdiomaPdv()}
     ${temaBtn()}
     <button class="icon-btn" data-act="ajuda" title="${traduzirTextoHtml("Atalhos de teclado (F1)")}">?</button>
-  </header><section class="content ${V.cls || ''}${view !== ultimaView ? ' entra' : ''}" id="content">${V.render()}</section></main>`;
+  </header><section class="content ${V.cls || ''}${view !== ultimaView ? ' entra' : ''}" id="content">${V.render()}</section>
+    ${view === 'pdv' && cx ? `<div class="carrinho-movel" id="carrinho-movel" aria-live="polite">${pdvResumoMovel()}</div>` : ''}
+  </main><nav class="nav-movel" aria-label="${traduzirTextoHtml('Navegação principal')}">
+    ${atalhosMoveis().map(n => navItem(n, nOs)).join('')}
+    <button class="nav" data-act="menuMovel" aria-haspopup="dialog" aria-expanded="false">${icon('more')}<span>${traduzirTextoHtml('Mais')}</span></button>
+  </nav>`;
   ultimaView = view; // a animação de entrada só roda ao trocar de tela, não quando os dados chegam de outro aparelho
+  if (scroll) $('#content').scrollTop = scroll;
   updateSaveInd(); tick();
   if (V.mount) V.mount();
 }
@@ -1071,6 +1133,14 @@ VIEWS.reparos = { title: 'Central de reparos', render: reparos.render, mount: re
 VIEWS['reparos-iphone'] = { title: 'Acervo iPhone', render: reparosIphone.render, mount: reparosIphone.montar };
 function updateSaveInd() {
   if (typeof atualizarPainelSincronizacao === 'function') atualizarPainelSincronizacao();
+  const movel = $('.sync-movel');
+  if (movel) {
+    const problema = ['offline', 'negado', 'outroBanco', 'erro'].includes(srv.status) || (!srv.cacheOk && srv.pendente);
+    const texto = srv.status === 'offline' ? 'Sem conexão' : problema ? 'Ver sincronização' : srv.pendente || srv.enviando ? 'Sincronizando…' : 'Sincronizado';
+    movel.classList.toggle('warn', problema);
+    $('span', movel).textContent = traduzirTexto(texto);
+    movel.setAttribute('aria-label', traduzirTexto('Sincronização') + ' · ' + traduzirTexto(texto));
+  }
   const el = $('#save-ind'); if (!el) return;
   if (srv.on) {
     if (srv.status === 'negado') { el.innerHTML = ("<span class=\"pill warn\">" + traduzirTextoHtml("Acesso negado. Use o link ou QR code novo.") + "</span>"); return; }
@@ -1169,8 +1239,10 @@ function loginView() {
 }
 CH.idiomaPdv = el => {
   if (!definirIdiomaPdv(el.value)) return;
+  const menuMovel = el.closest('.menu-movel');
+  if (menuMovel) closeModal();
   render();
-  $('[data-ch="idiomaPdv"]')?.focus();
+  $(menuMovel ? '[data-act="menuMovel"]' : '[data-ch="idiomaPdv"]')?.focus();
 };
 ACT.temaTrocar = () => definirTema(temaAtual() === 'escuro' ? 'claro' : 'escuro');
 ACT.temaSet = el => definirTema(el.dataset.t);
@@ -1294,7 +1366,7 @@ function podeVenderQuantidade(p, qtd) {
   const reservas = reservadoBalcao(p.id);
   return qtd <= p.estoque - reservas || (!reservas && state.config.permitirSemEstoque);
 }
-const pdvUI = { busca: '', cat: 'Todas' };
+const pdvUI = { busca: '', cat: 'Todas', carrinhoMovel: false, rolagemCatalogo: 0 };
 const lineTotal = i => i.preco * i.qtd - (i.desc || 0);
 const nomeItemVenda = i => i.nome + (i.brinde ? ' ' + traduzirTexto('(brinde)') : '');
 function cartTotals() {
@@ -1310,15 +1382,34 @@ function filtrarProdutosPDV(q = pdvUI.busca) {
 }
 VIEWS.pdv = {
   title: 'Vender', cls: 'pdv-mode', render() {
+    if (!pdv.itens.length) pdvUI.carrinhoMovel = false;
     if (!caixaAberto()) return `<div class="empty big">${icon('wallet').replace('class="i"', 'class="i" style="width:48px;height:48px;color:#c7c7cc"')}<h2>${traduzirTextoHtml("Caixa fechado")}</h2><p>${traduzirTextoHtml("Abra o caixa para começar a vender.")}</p><button class="btn primary lg" data-act="abrirCaixaModal">${traduzirTextoHtml("Abrir caixa")}</button></div>`;
     const cats = ['Todas', ...state.categorias];
-    return `<div class="pdv"><div class="pdv-left">
-      <div class="pdv-search"><input id="pdv-busca" data-in="pdvBusca" placeholder="${traduzirTextoHtml("Buscar por nome, código ou passe o leitor (F2)")}" value="${esc(pdvUI.busca)}" autocomplete="off"><button class="btn" data-act="itemAvulso">${traduzirTextoHtml("+ Item avulso")} <span class="kbd">F8</span></button>${srv.on ? ("<button class=\"btn\" data-act=\"carrinhosAbrir\">" + traduzirTextoHtml("Em espera") + "</button>") : ''}</div>
+    return `<div class="pdv${pdvUI.carrinhoMovel && pdv.itens.length ? ' com-carrinho-movel' : ''}"><div class="pdv-left">
+      <div class="pdv-search"><input id="pdv-busca" data-in="pdvBusca" type="search" aria-label="${traduzirTextoHtml("Buscar produto")}" placeholder="${traduzirTextoHtml("Buscar produto ou código")}" value="${esc(pdvUI.busca)}" autocomplete="off" enterkeyhint="search"><button class="btn" data-act="itemAvulso">${traduzirTextoHtml("+ Item avulso")} <span class="kbd">F8</span></button>${srv.on ? ("<button class=\"btn\" data-act=\"carrinhosAbrir\">" + traduzirTextoHtml("Em espera") + "</button>") : ''}</div>
       <div class="chips">${cats.map(c => `<button class="chip ${pdvUI.cat === c ? 'on' : ''}" data-act="pdvCat" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}</div>
       <div class="pdv-grid" id="pdv-grid">${pdvGrid()}</div>
     </div><div class="cart" id="pdv-cart">${pdvCart()}</div></div>`;
   },
-  mount() { const b = $('#pdv-busca'); if (b) b.focus(); }
+  mount() { if (!emToqueMovel()) $('#pdv-busca')?.focus(); }
+};
+function pdvResumoMovel() {
+  const t = cartTotals();
+  const aberto = pdvUI.carrinhoMovel && pdv.itens.length > 0;
+  const rotulo = aberto ? 'Voltar aos produtos' : 'Ver carrinho';
+  return `<button class="btn ${!aberto && t.qtd ? 'primary' : ''}" data-act="pdvCarrinhoMovel" aria-controls="pdv-cart" aria-expanded="${aberto}" ${!t.qtd ? 'disabled' : ''}>
+    ${icon('cart')} <span>${traduzirTextoHtml(rotulo)} <small>${t.qtd} ${traduzirTextoHtml(t.qtd === 1 ? 'item' : 'itens')}</small></span>
+    <b class="num">${brl(t.total)}</b></button>`;
+}
+ACT.pdvCarrinhoMovel = () => {
+  if (!pdv.itens.length) return;
+  const content = $('#content');
+  if (!pdvUI.carrinhoMovel) pdvUI.rolagemCatalogo = content.scrollTop;
+  pdvUI.carrinhoMovel = !pdvUI.carrinhoMovel;
+  $('.pdv').classList.toggle('com-carrinho-movel', pdvUI.carrinhoMovel);
+  content.scrollTop = pdvUI.carrinhoMovel ? 0 : pdvUI.rolagemCatalogo;
+  $('#carrinho-movel').innerHTML = pdvResumoMovel();
+  $('[data-act="pdvCarrinhoMovel"]')?.focus({ preventScroll: true });
 };
 function pdvGrid() {
   const list = filtrarProdutosPDV().slice(0, 90);
@@ -1360,13 +1451,20 @@ const renderCart = () => {
   const c = $('#pdv-cart');
   if (c) {
     c.innerHTML = pdvCart();
-    if (!modals.length) $('#pdv-busca')?.focus();
+    if (!modals.length && !emToqueMovel()) $('#pdv-busca')?.focus();
+    if (!pdv.itens.length && pdvUI.carrinhoMovel) {
+      pdvUI.carrinhoMovel = false;
+      $('.pdv').classList.remove('com-carrinho-movel');
+      if (telaMovel.matches) $('#content').scrollTop = pdvUI.rolagemCatalogo;
+    }
   }
+  const movel = $('#carrinho-movel');
+  if (movel) movel.innerHTML = pdvResumoMovel();
   cartNovo = null;
   salvarRascunhoBalcao();
 };
 IN.pdvBusca = el => { pdvUI.busca = el.value; $('#pdv-grid').innerHTML = pdvGrid(); };
-ACT.pdvCat = el => { pdvUI.cat = el.dataset.cat; $$('.pdv-left .chip').forEach(c => c.classList.toggle('on', c.dataset.cat === pdvUI.cat)); $('#pdv-grid').innerHTML = pdvGrid(); $('#pdv-busca').focus(); };
+ACT.pdvCat = el => { pdvUI.cat = el.dataset.cat; $$('.pdv-left .chip').forEach(c => c.classList.toggle('on', c.dataset.cat === pdvUI.cat)); $('#pdv-grid').innerHTML = pdvGrid(); if (!emToqueMovel()) $('#pdv-busca').focus(); };
 function pdvEnter(raw) {
   let q = raw.trim(), qtd = 1;
   if (!q) { if (pdv.itens.length) ACT.finalizar(); return; }
@@ -1394,7 +1492,7 @@ function addToCart(p, qtd = 1) {
   }
   renderCart(); return true;
 }
-ACT.addProd = el => { addToCart(prodById(+el.dataset.id)); const b = $('#pdv-busca'); if (b) b.focus(); };
+ACT.addProd = el => { addToCart(prodById(+el.dataset.id)); };
 const cartItem = key => pdv.itens.find(i => i.key === key);
 ACT.cartQty = el => {
   const i = cartItem(el.dataset.key); if (!i) return;
@@ -1672,7 +1770,9 @@ function renderPay() {
   <div class="pay-sum"><div><span>${traduzirTextoHtml("Pago")}</span><b>${brl(pago)}</b></div><div><span>${traduzirTextoHtml("Falta")}</span><b class="${rest ? 'neg' : ''}">${brl(rest)}</b></div><div><span>${traduzirTextoHtml("Troco")}</span><b class="${troco ? 'pos' : ''}">${brl(troco)}</b></div></div>`;
   const ok = $('#pay-ok'); ok.disabled = pago < t.total;
   const inp = $('#pay-valor');
-  if (inp) { inp.focus(); inp.select(); } else ok.focus();
+  if (!emToqueMovel()) {
+    if (inp) { inp.focus(); inp.select(); } else ok.focus();
+  }
   payPixAtualizar();
 }
 ACT.payForma = el => { const inp = $('#pay-valor'); const cur = inp ? inp.value : null; const t = cartTotals(); const rest = t.total - sum(pay.lista, p => p.valor); pay.txt = cur && parseMoney(cur) !== rest ? cur : null; pay.forma = el.dataset.f; renderPay(); };
@@ -1768,7 +1868,11 @@ function vendaOkModal(v) {
   openModal({ title: '', size: 'sm', html: `<div class="modal-b center"><div class="ok-ico">✓</div><h2>Venda nº ${pad(v.num, 6)} concluída</h2><div class="total-big num">${brl(v.total)}</div>${v.troco ? `<div class="troco">${traduzirTextoHtml("Troco:")} <b>${brl(v.troco)}</b></div>` : ''}</div>
   <div class="modal-f col"><button class="btn primary lg" data-act="novaVenda" autofocus>${traduzirTextoHtml("Nova venda")}</button><div class="row-flex"><button class="btn" data-act="printVenda" data-id="${v.id}">${traduzirTextoHtml("Imprimir comprovante")}</button>${garBtn(v)}${c && c.telefone ? `<button class="btn" data-act="whatsVenda" data-id="${v.id}">${traduzirTextoHtml("Enviar no WhatsApp")}</button>` : ''}</div></div>` });
 }
-ACT.novaVenda = () => { closeModal(); const b = $('#pdv-busca'); if (b) b.focus(); };
+ACT.novaVenda = () => {
+  closeModal();
+  if (emToqueMovel()) $('#content').scrollTop = 0;
+  else $('#pdv-busca')?.focus();
+};
 function cupomHTML(v) {
   const c = v.clienteId ? cliById(v.clienteId) : null; const u = userById(v.userId);
   return `${lojaHeaderCupom()}<div class="c b">${traduzirTextoHtml("COMPROVANTE DE VENDA")}</div><div class="c">Nº ${pad(v.num, 6)} · ${fmtDT(v.data)}</div>
@@ -2014,10 +2118,10 @@ function prodFiltrados() {
 function prodTable() {
   const list = prodFiltrados();
   if (!list.length) return ("<div class=\"empty\">" + traduzirTextoHtml("Nenhum produto encontrado.") + "</div>");
-  return `<div class="tbl-wrap"><table class="t"><thead><tr><th>${traduzirTextoHtml("Código")}</th><th>${traduzirTextoHtml("Produto")}</th><th>${traduzirTextoHtml("Categoria")}</th><th class="right">${traduzirTextoHtml("Custo")}</th><th class="right">${traduzirTextoHtml("Preço")}</th><th class="right">${traduzirTextoHtml("Margem")}</th><th class="right">${traduzirTextoHtml("Estoque")}</th><th></th></tr></thead><tbody>
-  ${list.map(p => `<tr class="click ${p.ativo ? '' : 'off'}" data-act="prodEdit" data-id="${p.id}"><td class="num">${esc(p.codigo)}</td><td><div class="prod-nome">${fotoTag(p.foto, 'mini') || `<span class="foto mini vazia">${icon('camera')}</span>`}<div><b>${esc(nomeProduto(p))}</b><small>${esc([p.marca, p.barras].filter(Boolean).join(' · '))}${p.imei ? ' · controla IMEI' : ''}</small></div></div></td><td><span class="tag" style="${catStyle(p.categoria)}">${esc(p.categoria)}</span></td>
-    <td class="right num">${valorPrivado(brl(p.custo))}</td><td class="right num b">${brl(p.preco)}</td><td class="right num">${valorPrivado(fmtPct(pct(p.preco - p.custo, p.preco)))}</td>
-    <td class="right">${p.estoque <= 0 ? badge(p.estoque, 'red') : p.estoque <= p.estoqueMin ? badge(p.estoque, 'orange') : `<b>${p.estoque}</b>`}</td>
+  return `<div class="tbl-wrap"><table class="t lista-movel produtos-movel"><thead><tr><th>${traduzirTextoHtml("Código")}</th><th>${traduzirTextoHtml("Produto")}</th><th>${traduzirTextoHtml("Categoria")}</th><th class="right">${traduzirTextoHtml("Custo")}</th><th class="right">${traduzirTextoHtml("Preço")}</th><th class="right">${traduzirTextoHtml("Margem")}</th><th class="right">${traduzirTextoHtml("Estoque")}</th><th></th></tr></thead><tbody>
+  ${list.map(p => `<tr class="click ${p.ativo ? '' : 'off'}" data-act="prodEdit" data-id="${p.id}"><td class="num" data-rotulo="${traduzirTextoHtml('Código')}">${esc(p.codigo)}</td><td><div class="prod-nome">${fotoTag(p.foto, 'mini') || `<span class="foto mini vazia">${icon('camera')}</span>`}<div><b>${esc(nomeProduto(p))}</b><small>${esc([p.marca, p.barras].filter(Boolean).join(' · '))}${p.imei ? ' · controla IMEI' : ''}</small></div></div></td><td><span class="tag" style="${catStyle(p.categoria)}">${esc(p.categoria)}</span></td>
+    <td class="right num" data-rotulo="${traduzirTextoHtml('Custo')}">${valorPrivado(brl(p.custo))}</td><td class="right num b" data-rotulo="${traduzirTextoHtml('Preço')}">${brl(p.preco)}</td><td class="right num" data-rotulo="${traduzirTextoHtml('Margem')}">${valorPrivado(fmtPct(pct(p.preco - p.custo, p.preco)))}</td>
+    <td class="right" data-rotulo="${traduzirTextoHtml('Estoque')}">${p.estoque <= 0 ? badge(p.estoque, 'red') : p.estoque <= p.estoqueMin ? badge(p.estoque, 'orange') : `<b>${p.estoque}</b>`}</td>
     <td><div class="acts"><button class="btn sm" data-act="estMov" data-id="${p.id}">${traduzirTextoHtml("Estoque")}</button><button class="btn sm" data-act="prodHist" data-id="${p.id}">${traduzirTextoHtml("Histórico")}</button></div></td></tr>`).join('')}
   </tbody><tfoot><tr><td colspan="3">${list.length} produto(s)</td><td colspan="5" class="right muted">Em estoque: ${sum(list, p => Math.max(0, p.estoque))} un. · custo registrado ${valorPrivado(brl(sum(list, p => custoEstoque.saldo(p).total ?? 0)))}</td></tr></tfoot></table></div>`;
 }
@@ -2742,8 +2846,8 @@ function osFiltradas() {
 function osTable() {
   const list = osFiltradas(); const hoje = dayKey();
   if (!list.length) return ("<div class=\"empty\">" + traduzirTextoHtml("Nenhuma ordem de serviço aqui.") + "</div>");
-  return `<div class="tbl-wrap"><table class="t"><thead><tr><th>OS</th><th>${traduzirTextoHtml("Entrada")}</th><th>${traduzirTextoHtml("Cliente")}</th><th>${traduzirTextoHtml("Aparelho")}</th><th>${traduzirTextoHtml("Defeito")}</th><th>Status</th><th>${traduzirTextoHtml("Previsão")}</th><th class="right">${traduzirTextoHtml("Valor")}</th></tr></thead><tbody>
-  ${list.map(o => { const c = cliById(o.clienteId) || {}; const atraso = osAtiva(o) && o.previsao && o.previsao < hoje; return `<tr class="click" data-act="osAbrir" data-id="${o.id}"><td class="b">${pad(o.num, 4)}</td><td>${fmtD(o.data)}</td><td>${esc(c.nome || '-')}<small>${esc(c.telefone || '')}</small></td><td>${esc(aparelhoTxt(o))}<small>${esc(o.aparelho.imei || '')}</small></td><td>${esc(o.defeito.length > 50 ? o.defeito.slice(0, 50) + '…' : o.defeito)}</td><td>${badge(traduzirTexto(o.status), OS_COR[o.status])}</td><td class="${atraso ? 'overdue' : ''}">${o.previsao ? fmtKey(o.previsao) : '—'}${atraso ? ' (atrasada)' : ''}</td><td class="right num">${brl(osTotais(o).total)}</td></tr>`; }).join('')}
+  return `<div class="tbl-wrap"><table class="t lista-movel ordens-movel"><thead><tr><th>OS</th><th>${traduzirTextoHtml("Entrada")}</th><th>${traduzirTextoHtml("Cliente")}</th><th>${traduzirTextoHtml("Aparelho")}</th><th>${traduzirTextoHtml("Defeito")}</th><th>Status</th><th>${traduzirTextoHtml("Previsão")}</th><th class="right">${traduzirTextoHtml("Valor")}</th></tr></thead><tbody>
+  ${list.map(o => { const c = cliById(o.clienteId) || {}; const atraso = osAtiva(o) && o.previsao && o.previsao < hoje; return `<tr class="click" data-act="osAbrir" data-id="${o.id}"><td class="b" data-rotulo="OS">${pad(o.num, 4)}</td><td data-rotulo="${traduzirTextoHtml('Entrada')}">${fmtD(o.data)}</td><td>${esc(c.nome || '-')}<small>${esc(c.telefone || '')}</small></td><td>${esc(aparelhoTxt(o))}<small>${esc(o.aparelho.imei || '')}</small></td><td data-rotulo="${traduzirTextoHtml('Defeito')}">${esc(o.defeito.length > 50 ? o.defeito.slice(0, 50) + '…' : o.defeito)}</td><td>${badge(traduzirTexto(o.status), OS_COR[o.status])}</td><td class="${atraso ? 'overdue' : ''}" data-rotulo="${traduzirTextoHtml('Previsão')}">${o.previsao ? fmtKey(o.previsao) : '—'}${atraso ? ' (atrasada)' : ''}</td><td class="right num" data-rotulo="${traduzirTextoHtml('Valor')}">${brl(osTotais(o).total)}</td></tr>`; }).join('')}
   </tbody></table></div>`;
 }
 VIEWS.os = {
