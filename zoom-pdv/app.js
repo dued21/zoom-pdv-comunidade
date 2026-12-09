@@ -1624,12 +1624,13 @@ function erroCarrinhoIdentificado() {
     if (!/^[A-Z0-9][A-Z0-9./_-]{2,79}$/.test(numero) || item.qtd !== 1) {
       return `Informe um IMEI ou número de série válido para cada unidade de ${item.nome}.`;
     }
-    if (usados.has(numero)) return `O número ${numero} foi informado mais de uma vez no carrinho.`;
-    const unidade = state.unidadesSeriais.find(u => u.id === numero);
+    const unidade = state.unidadesSeriais.find(u => [u.id, u.relatorio3u?.serial, u.relatorio3u?.imei, u.relatorio3u?.imei2].includes(numero));
+    const chave = unidade?.id || numero;
+    if (usados.has(chave)) return `O número ${numero} foi informado mais de uma vez no carrinho.`;
     if (unidade && (unidade.prodId !== item.prodId || unidade.status !== 'em estoque')) {
       return `A série ${numero} pertence a outro produto ou já foi baixada.`;
     }
-    usados.add(numero);
+    usados.add(chave);
   }
   return '';
 }
@@ -2055,6 +2056,11 @@ function prodModal(id, modelo) {
     ${fld(traduzirTexto("Marca"), 'marca', p.marca, 'c4')}${fld(traduzirTexto("Código interno"), 'codigo', p.codigo, 'c4', 'placeholder="automático"')}${fld(traduzirTexto("Código de barras (EAN)"), 'barras', p.barras, 'c4', 'placeholder="passe o leitor aqui"')}
     ${fld(traduzirTexto('Modelo'), 'modelo', p.modelo, 'c8', 'maxlength="100"')}
     <div class="field c4"><button class="btn" type="button" data-act="prodSelecionarModelo" aria-haspopup="dialog">${traduzirTextoHtml('Escolher modelo')}</button></div>
+    ${!id && srv.on && isAdmin() ? `<div class="c12">
+      ${estoqueBotaoRelatorio3u('produtoRelatorio3u')}
+      <button class="btn sm ghost" type="button" data-act="prodLimparRelatorio3u" hidden>${traduzirTextoHtml('Remover relatório')}</button>
+      <p class="hint" data-resumo-relatorio hidden></p>
+    </div>` : ''}
     ${fld(traduzirTexto("Grupo de variações"), 'grupoVariacao', p.variacao?.grupo, 'c3', 'maxlength="80"')}
     ${fld(traduzirTexto("Cor"), 'corVariacao', p.variacao?.cor, 'c3', 'maxlength="40"')}
     ${fld(traduzirTexto("Tamanho"), 'tamanhoVariacao', p.variacao?.tamanho, 'c3', 'maxlength="40"')}
@@ -2123,6 +2129,7 @@ IN.prodCalc = el => {
   $('#prod-margem [data-finance-value]').textContent = preco ? fmtPct(pct(preco - custo, preco)) + ' · ' + brl(preco - custo) : '—';
 };
 FORMS.produto = async f => {
+  if (f.dataset.salvando) return;
   const d = formData(f); const id = +f.dataset.id || null;
   if (!d.nome.trim()) return toast(traduzirTexto("Informe o nome"), 'warn');
   const preco = parseMoney(d.preco);
@@ -2134,16 +2141,31 @@ FORMS.produto = async f => {
   if (codigo && state.produtos.some(p => p.id !== id && norm(p.codigo) === norm(codigo))) return toast(traduzirTexto("Já existe produto com esse código"), 'bad');
   if (barras && state.produtos.some(p => p.id !== id && p.barras === barras)) return toast(traduzirTexto("Já existe produto com esse código de barras"), 'bad');
   if (fotoEnviando) return toast(traduzirTexto("Espere a foto terminar de enviar"), 'warn');
+  const relatorio = estoqueRelatorios3u.get(f);
   const pAtual = id && prodById(id);
   const idProposto = id || (state.seq.produtos || 0) + 1;
-  if ((!pAtual || pAtual.preco !== preco || pAtual.custo !== custo) &&
+  if (!relatorio && (!pAtual || pAtual.preco !== preco || pAtual.custo !== custo) &&
       !await prepararAutorizacao({ tipo: 'preco', ref: idProposto + '/' + preco + '/' + custo, valor: Math.max(preco, custo) })) return;
   const estoqueInicial = parseInt(d.estoque, 10) || 0;
-  if (!id && estoqueInicial && !await prepararAutorizacao({ tipo: 'estoque', ref: idProposto + '/' + estoqueInicial, valor: estoqueInicial })) return;
+  if (!id && !relatorio && estoqueInicial && !await prepararAutorizacao({ tipo: 'estoque', ref: idProposto + '/' + estoqueInicial, valor: estoqueInicial })) return;
   const data = { foto: d.foto || '', nome: d.nome.trim(), categoria: d.categoria, marca: d.marca.trim(), barras, custo, custoInformado: true, preco, estoqueMin: parseInt(d.estoqueMin, 10) || 0, imei: d.imei, ativo: d.ativo, obs: d.obs, garantiaDias: String(d.garantiaDias).trim() === '' ? null : Math.max(0, parseInt(d.garantiaDias, 10) || 0) };
   data.modelo = d.modelo.trim().slice(0, 100);
   data.variacao = { grupo: d.grupoVariacao.trim().slice(0, 80), cor: d.corVariacao.trim().slice(0, 40),
     tamanho: d.tamanhoVariacao.trim().slice(0, 40), capacidade: d.capacidadeVariacao.trim().slice(0, 40) };
+  if (relatorio) {
+    if (norm(data.marca) !== 'apple' || norm(data.modelo) !== norm(relatorio.modelo)) {
+      return toast(traduzirTexto('A marca e o modelo precisam corresponder ao relatório importado.'), 'warn');
+    }
+    f.dataset.salvando = '1';
+    try {
+      await operarLoja('series/importar-3utools', { produto: { ...data, codigo }, relatorio }, true);
+      if (f.isConnected && !f.closest('.saindo')) closeModal();
+      render();
+      toast(traduzirTexto('Produto e unidade cadastrados no estoque.'), 'ok');
+    } catch (e) { toast(e.message, 'warn'); }
+    finally { delete f.dataset.salvando; }
+    return;
+  }
   if (id) { const p = prodById(id); Object.assign(p, data, { codigo: codigo || p.codigo }); delete p.exemplo; }
   else {
     const nid = nextId('produtos');
@@ -2171,6 +2193,7 @@ function estMovModal(id) {
     ${sel(traduzirTexto("Tipo"), 'tipo', [['entrada', 'Entrada (+) chegou mercadoria'], ['saida', 'Saída (−) consumo interno'],
       ['perda', 'Perda ou avaria (−)'], ['ajuste', 'Ajuste: definir quantidade exata']], 'entrada', 'c12')}
     ${fld(traduzirTexto("Quantidade"), 'qtd', '', 'c6', 'type="number" min="0" step="1" required autofocus')}${moneyFld(traduzirTexto("Custo unit. (opcional)"), 'custo', 0, 'c6')}${fld(traduzirTexto("Motivo / observação"), 'obs', '', 'c12')}
+    ${p.imei && srv.on && isAdmin() ? `<div class="c12"><button type="button" class="btn sm" data-act="seriesAbrir" data-id="${id}">${traduzirTextoHtml('Importar TXT do 3uTools')}</button></div>` : ''}
   </div></div>${foot(traduzirTexto("Confirmar"))}</form>` });
 }
 FORMS.estMov = async f => {
@@ -3201,12 +3224,11 @@ function osInterpretarRelatorio3u(texto) {
   return { aparelho, icloud: status ? { status, fonte: '3utools' } : null };
 }
 ACT.osEscolherRelatorio3u = () => $('#os-relatorio-3u')?.click();
-CH.osRelatorio3u = async input => {
-  const arquivo = input.files[0], sessao = osSessao;
+async function lerRelatorio3u(input) {
+  const arquivo = input.files[0];
   input.value = '';
-  if (!arquivo || !sessao || sessao.ocupado) return;
-  const aviso = chave => toast(traduzirTexto(chave), 'warn');
-  if (arquivo.size > 512 * 1024) return aviso('O relatório TXT deve ter até 512 KB.');
+  if (!arquivo) return null;
+  if (arquivo.size > 512 * 1024) throw new Error('O relatório TXT deve ter até 512 KB.');
   let relatorio;
   try {
     const bytes = new Uint8Array(await arquivo.arrayBuffer());
@@ -3220,24 +3242,36 @@ CH.osRelatorio3u = async input => {
     }
     relatorio = osInterpretarRelatorio3u(texto);
   } catch {
-    if (osSessao === sessao && input.isConnected) aviso('Não foi possível ler o arquivo TXT.');
-    return;
+    throw new Error('Não foi possível ler o arquivo TXT.');
   }
-  if (osSessao !== sessao || !input.isConnected || sessao.ocupado) return;
-  if (!relatorio) return aviso('Selecione o TXT exportado pelo Relatório de Verificação do 3uTools.');
-  osSync();
-  const { aparelho, icloud } = relatorio;
-  if (['serial', 'imei', 'imei2'].some(k => aparelho[k] && osDraft.aparelho[k] && norm(aparelho[k]) !== norm(osDraft.aparelho[k]))) {
-    return aviso('O número de série ou IMEI do relatório diverge do aparelho desta OS.');
-  }
+  if (!relatorio) throw new Error('Selecione o TXT exportado pelo Relatório de Verificação do 3uTools.');
+  return relatorio;
+}
+function previaRelatorio3u({ aparelho, icloud }) {
   const campos = { tipo: 'Tipo', marca: 'Marca', modelo: 'Modelo', cor: 'Cor', serial: 'Número de série', imei: 'IMEI', imei2: 'IMEI 2',
     versaoSistema: 'Versão do sistema', ...Object.fromEntries(Object.entries(OS_MEDIDAS_APARELHO).map(([k, m]) => [k, m.rotulo])) };
   const linhas = Object.entries(aparelho).map(([k, v]) => [campos[k], k === 'tipo' ? traduzirTexto(v) : v]);
-  const manterIcloud = icloud?.status === 'inconclusivo' && ['ativado', 'desativado'].includes(osDraft.icloud?.status);
   if (icloud) linhas.push(['Status do iCloud', traduzirTexto(OS_ICLOUD_STATUS[icloud.status])]);
-  const previa = linhas.map(([rotulo, valor]) => `${traduzirTextoHtml(rotulo)} · <b>${esc(valor)}</b>`).join('<br>');
+  return linhas.map(([rotulo, valor]) => `${traduzirTextoHtml(rotulo)} · <b>${esc(valor)}</b>`).join('<br>');
+}
+CH.osRelatorio3u = async input => {
+  const sessao = osSessao;
+  if (!sessao || sessao.ocupado) return;
+  let relatorio;
+  try { relatorio = await lerRelatorio3u(input); }
+  catch (e) {
+    if (osSessao === sessao && input.isConnected) toast(traduzirTexto(e.message), 'warn');
+    return;
+  }
+  if (!relatorio || osSessao !== sessao || !input.isConnected || sessao.ocupado) return;
+  osSync();
+  const { aparelho, icloud } = relatorio;
+  if (['serial', 'imei', 'imei2'].some(k => aparelho[k] && osDraft.aparelho[k] && norm(aparelho[k]) !== norm(osDraft.aparelho[k]))) {
+    return toast(traduzirTexto('O número de série ou IMEI do relatório diverge do aparelho desta OS.'), 'warn');
+  }
+  const manterIcloud = icloud?.status === 'inconclusivo' && ['ativado', 'desativado'].includes(osDraft.icloud?.status);
   const mensagem = manterIcloud ? 'O resultado inconclusivo do relatório mantém o status do iCloud já registrado.' : 'Revise os dados que serão copiados para a ficha do aparelho.';
-  if (!(await confirmDialog(`${traduzirTextoHtml(mensagem)}<br><br>${previa}`,
+  if (!(await confirmDialog(`${traduzirTextoHtml(mensagem)}<br><br>${previaRelatorio3u(relatorio)}`,
     { title: traduzirTextoHtml('Revisar relatório do 3uTools'), ok: traduzirTextoHtml('Preencher ficha') })) || osSessao !== sessao || !input.isConnected) return;
   Object.assign(osDraft.aparelho, aparelho);
   if (icloud && !manterIcloud && !osMesmoIcloud(osDraft.icloud, icloud)) osDraft.icloud = icloud;

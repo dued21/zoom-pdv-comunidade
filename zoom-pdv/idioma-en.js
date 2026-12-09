@@ -1,6 +1,23 @@
 'use strict';
 // English interface catalog. Business values are kept in the source language.
 const mensagensIngles = Object.freeze({
+  "Remover relatório": "Remove report",
+  "A marca e o modelo precisam corresponder ao relatório importado.": "The brand and model must match the imported report.",
+  "Produto e unidade cadastrados no estoque.": "Product and unit added to inventory.",
+  "Identificar a unidade": "Identify the unit",
+  "Continuar": "Continue",
+  "Movimento": "Movement",
+  "Informe o IMEI ou número de série da unidade.": "Enter the unit's IMEI or serial number.",
+  "IMEI ou número de série inválido.": "Invalid IMEI or serial number.",
+  "O produto será cadastrado com uma unidade identificada.": "The product will be created with one identified unit.",
+  "Relatório pronto para salvar com uma unidade.": "Report ready to save with one unit.",
+  "Dar entrada de uma unidade": "Add one unit to inventory",
+  "Identificar unidade que já está no estoque": "Identify a unit already in inventory",
+  "Salvar relatório": "Save report",
+  "Unidade adicionada ao estoque.": "Unit added to inventory.",
+  "Relatório vinculado à unidade.": "Report linked to the unit.",
+  "Relatório do 3uTools": "3uTools report",
+  "Ver relatório": "View report",
   "Escolher marca": "Choose brand",
   "Escolher modelo": "Choose model",
   "Buscar marca": "Search brands",

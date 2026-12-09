@@ -437,6 +437,11 @@ async function apiOperacoesLoja(req, res, rota) {
       return enviar(res, 200, { catalogo: gestaoEstoque.catalogoContagem(db.state), inventarios: (db.state.inventarios || []).slice(-30).reverse() });
     }
     const novo = structuredClone(db.state);
+    if (rota === '/api/loja/series/importar-3utools') {
+      const registro = seriesLoja.importarRelatorio(novo, corpo, operador, data);
+      salvarEstado(novo);
+      return enviar(res, 200, { ...registro, rev: db.rev });
+    }
     if (rota === '/api/loja/series/cadastrar') {
       const registros = seriesLoja.cadastrar(novo, corpo, operador, data);
       salvarEstado(novo);
