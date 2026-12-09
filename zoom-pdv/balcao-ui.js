@@ -108,7 +108,7 @@ CH.produtoRelatorio3u = async input => {
   const f = input.form;
   if (f.dataset.salvando) return;
   const r = await estoqueLerRelatorio3u(input);
-  if (!r || !await confirmDialog(`${traduzirTextoHtml('O produto será cadastrado com uma unidade identificada.')}<br><br>${previaRelatorio3u(r)}`,
+  if (!r || !await confirmDialog(`${traduzirTextoHtml('O produto será cadastrado com uma unidade identificada.')}<br><br>${previaRelatorio3u(r)}${pecasRelatorio3u(r.pecas)}`,
     { title: traduzirTextoHtml('Revisar relatório do 3uTools'), ok: traduzirTextoHtml('Preencher ficha') })) return;
   if (!f.isConnected || f.closest('.saindo') || f.dataset.salvando) return;
   const a = r.aparelho;
@@ -126,9 +126,19 @@ CH.produtoRelatorio3u = async input => {
   f.imei.disabled = true;
   f.estoque.value = '1';
   f.estoque.readOnly = true;
-  estoqueRelatorios3u.set(f, { ...a, icloud: r.icloud?.status });
+  if (f.seminovoBateria) {
+    for (const [campo, valor] of [['seminovoImei', a.imei], ['seminovoSerial', a.serial], ['seminovoBateria', a.bateriaSaude]]) {
+      f[campo].value = valor ?? '';
+      f[campo].readOnly = valor != null;
+    }
+  }
+  estoqueRelatorios3u.set(f, { ...a, icloud: r.icloud?.status, pecas: r.pecas });
+  const pecas = $('[data-prod-pecas-3u]', f);
+  pecas.innerHTML = pecasRelatorio3u(r.pecas);
+  pecas.hidden = false;
   const resumo = $('[data-resumo-relatorio]', f);
-  resumo.textContent = traduzirTexto('Relatório pronto para salvar com uma unidade.') + ' ' + (a.imei || a.serial || a.imei2);
+  resumo.textContent = [traduzirTexto('Relatório pronto para salvar com uma unidade.'), (a.imei || a.serial || a.imei2),
+    a.bateriaSaude != null ? `${traduzirTexto('Saúde da bateria')} ${a.bateriaSaude}%` : ''].filter(Boolean).join(' · ');
   resumo.hidden = false;
   $('[data-act="prodLimparRelatorio3u"]', f).hidden = false;
 };
@@ -136,10 +146,18 @@ ACT.prodLimparRelatorio3u = el => {
   const f = el.form;
   if (f.dataset.salvando) return;
   estoqueRelatorios3u.delete(f);
-  f.imei.disabled = false;
-  f.estoque.readOnly = false;
-  f.estoque.value = '0';
+  if (f.seminovoBateria) {
+    for (const campo of ['seminovoImei', 'seminovoSerial', 'seminovoBateria']) {
+      if (f[campo].readOnly) f[campo].value = '';
+      f[campo].readOnly = false;
+    }
+  } else {
+    f.imei.disabled = false;
+    f.estoque.readOnly = false;
+    f.estoque.value = '0';
+  }
   $('[data-resumo-relatorio]', f).hidden = true;
+  $('[data-prod-pecas-3u]', f).hidden = true;
   el.hidden = true;
 };
 ACT.seriesAbrir = el => {
@@ -150,7 +168,7 @@ ACT.seriesAbrir = el => {
     <p><b>${esc(nomeProduto(p))}</b> · ${unidades.filter(u => u.status === 'em estoque').length} identificada(s) de ${p.estoque} em estoque</p>
     <div class="tbl-wrap"><table class="t"><thead><tr><th>${traduzirTextoHtml("IMEI ou série")}</th><th>${traduzirTextoHtml("Situação")}</th><th>${traduzirTextoHtml("Atualização")}</th><th></th></tr></thead><tbody>${unidades.map(u =>
       `<tr><td>${esc(u.id)}</td><td>${esc(u.status)}</td><td>${fmtDT(u.atualizadaEm || u.data)}</td>
-      <td>${u.relatorio3u ? `<button type="button" class="btn sm" data-act="serieVerRelatorio" data-numero="${esc(u.id)}">${traduzirTextoHtml('Ver relatório')}</button>` : ''}
+      <td>${u.relatorio3u || u.fichaSeminovo ? `<button type="button" class="btn sm" data-act="serieVerRelatorio" data-numero="${esc(u.id)}">${traduzirTextoHtml(u.fichaSeminovo ? 'Ver ficha' : 'Ver relatório')}</button>` : ''}
       ${u.status === 'em estoque' ? `<button type="button" class="btn sm" data-act="seriePerda" data-prod="${p.id}" data-numero="${esc(u.id)}">${traduzirTextoHtml("Registrar perda")}</button>` : ''}</td></tr>`).join('') ||
       ("<tr><td colspan=\"4\">" + traduzirTextoHtml("Nenhuma unidade identificada.") + "</td></tr>")}</tbody></table></div>
     <div class="field"><label for="estoque-series">${traduzirTextoHtml("Novos números, um por linha")}</label>
@@ -166,12 +184,12 @@ CH.serieRelatorio3u = async input => {
   if (!p) return;
   openModal({ title: traduzirTextoHtml('Revisar relatório do 3uTools'), size: 'sm', html: `
     <form data-form="serieImportar3u" data-id="${prodId}"><div class="modal-b">
-      <p><b>${esc(nomeProduto(p))}</b></p><p>${previaRelatorio3u(r)}</p>
+      <p><b>${esc(nomeProduto(p))}</b></p><p>${previaRelatorio3u(r)}</p>${pecasRelatorio3u(r.pecas)}
       <div class="form-grid">${sel(traduzirTextoHtml('Movimento'), 'movimento', [
         ['entrada', traduzirTexto('Dar entrada de uma unidade')], ['vincular', traduzirTexto('Identificar unidade que já está no estoque')],
       ], 'entrada', 'c12')}${moneyFld(traduzirTextoHtml('Custo unit. (opcional)'), 'custo', 0, 'c12')}</div>
     </div>${foot(traduzirTexto('Salvar relatório'))}</form>`,
-    onOpen: bg => estoqueRelatorios3u.set($('form', bg), { ...r.aparelho, icloud: r.icloud?.status }) });
+    onOpen: bg => estoqueRelatorios3u.set($('form', bg), { ...r.aparelho, icloud: r.icloud?.status, pecas: r.pecas }) });
 };
 FORMS.serieImportar3u = async f => {
   if (f.dataset.salvando) return;
@@ -194,12 +212,22 @@ FORMS.serieImportar3u = async f => {
   finally { delete f.dataset.salvando; }
 };
 ACT.serieVerRelatorio = el => {
-  const r = state.unidadesSeriais.find(u => u.id === el.dataset.numero)?.relatorio3u;
-  if (!r) return;
-  const { em, icloud, ...aparelho } = r;
-  openModal({ title: traduzirTextoHtml('Relatório do 3uTools'), size: 'sm', html: `
-    <div class="modal-b"><p>${previaRelatorio3u({ aparelho, icloud: icloud ? { status: icloud } : null })}</p>
-    <p class="muted small">${traduzirTextoHtml('Registro salvo em')} ${fmtDT(em)}.</p></div>` });
+  const unidade = state.unidadesSeriais.find(u => u.id === el.dataset.numero);
+  const r = unidade?.relatorio3u, f = unidade?.fichaSeminovo;
+  if (!r && !f) return;
+  const condicoes = { excelente: 'Excelente', bom: 'Bom', regular: 'Regular', avaria: 'Com avaria' };
+  const { em, icloud, pecas, ...aparelho } = r || {};
+  const linhas = f ? [
+    f.condicao && [traduzirTexto('Condição física'), traduzirTexto(condicoes[f.condicao])],
+    f.imei && ['IMEI', f.imei],
+    f.serial && [traduzirTexto('Número de série'), f.serial],
+    f.bateriaSaude != null && [traduzirTexto('Saúde da bateria (informada na loja)'), f.bateriaSaude + '%'],
+    f.obs && [traduzirTexto('Avarias e acessórios inclusos'), f.obs],
+  ].filter(Boolean) : [];
+  openModal({ title: traduzirTextoHtml(f ? 'Ficha do seminovo' : 'Relatório do 3uTools'), size: 'md', html: `
+    <div class="modal-b">${linhas.length ? `<p>${linhas.map(([k, v]) => `${esc(k)} · <b>${esc(v)}</b>`).join('<br>')}</p>` : ''}
+    ${r ? `<p>${previaRelatorio3u({ aparelho, icloud: icloud ? { status: icloud } : null })}</p>${pecasRelatorio3u(pecas)}
+    <p class="muted small">${traduzirTextoHtml('Registro salvo em')} ${fmtDT(em)}.</p>` : ''}</div>` });
 };
 FORMS.seriesCadastro = async f => {
   const id = +f.dataset.id;

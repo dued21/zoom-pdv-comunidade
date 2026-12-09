@@ -919,7 +919,7 @@ FORMS.prompt = f => pdResolve && pdResolve(f.v.value);
 const fld = (label, name, v, cls = 'c12', attrs = '') => `<div class="field ${cls}"><label>${label}</label><input name="${name}" value="${esc(v ?? '')}" ${attrs}></div>`;
 const area = (label, name, v, cls = 'c12', attrs = '') => `<div class="field ${cls}"><label>${label}</label><textarea name="${name}" rows="3" ${attrs}>${esc(v ?? '')}</textarea></div>`;
 const sel = (label, name, opts, v, cls = 'c12', attrs = '') => `<div class="field ${cls}"><label>${label}</label><select name="${name}" ${attrs}>${opts.map(o => { const [val, txt] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(val)}" ${String(val) === String(v ?? '') ? 'selected' : ''}>${esc(['status', 'forma', 'papel', 'tipoSenha', 'resultado'].includes(name) ? traduzirTexto(txt) : txt)}</option>`; }).join('')}</select></div>`;
-const chk = (label, name, v, cls = 'c12') => `<label class="chk ${cls}"><input type="checkbox" name="${name}" ${v ? 'checked' : ''}><span>${label}</span></label>`;
+const chk = (label, name, v, cls = 'c12', attrs = '') => `<label class="chk ${cls}"><input type="checkbox" name="${name}" ${v ? 'checked' : ''} ${attrs}><span>${label}</span></label>`;
 const moneyFld = (label, name, v, cls = 'c6', attrs = '') => fld(label, name, v ? moneyIn(v) : '', cls, `class="money" inputmode="decimal" placeholder="0,00" autocomplete="off" ${name === 'custo' ? entradaPrivada() : ''} ${attrs}`);
 function formData(f) { const o = {}; for (const el of f.elements) { if (!el.name) continue; o[el.name] = el.type === 'checkbox' ? el.checked : el.value; } return o; }
 const foot = (okLabel = 'Salvar', extra = '') => `<div class="modal-f">${extra}<div class="sp"></div><button type="button" class="btn" data-act="closeModal">${traduzirTextoHtml("Cancelar")}</button><button class="btn primary">${okLabel}</button></div>`;
@@ -1624,7 +1624,8 @@ function erroCarrinhoIdentificado() {
     if (!/^[A-Z0-9][A-Z0-9./_-]{2,79}$/.test(numero) || item.qtd !== 1) {
       return `Informe um IMEI ou número de série válido para cada unidade de ${item.nome}.`;
     }
-    const unidade = state.unidadesSeriais.find(u => [u.id, u.relatorio3u?.serial, u.relatorio3u?.imei, u.relatorio3u?.imei2].includes(numero));
+    const unidade = state.unidadesSeriais.find(u => [u.id, u.relatorio3u?.serial, u.relatorio3u?.imei, u.relatorio3u?.imei2,
+      u.fichaSeminovo?.serial, u.fichaSeminovo?.imei].includes(numero));
     const chave = unidade?.id || numero;
     if (usados.has(chave)) return `O número ${numero} foi informado mais de uma vez no carrinho.`;
     if (unidade && (unidade.prodId !== item.prodId || unidade.status !== 'em estoque')) {
@@ -2026,7 +2027,9 @@ VIEWS.produtos = {
     return `<div class="toolbar"><input class="search" data-in="prodBusca" placeholder="${traduzirTextoHtml("Buscar produto, código ou código de barras")}" value="${esc(prodUI.busca)}" autocomplete="off">
       <select data-ch="prodCat">${['Todas', ...state.categorias].map(c => `<option ${prodUI.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
       <div class="tabs">${f.map(([k, l]) => `<button class="tab ${prodUI.filtro === k ? 'on' : ''}" data-act="prodFiltro" data-f="${k}">${l}</button>`).join('')}</div><div class="sp"></div>
-      <button class="btn" data-act="pickCSV">${traduzirTextoHtml("Importar planilha")}</button><button class="btn" data-act="exportProd">${traduzirTextoHtml("Exportar")}</button><button class="btn" data-act="entradaModal">${traduzirTextoHtml("Entrada de mercadoria")}</button><button class="btn primary" data-act="novoProduto">${traduzirTextoHtml("+ Novo produto")}</button>
+      <button class="btn" data-act="pickCSV">${traduzirTextoHtml("Importar planilha")}</button><button class="btn" data-act="exportProd">${traduzirTextoHtml("Exportar")}</button><button class="btn" data-act="entradaModal">${traduzirTextoHtml("Entrada de mercadoria")}</button>
+      ${srv.on && isAdmin() ? `<button class="btn" data-act="novoSeminovo">${traduzirTextoHtml('Cadastrar seminovo')}</button>` : ''}
+      <button class="btn primary" data-act="novoProduto">${traduzirTextoHtml("+ Novo produto")}</button>
       <input type="file" id="csv-in" accept=".csv,text/csv" hidden data-ch="importCSV"></div>
     <div class="card" id="prod-table">${prodTable()}</div>`;
   }
@@ -2035,6 +2038,7 @@ IN.prodBusca = el => { prodUI.busca = el.value; $('#prod-table').innerHTML = pro
 CH.prodCat = el => { prodUI.cat = el.value; $('#prod-table').innerHTML = prodTable(); };
 ACT.prodFiltro = el => { prodUI.filtro = el.dataset.f; render(); };
 ACT.prodEdit = el => prodModal(+el.dataset.id);
+ACT.novoSeminovo = () => prodModal(null, null, true);
 ACT.prodVariacao = el => {
   const origem = prodById(+el.dataset.id);
   if (origem) {
@@ -2042,10 +2046,10 @@ ACT.prodVariacao = el => {
     prodModal(null, { ...origem, codigo: '', barras: '', estoque: 0, variacao: { grupo: origem.variacao?.grupo || origem.nome } });
   }
 };
-function prodModal(id, modelo) {
-  const p = id ? prodById(id) : modelo || { categoria: state.categorias[0], ativo: true, estoqueMin: 1, custo: 0, preco: 0 };
+function prodModal(id, modelo, seminovo = false) {
+  const p = id ? prodById(id) : modelo || { categoria: seminovo && state.categorias.includes('Smartphones') ? 'Smartphones' : state.categorias[0], ativo: true, estoqueMin: 1, custo: 0, preco: 0 };
   const mk = p.custo ? ((p.preco / p.custo - 1) * 100).toFixed(0) : '';
-  openModal({ title: id ? 'Editar produto' : 'Novo produto', size: 'lg', html: `<form data-form="produto" data-id="${id || ''}"><div class="modal-b">
+  openModal({ title: traduzirTextoHtml(id ? 'Editar produto' : seminovo ? 'Cadastrar seminovo' : 'Novo produto'), size: 'lg', html: `<form data-form="produto" data-id="${id || ''}"><div class="modal-b">
     <div class="foto-campo"><div class="foto-prev" id="prod-foto-prev">${fotoTag(p.foto, 'grande') || icon('camera')}</div>
       <div><b>${traduzirTextoHtml("Foto do produto")}</b><p class="muted small">${traduzirTextoHtml("Aparece na tela de venda e na lista de produtos. No celular, dá para tirar a foto na hora.")}</p>
         <input type="hidden" name="foto" value="${esc(p.foto || '')}"><input type="file" id="prod-foto-in" accept="image/*" hidden data-ch="prodFoto">
@@ -2053,14 +2057,27 @@ function prodModal(id, modelo) {
         <button type="button" class="btn sm link-danger" data-act="prodFotoTirar" id="prod-foto-del" ${p.foto ? '' : 'hidden'}>${traduzirTextoHtml("Remover")}</button></div></div></div>
     <div class="form-grid">
     ${fld(traduzirTexto("Nome do produto *"), 'nome', p.nome, 'c8', 'required autofocus placeholder="Ex.: Samsung Galaxy A15 128GB Azul"')}${sel(traduzirTexto("Categoria"), 'categoria', state.categorias, p.categoria, 'c4')}
-    ${fld(traduzirTexto("Marca"), 'marca', p.marca, 'c4')}${fld(traduzirTexto("Código interno"), 'codigo', p.codigo, 'c4', 'placeholder="automático"')}${fld(traduzirTexto("Código de barras (EAN)"), 'barras', p.barras, 'c4', 'placeholder="passe o leitor aqui"')}
-    ${fld(traduzirTexto('Modelo'), 'modelo', p.modelo, 'c8', 'maxlength="100"')}
-    <div class="field c4"><button class="btn" type="button" data-act="prodSelecionarModelo" aria-haspopup="dialog">${traduzirTextoHtml('Escolher modelo')}</button></div>
+    ${['marca', 'modelo'].map(campo => {
+      const rotulo = campo === 'marca' ? 'Marca' : 'Modelo';
+      const acao = campo === 'marca' ? 'prodSelecionarMarca' : 'prodSelecionarModelo';
+      return `<div class="field c6"><label for="prod-ap-${campo}">${traduzirTextoHtml(rotulo)}</label><div class="os-catalogo-campo">
+        <input id="prod-ap-${campo}" name="${campo}" value="${esc(p[campo])}" maxlength="100" autocomplete="off" data-ch="prodIdentificarModelo">
+        <button type="button" class="btn sm os-catalogo-abrir" data-act="${acao}" aria-label="${traduzirTextoHtml(campo === 'marca' ? 'Escolher marca' : 'Escolher modelo')}" aria-haspopup="dialog"><span aria-hidden="true">▾</span></button></div></div>`;
+    }).join('')}
     ${!id && srv.on && isAdmin() ? `<div class="c12">
       ${estoqueBotaoRelatorio3u('produtoRelatorio3u')}
       <button class="btn sm ghost" type="button" data-act="prodLimparRelatorio3u" hidden>${traduzirTextoHtml('Remover relatório')}</button>
       <p class="hint" data-resumo-relatorio hidden></p>
+      <div data-prod-pecas-3u hidden></div>
     </div>` : ''}
+    ${seminovo ? `<fieldset class="sect c12"><legend>${traduzirTextoHtml('Ficha do seminovo')}</legend><div class="form-grid">
+      ${fld('IMEI', 'seminovoImei', '', 'c6', 'inputmode="numeric" maxlength="15"')}
+      ${fld(traduzirTextoHtml('Número de série'), 'seminovoSerial', '', 'c6', 'maxlength="20"')}
+      ${sel(traduzirTextoHtml('Condição física'), 'seminovoCondicao', [['', traduzirTexto('Selecione…')], ['excelente', traduzirTexto('Excelente')], ['bom', traduzirTexto('Bom')], ['regular', traduzirTexto('Regular')], ['avaria', traduzirTexto('Com avaria')]], '', 'c6')}
+      ${fld(traduzirTextoHtml('Saúde da bateria (%)'), 'seminovoBateria', '', 'c6', 'type="number" min="0" max="100" step="1"')}
+      ${area(traduzirTextoHtml('Avarias e acessórios inclusos'), 'seminovoObs', '', 'c12', 'rows="2" maxlength="500"')}
+    </div></fieldset>` : ''}
+    ${fld(traduzirTexto("Código interno"), 'codigo', p.codigo, 'c6', 'placeholder="automático"')}${fld(traduzirTexto("Código de barras (EAN)"), 'barras', p.barras, 'c6', 'placeholder="passe o leitor aqui"')}
     ${fld(traduzirTexto("Grupo de variações"), 'grupoVariacao', p.variacao?.grupo, 'c3', 'maxlength="80"')}
     ${fld(traduzirTexto("Cor"), 'corVariacao', p.variacao?.cor, 'c3', 'maxlength="40"')}
     ${fld(traduzirTexto("Tamanho"), 'tamanhoVariacao', p.variacao?.tamanho, 'c3', 'maxlength="40"')}
@@ -2068,9 +2085,9 @@ function prodModal(id, modelo) {
     ${moneyFld(traduzirTexto("Custo unitário (R$) *"), 'custo', temCustoRegistrado(p) ? String(p.custo) : '', 'c3', 'required data-in="prodCalc"')}${fld('Markup %', 'markup', mk, 'c3', `inputmode="decimal" data-in="prodCalc" placeholder="${traduzirTextoHtml("ex.: 60")}" autocomplete="off" ${entradaPrivada()}`)}${moneyFld(traduzirTexto("Preço de venda *"), 'preco', p.preco, 'c3', 'data-in="prodCalc"')}
     <div class="field c3"><label>${traduzirTextoHtml("Margem de lucro")}</label><div id="prod-margem" style="padding:9px 0;font-weight:600">${valorPrivado(p.preco ? fmtPct(pct(p.preco - p.custo, p.preco)) + ' · ' + brl(p.preco - p.custo) : '—')}</div></div>
     <p class="hint c12">${traduzirTextoHtml("Informe quanto você pagou por uma unidade. Digite 0,00 se o produto realmente teve custo zero.")}</p>
-    ${id ? `<div class="field c3"><label>${traduzirTextoHtml("Estoque atual")}</label><div style="padding:9px 0"><b>${p.estoque}</b> <button type="button" class="btn sm ghost" data-act="estMov" data-id="${id}">${traduzirTextoHtml("ajustar")}</button></div></div>` : fld(traduzirTexto("Estoque inicial"), 'estoque', 0, 'c3', 'type="number" step="1" min="0"')}
+    ${id ? `<div class="field c3"><label>${traduzirTextoHtml("Estoque atual")}</label><div style="padding:9px 0"><b>${p.estoque}</b> <button type="button" class="btn sm ghost" data-act="estMov" data-id="${id}">${traduzirTextoHtml("ajustar")}</button></div></div>` : fld(traduzirTexto("Estoque inicial"), 'estoque', seminovo ? 1 : 0, 'c3', seminovo ? 'type="number" readonly' : 'type="number" step="1" min="0"')}
     ${fld(traduzirTexto("Estoque mínimo"), 'estoqueMin', p.estoqueMin, 'c3', 'type="number" step="1" min="0"')}
-    <div class="c6" style="display:flex;flex-direction:column;justify-content:flex-end">${chk(traduzirTexto("Controlar IMEI / nº de série na venda (celulares)"), 'imei', p.imei, '')}${chk(traduzirTexto("Produto ativo (aparece na venda)"), 'ativo', p.ativo !== false, '')}</div>
+    <div class="c6" style="display:flex;flex-direction:column;justify-content:flex-end">${chk(traduzirTexto("Controlar IMEI / nº de série na venda (celulares)"), 'imei', seminovo || p.imei, '', seminovo ? 'disabled' : '')}${chk(traduzirTexto("Produto ativo (aparece na venda)"), 'ativo', p.ativo !== false, '')}</div>
     ${fld(traduzirTexto("Garantia (dias)"), 'garantiaDias', p.garantiaDias ?? '', 'c3', `type="number" min="0" placeholder="padrão: ${state.config.garantiaVenda}"`)}
     <div class="field c9"><label>&nbsp;</label><div class="hint" style="margin:0;padding-top:9px">${traduzirTextoHtml("Deixe a garantia vazia para usar o padrão da loja, ou coloque 0 para produto sem garantia.")}</div></div>
     ${area(traduzirTexto("Observações"), 'obs', p.obs, 'c12', 'rows="2"')}
@@ -2142,23 +2159,33 @@ FORMS.produto = async f => {
   if (barras && state.produtos.some(p => p.id !== id && p.barras === barras)) return toast(traduzirTexto("Já existe produto com esse código de barras"), 'bad');
   if (fotoEnviando) return toast(traduzirTexto("Espere a foto terminar de enviar"), 'warn');
   const relatorio = estoqueRelatorios3u.get(f);
+  let ficha;
+  if (f.seminovoCondicao) {
+    const imei = d.seminovoImei.trim(), serial = d.seminovoSerial.trim().toUpperCase();
+    if (!d.marca.trim() || !d.modelo.trim()) return toast(traduzirTexto('Informe a marca e o modelo do seminovo.'), 'warn');
+    if ((!relatorio && !imei && !serial) || (imei && !dgImeiValido(imei)) || (serial && !/^[A-Z0-9]{6,20}$/.test(serial))) {
+      return toast(traduzirTexto('Informe um IMEI válido ou o número de série do aparelho.'), 'warn');
+    }
+    ficha = { imei, serial, condicao: d.seminovoCondicao, obs: d.seminovoObs.trim(),
+      bateriaSaude: relatorio?.bateriaSaude == null && d.seminovoBateria !== '' ? Number(d.seminovoBateria) : undefined };
+  }
   const pAtual = id && prodById(id);
   const idProposto = id || (state.seq.produtos || 0) + 1;
-  if (!relatorio && (!pAtual || pAtual.preco !== preco || pAtual.custo !== custo) &&
+  if (!relatorio && !ficha && (!pAtual || pAtual.preco !== preco || pAtual.custo !== custo) &&
       !await prepararAutorizacao({ tipo: 'preco', ref: idProposto + '/' + preco + '/' + custo, valor: Math.max(preco, custo) })) return;
   const estoqueInicial = parseInt(d.estoque, 10) || 0;
-  if (!id && !relatorio && estoqueInicial && !await prepararAutorizacao({ tipo: 'estoque', ref: idProposto + '/' + estoqueInicial, valor: estoqueInicial })) return;
+  if (!id && !relatorio && !ficha && estoqueInicial && !await prepararAutorizacao({ tipo: 'estoque', ref: idProposto + '/' + estoqueInicial, valor: estoqueInicial })) return;
   const data = { foto: d.foto || '', nome: d.nome.trim(), categoria: d.categoria, marca: d.marca.trim(), barras, custo, custoInformado: true, preco, estoqueMin: parseInt(d.estoqueMin, 10) || 0, imei: d.imei, ativo: d.ativo, obs: d.obs, garantiaDias: String(d.garantiaDias).trim() === '' ? null : Math.max(0, parseInt(d.garantiaDias, 10) || 0) };
   data.modelo = d.modelo.trim().slice(0, 100);
   data.variacao = { grupo: d.grupoVariacao.trim().slice(0, 80), cor: d.corVariacao.trim().slice(0, 40),
     tamanho: d.tamanhoVariacao.trim().slice(0, 40), capacidade: d.capacidadeVariacao.trim().slice(0, 40) };
-  if (relatorio) {
-    if (norm(data.marca) !== 'apple' || norm(data.modelo) !== norm(relatorio.modelo)) {
+  if (relatorio || ficha) {
+    if (relatorio && (norm(data.marca) !== 'apple' || norm(data.modelo) !== norm(relatorio.modelo))) {
       return toast(traduzirTexto('A marca e o modelo precisam corresponder ao relatório importado.'), 'warn');
     }
     f.dataset.salvando = '1';
     try {
-      await operarLoja('series/importar-3utools', { produto: { ...data, codigo }, relatorio }, true);
+      await operarLoja(ficha ? 'series/cadastrar-seminovo' : 'series/importar-3utools', { produto: { ...data, codigo }, relatorio, ficha }, true);
       if (f.isConnected && !f.closest('.saindo')) closeModal();
       render();
       toast(traduzirTexto('Produto e unidade cadastrados no estoque.'), 'ok');
@@ -2656,7 +2683,13 @@ function osCatalogoAplicar(nome) {
   seletor.aplicar(nome);
 }
 
-ACT.prodSelecionarModelo = el => {
+function prodSugerirNome(f) {
+  const marca = f.marca.value.trim(), modelo = f.modelo.value.trim();
+  if (!marca || !modelo || (f.nome.value.trim() && f.nome.value !== f.nome.dataset.sugerido)) return;
+  f.nome.value = f.nome.dataset.sugerido = marca === 'Apple' || norm(modelo).startsWith(norm(marca) + ' ') ? modelo : marca + ' ' + modelo;
+}
+CH.prodIdentificarModelo = el => prodSugerirNome(el.form);
+ACT.prodSelecionarMarca = ACT.prodSelecionarModelo = el => {
   const f = el.closest('form');
   const aparelho = { tipo: 'Celular', marca: f.marca.value.trim() };
   const cadastrados = state.produtos.map(p => ({ tipo: 'Celular', marca: p.marca, modelo: p.modelo }));
@@ -2664,13 +2697,10 @@ ACT.prodSelecionarModelo = el => {
   const selecionarModelo = () => abrirSeletorAparelho('modelo', aparelho, ativo, modelo => {
     f.marca.value = aparelho.marca;
     f.modelo.value = modelo;
-    const nome = norm(modelo).startsWith(norm(aparelho.marca) + ' ') ? modelo : aparelho.marca + ' ' + modelo;
-    if (!f.nome.value.trim() || f.nome.value === f.nome.dataset.sugerido) {
-      f.nome.value = f.nome.dataset.sugerido = nome;
-    }
+    prodSugerirNome(f);
     f.modelo.focus();
   }, cadastrados);
-  if (aparelho.marca) selecionarModelo();
+  if (aparelho.marca && el.dataset.act === 'prodSelecionarModelo') selecionarModelo();
   else abrirSeletorAparelho('marca', aparelho, ativo, marca => {
     aparelho.marca = marca;
     selecionarModelo();
@@ -3180,18 +3210,30 @@ function osSync() {
   if (custoTrabalho && verFinanceiro()) o.custoTrabalho = custoTrabalho.value.trim() ? Math.max(0, parseMoney(custoTrabalho.value)) : null;
 }
 function osRerender() { const b = $('#os-body'); if (!b) return; const st = b.scrollTop; b.innerHTML = osBody(); b.scrollTop = st; $('#os-foot').innerHTML = osFooter(); osFotosMontar(); osSenhaMontar(); }
+const RELATORIO_3U_PECAS = {
+  tela: ['Tela', 'screen sn'],
+  bateria: ['Bateria', 'battery sn'],
+  placa: ['Placa lógica', 'logic board sn'],
+  cameraFrontal: ['Câmera frontal', 'front camera'],
+  cameraTraseira: ['Câmera traseira', 'rear camera'],
+};
 function osInterpretarRelatorio3u(texto) {
-  const dados = new Map(), leituras = new Map();
+  const dados = new Map(), leituras = new Map(), comparacoes = new Map();
   let tabela = false;
   for (const linha of texto.split(/\r?\n/)) {
-    const colunas = linha.trim().split(/\t+| {2,}/);
-    const [rotulo, primeiro, lido] = colunas;
+    const tabs = linha.trim().split(/\t+/);
+    const colunas = tabs.length === 3 && tabela ? [...tabs[0].split(/ {2,}/, 2), ...tabs.slice(1)]
+      : tabs.length === 1 ? tabs[0].split(/ {2,}/) : tabs;
+    const [rotulo, primeiro, lido, resultado] = colunas;
     const chave = norm(rotulo.replace(/:$/, ''));
     if (chave === 'test items' && norm(lido || '') === 'read value') {
       tabela = true;
       continue;
     }
-    if (tabela && lido && colunas.length >= 4) leituras.set(chave, lido.trim());
+    if (tabela && lido && colunas.length >= 4) {
+      leituras.set(chave, lido.trim());
+      comparacoes.set(chave, { fabrica: primeiro.trim(), lido: lido.trim(), resultado: norm(resultado.trim()) });
+    }
     else if (!tabela && primeiro) dados.set(chave, primeiro.trim());
   }
   const modelo = leituras.get('model name');
@@ -3221,7 +3263,18 @@ function osInterpretarRelatorio3u(texto) {
   if (aparelho.imei === aparelho.imei2) delete aparelho.imei2;
   const idLock = norm(dados.get('id lock') || '');
   const status = idLock === 'on' ? 'ativado' : idLock === 'off' ? 'desativado' : idLock === 'unknown' ? 'inconclusivo' : '';
-  return { aparelho, icloud: status ? { status, fonte: '3utools' } : null };
+  const pecas = {};
+  for (const [k, [, chave]] of Object.entries(RELATORIO_3U_PECAS)) {
+    const linha = comparacoes.get(chave);
+    if (!linha) continue;
+    const numero = s => s.replace(/\s*\d{2}\/\d{2}\/\d{4}$/, '').toUpperCase();
+    const fabrica = numero(linha.fabrica), lido = numero(linha.lido);
+    const legivel = s => /^[A-Z\d+-]{6,}$/.test(s) && !/^(?:UNKNOWN|NORMAL|(.)\1+)$/.test(s);
+    if (['changed', 'mismatch', 'not match', 'abnormal'].includes(linha.resultado)) pecas[k] = 'divergente';
+    else if (linha.resultado === 'normal' && legivel(fabrica) && legivel(lido)) pecas[k] = fabrica === lido ? 'confere' : 'divergente';
+    else pecas[k] = 'inconclusivo';
+  }
+  return { aparelho, icloud: status ? { status, fonte: '3utools' } : null, pecas };
 }
 ACT.osEscolherRelatorio3u = () => $('#os-relatorio-3u')?.click();
 async function lerRelatorio3u(input) {
@@ -3246,6 +3299,14 @@ async function lerRelatorio3u(input) {
   }
   if (!relatorio) throw new Error('Selecione o TXT exportado pelo Relatório de Verificação do 3uTools.');
   return relatorio;
+}
+function pecasRelatorio3u(pecas) {
+  const status = { confere: ['✅ Confere', 'green'], divergente: ['⚠ Divergente', 'orange'], inconclusivo: ['Inconclusivo', 'gray'], ausente: ['Sem leitura', 'gray'] };
+  return `<div class="sect"><h3>${traduzirTextoHtml('Conferência de peças pelo 3uTools')}</h3><ul class="pecas-3u">
+    ${Object.entries(RELATORIO_3U_PECAS).map(([k, [rotulo]]) => {
+      const [nome, cor] = status[pecas?.[k]] || status.ausente;
+      return `<li><span>${traduzirTextoHtml(rotulo)}</span>${badge(traduzirTexto(nome), cor)}</li>`;
+    }).join('')}</ul><p class="muted small">${traduzirTextoHtml('O ✅ indica que a leitura coincidiu com a referência do relatório. Para verificar a originalidade, consulte o Histórico de Peças e Serviço nos Ajustes do iPhone.')}</p></div>`;
 }
 function previaRelatorio3u({ aparelho, icloud }) {
   const campos = { tipo: 'Tipo', marca: 'Marca', modelo: 'Modelo', cor: 'Cor', serial: 'Número de série', imei: 'IMEI', imei2: 'IMEI 2',

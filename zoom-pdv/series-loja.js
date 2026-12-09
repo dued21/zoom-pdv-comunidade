@@ -6,7 +6,8 @@ const CHAVE = /^[A-Z0-9][A-Z0-9./_-]{2,79}$/;
 const normalizar = valor => typeof valor === 'string' ? valor.trim().toUpperCase() : '';
 const falha = (status, mensagem) => { throw new ErroOperacao(status, mensagem); };
 const disponivel = s => s.status === 'em estoque';
-const chavesUnidade = u => [u.id, u.relatorio3u?.serial, u.relatorio3u?.imei, u.relatorio3u?.imei2].filter(Boolean);
+const chavesUnidade = u => [u.id, u.relatorio3u?.serial, u.relatorio3u?.imei, u.relatorio3u?.imei2,
+  u.fichaSeminovo?.serial, u.fichaSeminovo?.imei].filter(Boolean);
 
 function cadastrar(estado, corpo, operador, data) {
   const produto = estado.produtos.find(p => p.id === corpo.prodId && p.imei);
@@ -35,29 +36,57 @@ function cadastrar(estado, corpo, operador, data) {
 }
 function importarRelatorio(estado, corpo, operador, data) {
   const origem = corpo.relatorio;
+  const ficha = corpo.ficha;
   const texto = (s, max) => typeof s === 'string' ? s.trim().slice(0, max) : '';
   const centavos = v => Number.isSafeInteger(v) && v >= 0;
-  const modelo = texto(origem?.modelo, 100);
-  if (!/^(?:iPhone|iPad|iPod)\b[\w .()+-]{0,55}$/i.test(modelo)) falha(422, 'Modelo do relatório inválido.');
+  const marca = origem ? 'Apple' : texto(corpo.produto?.marca, 100);
+  const modelo = texto(origem ? origem.modelo : corpo.produto?.modelo, 100);
+  if (origem ? !/^(?:iPhone|iPad|iPod)\b[\w .()+-]{0,55}$/i.test(modelo) : !ficha || !corpo.produto || !marca || !modelo) {
+    falha(422, 'Informe a marca e o modelo do aparelho.');
+  }
+  const lerNumero = (valor, k) => {
+    if (!valor) return '';
+    const numero = normalizar(valor);
+    if (!(k === 'serial' ? /^[A-Z0-9]{6,20}$/ : /^\d{15}$/).test(numero)) falha(422, 'IMEI ou número de série inválido.');
+    return numero;
+  };
   const relatorio = { modelo, em: data };
   for (const k of ['serial', 'imei', 'imei2']) {
-    if (!origem[k]) continue;
-    const numero = normalizar(origem[k]);
-    if (!(k === 'serial' ? /^[A-Z0-9]{6,20}$/ : /^\d{15}$/).test(numero)) falha(422, 'IMEI ou número de série inválido.');
-    relatorio[k] = numero;
+    const numero = lerNumero(origem?.[k], k);
+    if (numero) relatorio[k] = numero;
   }
-  const numeros = [relatorio.imei, relatorio.serial, relatorio.imei2].filter(Boolean);
+  const avaliacao = { em: data };
+  if (ficha) {
+    if (['excelente', 'bom', 'regular', 'avaria'].includes(ficha.condicao)) avaliacao.condicao = ficha.condicao;
+    const obs = texto(ficha.obs, 500);
+    if (obs) avaliacao.obs = obs;
+    for (const k of ['imei', 'serial']) {
+      const numero = lerNumero(ficha[k], k);
+      if (numero && !relatorio[k]) avaliacao[k] = numero;
+      else if (numero && numero !== relatorio[k]) falha(422, 'Os identificadores da ficha divergem do relatório.');
+    }
+    if (ficha.bateriaSaude != null && origem?.bateriaSaude == null) {
+      if (!Number.isInteger(ficha.bateriaSaude) || ficha.bateriaSaude < 0 || ficha.bateriaSaude > 100) falha(422, 'Saúde da bateria inválida.');
+      avaliacao.bateriaSaude = ficha.bateriaSaude;
+    }
+  }
+  const numeros = [relatorio.imei || avaliacao.imei, relatorio.serial || avaliacao.serial, relatorio.imei2].filter(Boolean);
   if (!numeros.length) falha(422, 'Informe o IMEI ou número de série da unidade.');
   for (const [k, min, max] of [['bateriaSaude', 0, 100], ['bateriaCiclos', 0, 100000], ['capacidadeGB', 1, 65536]]) {
-    if (origem[k] == null) continue;
+    if (origem?.[k] == null) continue;
     if (!Number.isInteger(origem[k]) || origem[k] < min || origem[k] > max) falha(422, 'Medidas do relatório inválidas.');
     relatorio[k] = origem[k];
   }
   for (const [k, max] of [['cor', 100], ['versaoSistema', 40]]) {
-    const valor = texto(origem[k], max);
+    const valor = texto(origem?.[k], max);
     if (valor) relatorio[k] = valor;
   }
-  if (['ativado', 'desativado', 'inconclusivo'].includes(origem.icloud)) relatorio.icloud = origem.icloud;
+  if (['ativado', 'desativado', 'inconclusivo'].includes(origem?.icloud)) relatorio.icloud = origem.icloud;
+  if (origem?.pecas && typeof origem.pecas === 'object') {
+    relatorio.pecas = Object.fromEntries(['tela', 'bateria', 'placa', 'cameraFrontal', 'cameraTraseira']
+      .filter(k => ['confere', 'divergente', 'inconclusivo'].includes(origem.pecas[k]))
+      .map(k => [k, origem.pecas[k]]));
+  }
 
   const unidades = estado.unidadesSeriais ||= [];
   const encontrados = unidades.filter(u => chavesUnidade(u).some(n => numeros.includes(n)));
@@ -65,7 +94,11 @@ function importarRelatorio(estado, corpo, operador, data) {
   if (encontrados.length > 1 || (anterior && (!disponivel(anterior) || anterior.prodId !== corpo.prodId))) {
     falha(422, 'O aparelho já está identificado em outro produto ou em uma operação encerrada.');
   }
-  if (anterior && ['serial', 'imei', 'imei2'].some(k => anterior.relatorio3u?.[k] && relatorio[k] && anterior.relatorio3u[k] !== relatorio[k])) {
+  if (anterior && ['serial', 'imei', 'imei2'].some(k => {
+    const anteriorNumero = anterior.relatorio3u?.[k] || anterior.fichaSeminovo?.[k];
+    const recebido = relatorio[k] || avaliacao[k];
+    return anteriorNumero && recebido && anteriorNumero !== recebido;
+  })) {
     falha(422, 'Os identificadores divergem dos dados já registrados para esta unidade.');
   }
 
@@ -81,14 +114,14 @@ function importarRelatorio(estado, corpo, operador, data) {
     const id = proximo(estado, 'produtos');
     const variacao = Object.fromEntries([['grupo', 80], ['cor', 40], ['tamanho', 40], ['capacidade', 40]]
       .map(([k, max]) => [k, texto(d.variacao?.[k], max)]));
-    p = { id, nome, codigo: codigo || String(id).padStart(5, '0'), barras, marca: 'Apple', modelo,
+    p = { id, nome, codigo: codigo || String(id).padStart(5, '0'), barras, marca, modelo,
       categoria: d.categoria, ativo: d.ativo !== false, custo: d.custo, preco: d.preco, custoInformado: true, estoque: 0,
       estoqueMin: centavos(d.estoqueMin) ? d.estoqueMin : 1, garantiaDias: centavos(d.garantiaDias) ? d.garantiaDias : null,
       obs: texto(d.obs, 4000), foto: /^[a-f0-9]{24}\.(webp|jpg|png)$/.test(d.foto) ? d.foto : '', variacao, imei: true, criado: data };
     estado.produtos.push(p);
   }
   if (!p?.imei) falha(422, 'Selecione um produto com controle por IMEI ou série.');
-  if ((p.marca && normalizar(p.marca) !== 'APPLE') || (p.modelo && normalizar(p.modelo) !== normalizar(modelo))) {
+  if ((p.marca && normalizar(p.marca) !== normalizar(marca)) || (p.modelo && normalizar(p.modelo) !== normalizar(modelo))) {
     falha(422, 'O modelo do relatório diverge do produto selecionado.');
   }
   const darEntrada = !anterior && (Boolean(corpo.produto) || corpo.darEntrada === true);
@@ -97,14 +130,17 @@ function importarRelatorio(estado, corpo, operador, data) {
   if (darEntrada) {
     custoEstoque.movimentar(p, 1, custo);
     (estado.mov ||= []).push({ id: proximo(estado, 'mov'), data, prodId: p.id, nome: p.nome, tipo: 'entrada', qtd: 1,
-      saldo: p.estoque, obs: 'Entrada pelo relatório do 3uTools', ref: numeros[0], userId: operador.id, custoUnitarioEntrada: custo });
+      saldo: p.estoque, obs: origem ? 'Entrada pelo relatório do 3uTools' : 'Entrada de seminovo', ref: numeros[0], userId: operador.id, custoUnitarioEntrada: custo });
   }
   if (!anterior) cadastrar(estado, { prodId: p.id, numeros: [numeros[0]] }, operador, data);
   const unidade = anterior || unidades.find(u => u.id === numeros[0]);
-  if (relatorio.icloud === 'inconclusivo' && ['ativado', 'desativado'].includes(unidade.relatorio3u?.icloud)) delete relatorio.icloud;
-  unidade.relatorio3u = { ...unidade.relatorio3u, ...relatorio };
+  if (origem) {
+    if (relatorio.icloud === 'inconclusivo' && ['ativado', 'desativado'].includes(unidade.relatorio3u?.icloud)) delete relatorio.icloud;
+    unidade.relatorio3u = { ...unidade.relatorio3u, ...relatorio };
+  }
+  if (ficha) unidade.fichaSeminovo = avaliacao;
   unidade.atualizadaEm = data;
-  registrarAuditoria(estado, 'Importação de relatório 3uTools', p.nome, operador, data, null, { entrada: darEntrada ? 1 : 0 });
+  registrarAuditoria(estado, origem ? 'Importação de relatório 3uTools' : 'Cadastro de seminovo', p.nome, operador, data, null, { entrada: darEntrada ? 1 : 0 });
   return { prodId: p.id, unidade, darEntrada };
 }
 function perda(estado, corpo, operador, data) {

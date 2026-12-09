@@ -633,6 +633,8 @@ table.t tr.off td { opacity: .5; }
 .os-catalogo-campo { display: grid; grid-template-columns: minmax(0, 1fr) 36px; gap: 4px; align-items: stretch; }
 .os-catalogo-campo input { min-width: 0; }
 .os-catalogo-campo .os-catalogo-abrir { min-width: 0; padding: 0; font-size: 17px; }
+.pecas-3u { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 6px 16px; list-style: none; margin: 0 0 8px; padding: 0; }
+.pecas-3u li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line); }
 .os-catalogo-modal .os-catalogo-itens { max-height: min(48vh, 420px); overflow-y: auto; margin-bottom: 8px; }
 .os-catalogo-modal .os-catalogo-opcao { text-align: left; min-width: 0; overflow-wrap: anywhere; }
 .os-catalogo-modal .os-catalogo-opcao small { white-space: normal; }
