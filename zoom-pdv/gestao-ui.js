@@ -374,12 +374,20 @@ function atualizarPainelSincronizacao() {
   const tela = $('#sync-operacoes');
   if (!tela) return;
   const status = ({ offline: 'Sem conexão com o servidor.',
-    negado: 'O servidor recusou o acesso ou a autorização do operador.',
+    negado: controleAtivo() && srv.pendente
+      ? 'Entre novamente com o PIN do mesmo operador para enviar as vendas pendentes.'
+      : 'O servidor recusou o acesso ou a autorização do operador.',
     outroBanco: 'O banco é diferente. Volte ao servidor original.',
     erro: 'O servidor recusou os dados. Confira a operação antes de tentar novamente.' })[srv.status] ||
     (srv.enviando ? 'Enviando alterações.' : 'Servidor conectado.');
   const estado = $('#sync-conexao');
   estado.textContent = status + (srv.cacheOk ? '' : ' Falha no armazenamento local. Mantenha esta tela aberta.');
+  const offline = $('#sync-offline');
+  if (offline) {
+    const pronto = Boolean(window.isSecureContext && navigator.serviceWorker?.controller && srv.cacheOk);
+    offline.textContent = traduzirTexto(pronto ? 'Interface disponível para recarregar offline.' :
+      'Use o link HTTPS do PDV e carregue a página com o servidor ligado para preparar o acesso offline.');
+  }
   tela.innerHTML = filaSincronizacao.slice().reverse().map(i => `<tr><td>${fmtDT(i.data)}</td><td>${esc(i.rotulo)}</td>
     <td>${ETIQUETAS_SYNC[i.status]}</td><td>${i.rev ?? '—'}</td><td>${i.status === 'revisar-confirmada' ?
     `<button class="btn sm" data-act="syncRevisada" data-id="${i.id}">${traduzirTextoHtml("Marcar conferida")}</button>` : ''}</td></tr>`).join('') ||
@@ -388,11 +396,23 @@ function atualizarPainelSincronizacao() {
   if (tentar) tentar.disabled = srv.enviando || srv.status === 'outroBanco';
 }
 ACT.syncPainel = () => openModal({ title: traduzirTexto("Sincronização deste dispositivo"), size: 'lg', html: `<div class="modal-b">
-  <p id="sync-conexao" role="status"></p><div class="tbl-wrap"><table class="t"><thead><tr><th>${traduzirTextoHtml("Data")}</th><th>${traduzirTextoHtml("Operação")}</th><th>${traduzirTextoHtml("Situação")}</th>
+  <p id="sync-conexao" role="status"></p>
+  <div class="sect"><h3>${traduzirTextoHtml('Vender offline')}</h3><p id="sync-offline"></p>
+    <p class="muted small">${traduzirTextoHtml('Entre e abra o caixa com o servidor ligado. Se a conexão cair, use esta mesma aba para guardar vendas em dinheiro ou cartão. O envio é automático quando o servidor volta.')}</p></div>
+  ${isAdmin() ? `<div class="sect"><h3>${traduzirTextoHtml('Backup no Google Drive')}</h3>
+    <p class="muted small">${traduzirTextoHtml('Configure a pasta de backup no PC principal.')}</p>
+    ${srv.local ? `<button class="btn" data-act="syncBackup">${traduzirTextoHtml('Abrir configuração de backup')}</button>` : ''}</div>` : ''}
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>${traduzirTextoHtml("Data")}</th><th>${traduzirTextoHtml("Operação")}</th><th>${traduzirTextoHtml("Situação")}</th>
   <th>${traduzirTextoHtml("Revisão")}</th><th></th></tr></thead><tbody id="sync-operacoes"></tbody></table></div></div><div class="modal-f">
   ${srv.acaoPendente ? ("<button class=\"btn\" data-act=\"syncAutorizar\">" + traduzirTextoHtml("Pedir autorização") + "</button>") : ''}
   <button class="btn" data-act="syncTentar">${traduzirTextoHtml("Tentar sincronizar")}</button><button class="btn primary" data-act="closeModal">${traduzirTextoHtml("Fechar")}</button></div>`,
   onOpen: atualizarPainelSincronizacao });
+ACT.syncBackup = () => {
+  if (!srv.local || !isAdmin()) return;
+  closeModal(); view = 'config'; render();
+  $('#cfg-protecao')?.scrollIntoView({ block: 'start' });
+};
+if (window.isSecureContext && navigator.serviceWorker) navigator.serviceWorker.addEventListener('controllerchange', atualizarPainelSincronizacao);
 ACT.syncRevisada = el => {
   const item = filaSincronizacao.find(i => i.id === el.dataset.id && i.status === 'revisar-confirmada');
   if (item) { item.status = 'confirmada'; item.conflito = false; limitarHistoricoSincronizacao(); srvCache(); }

@@ -148,6 +148,10 @@ function aplicarVendas(anterior, novo, contexto) {
   const { data, aba } = contexto;
   for (const v of novo.vendas || []) {
     if (ids.has(v.id) || v.status !== 'ok') continue;
+    if (v.registradaOffline === true && (v.osId || v.orcId || v.trocaId || !Array.isArray(v.pagamentos) ||
+        v.pagamentos.some(p => !['dinheiro', 'debito', 'credito'].includes(p.forma)))) {
+      falha(422, 'A venda offline precisa de dinheiro ou cartão e deve ser registrada direto no balcão.');
+    }
     const brindes = (v.itens || []).filter(i => i.brinde === true);
     if (brindes.some(i => !i.prodId || !inteiro(i.desc || 0, 1000000000) || (i.desc || 0) !== i.preco * i.qtd)) {
       falha(422, 'O brinde deve ser um produto sem cobrança.');
@@ -162,7 +166,7 @@ function aplicarVendas(anterior, novo, contexto) {
     if (c && (c.status !== 'em atendimento' || c.aba !== aba)) falha(422, 'Retome este carrinho nesta aba antes de cobrar.');
     try {
       conferirDisponivel(saldo, v.itens, data, r => (r.tipo === 'carrinho' && r.origemId === v.checkoutId) ||
-        (r.tipo === 'os' && r.origemId === v.osId), anterior.config?.permitirSemEstoque === true);
+        (r.tipo === 'os' && r.origemId === v.osId), v.registradaOffline !== true && anterior.config?.permitirSemEstoque === true);
     } catch (e) {
       if (e.status === 409) falha(422, e.message);
       throw e;

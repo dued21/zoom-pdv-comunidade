@@ -151,15 +151,17 @@ async function idbDel(k) { const db = await idb(); return new Promise(res => { c
 let saveTimer = null, saveStatus = 'salvo', fileHandle = null, filePerm = 'none';
 function save(opt) {
   state.salvoEm = nowISO();
+  let armazenamento;
   if (srv.on) {
     srv.operadorId = user?.id;
     srv.pendente = true; srv.edicao++;
     anotarSincronizacao(opt?.evento || rotuloSincronizacao(view));
     if (opt?.substituir) srv.forcar = srv.edicao;
-    srvCache();
+    armazenamento = srvCache();
   }
   saveStatus = 'salvando'; updateSaveInd();
   clearTimeout(saveTimer); saveTimer = setTimeout(persist, 250);
+  return armazenamento;
 }
 async function persist() {
   saveTimer = null;
@@ -342,6 +344,7 @@ async function srvCache() {
     srv.cacheOk = true;
   } catch (e) { srv.cacheOk = false; console.error(e); }
   updateSaveInd();
+  return srv.cacheOk;
 }
 // junta as mudanças deste aparelho (m) com as de outro (t), a partir da última versão em comum (b)
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -631,7 +634,6 @@ async function srvPoll() {
   if (srv.pendente) { if (!srv.retry) srvPush(); return; }
   if (modals.length) {
     payPixAtualizar();
-    if (!controleAtivo()) return;
   }
   const edicao = srv.edicao, rev = srv.rev;
   srv.consultando = true;
@@ -1695,6 +1697,9 @@ function pagTxt(p) {
 
 // ---------- pagamento ----------
 let pay = { lista: [], forma: 'dinheiro', txt: null, parc: 1, pix: {}, fiadoParcelas: 1, fiadoVencimento: '' };
+const pagamentosOffline = new Set(['dinheiro', 'debito', 'credito']);
+const vendaOffline = () => srv.on && srv.status === 'offline';
+const sincronizacaoBloqueada = () => srv.on && ['negado', 'outroBanco', 'erro'].includes(srv.status);
 async function autorizarCarrinho() {
   if (!controleAtivo() || isAdmin()) return true;
   const total = cartTotals();
@@ -1735,11 +1740,17 @@ function erroCarrinhoIdentificado() {
 }
 ACT.finalizar = async () => {
   if (!pdv.itens.length) return toast(traduzirTexto("Carrinho vazio"), 'warn');
+  if (sincronizacaoBloqueada()) return toast(traduzirTexto('Confira a pendência em Sincronização antes de registrar outra venda.'), 'warn');
   if (!caixaAberto()) return toast(traduzirTexto("Abra o caixa primeiro"), 'warn');
+  if (vendaOffline() && (pdv.osId || pdv.orcId || pdv.trocaId)) {
+    return toast(traduzirTexto('Conecte ao servidor para cobrar uma OS, um orçamento ou uma troca.'), 'warn');
+  }
+  if (vendaOffline() && !srv.cacheOk) return toast(traduzirTexto('O navegador está sem armazenamento para registrar a venda offline.'), 'bad');
   const erro = erroCarrinhoIdentificado(); if (erro) return toast(erro, 'warn');
   for (const id of new Set(pdv.itens.map(i => i.prodId).filter(Boolean))) {
     const p = prodById(id);
-    if (!p || !podeVenderQuantidade(p, sum(pdv.itens.filter(i => i.prodId === id), i => i.qtd))) {
+    const qtd = sum(pdv.itens.filter(i => i.prodId === id), i => i.qtd);
+    if (!p || (vendaOffline() ? qtd > estoqueBalcao(p) : !podeVenderQuantidade(p, qtd))) {
       return toast('Confira o estoque disponível de ' + (p?.nome || 'um produto que foi removido') + '.', 'warn');
     }
   }
@@ -1754,7 +1765,8 @@ function renderPay() {
   const notas = [500, 1000, 2000, 5000, 10000, 20000].filter(n => n > rest).slice(0, 4);
   $('#pay-body').innerHTML = `
   <div class="pay-total"><span>${traduzirTextoHtml("Total a pagar")}</span><b class="num">${brl(t.total)}</b></div>
-  <div class="pay-forms">${Object.entries(FORMAS).map(([k, n]) => `<button class="pay-f ${pay.forma === k ? 'on' : ''}" data-act="payForma" data-f="${k}">${traduzirTextoHtml(n)}</button>`).join('')}</div>
+  ${vendaOffline() ? `<p class="alert warn">${traduzirTextoHtml('Sem conexão. Registre dinheiro ou cartão já aprovado na maquininha. A venda ficará pendente de envio.')}</p>` : ''}
+  <div class="pay-forms">${Object.entries(FORMAS).map(([k, n]) => `<button class="pay-f ${pay.forma === k ? 'on' : ''}" data-act="payForma" data-f="${k}" ${vendaOffline() && !pagamentosOffline.has(k) ? 'disabled' : ''}>${traduzirTextoHtml(n)}</button>`).join('')}</div>
   ${rest > 0 ? `<div class="pay-add"><div class="field"><label>Valor em ${FORMAS[pay.forma]}</label><input id="pay-valor" class="money xl" inputmode="decimal" autocomplete="off" ${pay.forma === 'pix' || pay.forma === 'credito' ? 'data-in="payValor"' : ''} value="${esc(pay.txt ?? moneyIn(rest))}"></div>
     ${pay.forma === 'credito' ? `<div class="field parc"><label>Parcelas (máximo ${MAX_PARC}x)</label><select id="pay-parc" data-ch="payParc" style="height:50px">${parcOpcoes(parseMoney(pay.txt ?? moneyIn(rest)), Math.min(pay.parc, MAX_PARC))}</select></div>` : ''}
     <button class="btn primary" data-act="payAdd">${traduzirTextoHtml("Adicionar ↵")}</button></div>
@@ -1777,6 +1789,7 @@ function renderPay() {
 }
 ACT.payForma = el => { const inp = $('#pay-valor'); const cur = inp ? inp.value : null; const t = cartTotals(); const rest = t.total - sum(pay.lista, p => p.valor); pay.txt = cur && parseMoney(cur) !== rest ? cur : null; pay.forma = el.dataset.f; renderPay(); };
 ACT.payAdd = () => {
+  if (vendaOffline() && !pagamentosOffline.has(pay.forma)) return toast(traduzirTexto('Este pagamento precisa de conexão com o servidor.'), 'warn');
   const t = cartTotals(); const rest = t.total - sum(pay.lista, p => p.valor);
   if (rest <= 0) { const ok = $('#pay-ok'); if (ok && !ok.disabled) concluirVenda(); return; }
   let v = parseMoney(($('#pay-valor') || {}).value || '0');
@@ -1814,10 +1827,15 @@ ACT.payDel = el => { pay.lista.splice(+el.dataset.i, 1); renderPay(); };
 ACT.payCliente = () => clienteSelectModal(id => { pdv.clienteId = id; renderCart(); renderPay(); });
 CH.noop = () => { };
 ACT.concluirVenda = () => concluirVenda();
-function concluirVenda() {
+async function concluirVenda() {
   const t = cartTotals(); const pago = sum(pay.lista, p => p.valor);
   if (pago < t.total) return;
+  if (sincronizacaoBloqueada()) return toast(traduzirTexto('Confira a pendência em Sincronização antes de registrar outra venda.'), 'warn');
   const cx = caixaAberto(); if (!cx) return toast(traduzirTexto("Caixa fechado"), 'bad');
+  const offline = vendaOffline();
+  if (offline && (!srv.cacheOk || pdv.osId || pdv.orcId || pdv.trocaId || pay.lista.some(p => !pagamentosOffline.has(p.forma)))) {
+    return toast(traduzirTexto('Confira os dados da venda e a conexão antes de concluir.'), 'warn');
+  }
   const erro = erroCarrinhoIdentificado(); if (erro) return toast(erro, 'warn');
   const cred = sum(pay.lista.filter(p => p.forma === 'crediario'), p => p.valor);
   let cronograma = null;
@@ -1849,6 +1867,7 @@ function concluirVenda() {
     pagamentos: pay.lista.map(p => ({ ...p })), troco: pago - t.total,
     clienteId: pdv.clienteId, userId: user.id, caixaId: cx.id, status: 'ok', osId: pdv.osId, orcId: pdv.orcId, trocaId: pdv.trocaId,
     checkoutId: pdv.checkoutId,
+    ...(offline ? { registradaOffline: true } : {}),
     garantiaDias: os ? os.garantiaDias : state.config.garantiaVenda,
     ...(os && Number.isSafeInteger(os.custoTrabalho) ? { custoTrabalhoOS: os.custoTrabalho } : {}),
   };
@@ -1857,14 +1876,25 @@ function concluirVenda() {
     parcelas: cronograma, vendaId: v.id, obs: 'Venda nº ' + pad(v.num, 6), userId: user.id });
   if (os) { os.status = 'Entregue'; os.entregueEm = v.data; os.vendaId = v.id; os.historico.push({ data: v.data, status: 'Entregue', userId: user.id, obs: 'Pago na venda nº ' + pad(v.num, 6) }); }
   if (pdv.orcId) { const oc = state.orcamentos.find(x => x.id === pdv.orcId); if (oc) { oc.status = 'Convertido'; oc.vendaId = v.id; } }
-  state.vendas.push(v); save({ evento: 'Venda nº ' + pad(v.num, 6) });
+  state.vendas.push(v);
+  const gravacao = save({ evento: offline ? 'Venda offline nº ' + pad(v.num, 6) : 'Venda nº ' + pad(v.num, 6) });
   pdv = newCart(); closeModal(); renderCart();
   const g = $('#pdv-grid'); if (g) g.innerHTML = pdvGrid();
-  vendaOkModal(v);
-  if (state.config.imprimirAuto) printHTML(cupomHTML(v));
+  const gravada = offline ? await gravacao : true;
+  vendaOkModal(v, gravada);
+  if (!offline && state.config.imprimirAuto) printHTML(cupomHTML(v));
 }
-function vendaOkModal(v) {
+function vendaOkModal(v, gravada = true) {
   const c = v.clienteId ? cliById(v.clienteId) : null;
+  if (v.registradaOffline) {
+    const titulo = gravada ? 'Venda guardada no dispositivo' : 'Armazenamento não confirmado';
+    const nota = gravada ? 'A venda está pendente. O envio acontece quando a conexão com o servidor voltar.'
+      : 'Mantenha esta aba aberta até a conexão voltar para enviar a venda que está nesta tela.';
+    openModal({ title: traduzirTextoHtml(titulo), size: 'sm', html: `<div class="modal-b"><p>${traduzirTextoHtml(nota)}</p><div class="total-big num">${brl(v.total)}</div>
+      ${v.troco ? `<div class="troco">${traduzirTextoHtml('Troco:')} <b>${brl(v.troco)}</b></div>` : ''}</div>
+      <div class="modal-f"><button class="btn primary" data-act="novaVenda">${traduzirTextoHtml('Nova venda')}</button></div>` });
+    return;
+  }
   openModal({ title: '', size: 'sm', html: `<div class="modal-b center"><div class="ok-ico">✓</div><h2>Venda nº ${pad(v.num, 6)} concluída</h2><div class="total-big num">${brl(v.total)}</div>${v.troco ? `<div class="troco">${traduzirTextoHtml("Troco:")} <b>${brl(v.troco)}</b></div>` : ''}</div>
   <div class="modal-f col"><button class="btn primary lg" data-act="novaVenda" autofocus>${traduzirTextoHtml("Nova venda")}</button><div class="row-flex"><button class="btn" data-act="printVenda" data-id="${v.id}">${traduzirTextoHtml("Imprimir comprovante")}</button>${garBtn(v)}${c && c.telefone ? `<button class="btn" data-act="whatsVenda" data-id="${v.id}">${traduzirTextoHtml("Enviar no WhatsApp")}</button>` : ''}</div></div>` });
 }
@@ -4514,14 +4544,20 @@ function protHTML() {
   const status = !N.pasta ? `<div class="alert warn"><div class="prot-st">${traduzirTextoHtml("As cópias ficam só neste computador. Se ele queimar, for roubado ou o HD pifar, perde tudo. Escolha uma pasta da nuvem abaixo.")}</div></div>`
     : N.erro ? `<div class="alert warn"><div class="prot-st">A última cópia falhou: ${esc(N.erro)}</div></div>`
       : `<div class="alert"><div class="prot-st">${traduzirTextoHtml("Copiando para")} <b>${esc(N.pasta)}\\Zoom PDV - backups</b><br>Última cópia: ${N.ultima ? fmtDT(N.ultima) : 'ainda não'}.${atual && !atual.sincronizando ? '<br><b>Atenção: o programa do ' + esc(atual.nome) + ' está fechado, então a cópia ainda não sobe para a internet. Abra o ' + esc(atual.nome) + ' e entre na sua conta.</b>' : ''}</div></div>`;
-  return h + `<p class="muted">${traduzirTextoHtml("Uma vez por hora, se algo mudou, o PDV copia o banco de dados para a pasta escolhida. Numa pasta do Google Drive ou do OneDrive, a cópia sobe sozinha para a internet. Guarda os últimos 30 dias.")}</p>${status}
-    ${sug.length ? `<div class="sub">${traduzirTextoHtml("Pastas de nuvem neste computador")}</div>${sug.map(s => `<div class="list-item"><div class="grow"><b>${esc(s.nome)}</b><small>${esc(s.pasta)} · ${s.sincronizando ? 'programa aberto, sincronizando' : 'programa fechado: abra o ' + esc(s.nome) + ' e entre na sua conta'}</small></div><button class="btn sm primary" data-act="protPasta" data-p="${esc(s.pasta)}">${traduzirTextoHtml("Usar esta")}</button></div>`).join('')}` : ("<p class=\"muted small\">" + traduzirTextoHtml("Nenhum Google Drive ou OneDrive encontrado. Instale o Google Drive para computador (drive.google.com), entre na sua conta e volte aqui.") + "</p>")}
+  const temGoogle = N.sugestoes.some(s => s.nome === 'Google Drive');
+  return h + `<div class="sect" id="cfg-google-drive"><h3>${traduzirTextoHtml('Backup no Google Drive')}</h3>
+    <p class="muted">${traduzirTextoHtml('O PC principal salva uma cópia diária do banco, com fotos e comprovantes, e atualiza a cópia a cada hora se houver mudanças. O Google Drive para computador envia a pasta para sua conta.')}</p>
+    <p class="muted small">${traduzirTextoHtml('O horário abaixo indica a cópia na pasta do PC. Confira o envio no aplicativo do Google Drive.')}</p>
+    ${!temGoogle ? `<div class="row-flex"><a class="btn" href="https://support.google.com/drive/answer/10838124?hl=pt-BR" target="_blank" rel="noopener noreferrer">${traduzirTextoHtml('Configurar Google Drive para computador')}</a>
+      <button class="btn" data-act="protAtualizar">${traduzirTextoHtml('Procurar pasta do Google Drive')}</button></div>` : ''}</div>${status}
+    ${sug.length ? `<div class="sub">${traduzirTextoHtml("Pastas de nuvem neste computador")}</div>${sug.map(s => `<div class="list-item"><div class="grow"><b>${esc(s.nome)}</b><small>${esc(s.pasta)} · ${traduzirTextoHtml(s.sincronizando ? 'Aplicativo aberto' : 'Aplicativo fechado')}</small></div><button class="btn sm primary" data-act="protPasta" data-p="${esc(s.pasta)}">${traduzirTextoHtml("Usar esta")}</button></div>`).join('')}` : ''}
     <div class="sub">${traduzirTextoHtml("Outra pasta (ex.: pendrive)")}</div>
     <div class="row-flex"><input id="prot-pasta" placeholder="Ex.: E:\\Backup" value=""><button class="btn" data-act="protPasta">${traduzirTextoHtml("Usar")}</button></div>
     ${N.pasta ? `<div class="row-flex mt"><button class="btn sm" data-act="protCopiar">${traduzirTextoHtml("Copiar agora")}</button><button class="btn sm link-danger" data-act="protPasta" data-p="">${traduzirTextoHtml("Parar de copiar")}</button></div>` : ''}
     ${verificacao}<div class="list-item mt"><div class="grow"><b>${traduzirTextoHtml("Ligar o PDV junto com o Windows")}</b><small>${traduzirTextoHtml("O servidor liga sozinho quando o computador liga, e o acesso pelo celular fica sempre pronto.")}</small></div>
       <label class="chk"><input type="checkbox" data-ch="protInicio" ${prot.inicioWindows ? 'checked' : ''}><span>${prot.inicioWindows ? 'Ligado' : 'Desligado'}</span></label></div>`;
 }
+ACT.protAtualizar = () => protCarregar();
 ACT.protPasta = async el => {
   const p = el.dataset.p != null ? el.dataset.p : ($('#prot-pasta') || {}).value || '';
   if (el.dataset.p == null && !p.trim()) return toast(traduzirTexto("Digite o caminho da pasta"), 'warn');
@@ -5518,6 +5554,9 @@ function qrSVG(texto, px = 220, rotulo = '') {
     if (r === 'redirect') return;
     if (r === 'bloqueado') { $('#app').innerHTML = srvTela('bloqueado'); return; }
   } else {
+    if (window.isSecureContext && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/offline-pdv.js').catch(() => {});
+    }
     let r;
     try { r = await srvConectar(); } catch (e) { console.error(e); r = 'offline'; }
     if (r !== 'ok') { $('#app').innerHTML = srvTela(r); return; }

@@ -16,6 +16,7 @@ const ARQ_CFG = path.join(DADOS, 'servidor.json');
 const ESTATICOS = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/index.html': ['index.html', 'text/html; charset=utf-8'],
+  '/offline-pdv.js': ['offline-pdv.js', 'text/javascript; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/idioma-en.js': ['idioma-en.js', 'text/javascript; charset=utf-8'],
   '/idioma.js': ['idioma.js', 'text/javascript; charset=utf-8'],
