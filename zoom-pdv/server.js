@@ -142,6 +142,7 @@ const protecao = require('./protecao').criar({ raiz: RAIZ, db, cfg, fotos: FOTOS
   salvarCfg: () => gravar(ARQ_CFG, JSON.stringify(cfg, null, 2)) });
 const restauro = require('./restauro').criar({ backups: BACKUPS, db, cfg, fotos: FOTOS, fotosOs: FOTOS_OS, comprovantes: COMPROVANTES,
   salvarCfg: () => gravar(ARQ_CFG, JSON.stringify(cfg, null, 2)) });
+const driveBackup = require('./drive-backup').criar({ dados: DADOS, porta: PORTA, db, restauro });
 
 // ---------- quem está pedindo ----------
 const LOOP = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
@@ -706,13 +707,21 @@ async function api(req, res, rota) {
     });
   }
   if (rota === '/api/banco' && req.method === 'GET') return enviar(res, 200, db.info());
-  if (rota === '/api/protecao' && req.method === 'GET') return enviar(res, 200, { ...await protecao.info(), restauro: local ? restauro.info() : null });
+  if (rota === '/api/protecao' && req.method === 'GET') return enviar(res, 200, { ...await protecao.info(), restauro: local ? restauro.info() : null, drive: driveBackup.info() });
   if (rota.startsWith('/api/protecao/') && req.method === 'POST') {
     let c = {}; try { c = JSON.parse(await lerCorpo(req, 64 * 1024) || '{}'); } catch (e) { return enviar(res, 400, { erro: 'json' }); }
     if (rota === '/api/protecao/pasta') return enviar(res, 200, protecao.definirPasta(c.pasta));
     if (rota === '/api/protecao/copiar') return enviar(res, 200, protecao.copiar(true));
     if (rota === '/api/protecao/restauro' && local) return enviar(res, 200, c.testar ? restauro.testar() : restauro.copiar());
     if (rota === '/api/protecao/inicio') return enviar(res, 200, protecao.definirInicio(!!c.ligar));
+    if (rota.startsWith('/api/protecao/drive/')) {
+      if (req.headers['x-zoom'] !== '1') return enviar(res, 403, { erro: 'cabeçalho' });
+      try {
+        if (rota.endsWith('/conectar')) return enviar(res, 200, { ok: true, url: driveBackup.conectar(c.installed) });
+        if (rota.endsWith('/copiar')) return enviar(res, 200, await driveBackup.copiar(true));
+        if (rota.endsWith('/desligar')) return enviar(res, 200, driveBackup.desligar());
+      } catch (e) { return enviar(res, 400, { ok: false, erro: e.message }); }
+    }
     return enviar(res, 404, { erro: 'rota' });
   }
   if (rota === '/api/reparos/guias' && req.method === 'GET') {
@@ -764,6 +773,12 @@ const servidor = http.createServer(async (req, res) => {
     const visorNaRede = LAN_MICROSCOPIO && req.method === 'GET' &&
       ['/microscopio/ao-vivo', '/microscopio-ao-vivo.js', '/app.css'].includes(rota);
     if (!ehLocal(req) && !visorNaRede) return enviar(res, 403, { erro: 'O painel fica no computador que executa o Zoom PDV.' });
+    if (rota === '/google-drive/retorno' && req.method === 'GET') {
+      const ok = await driveBackup.retorno(new URL(req.url, 'http://127.0.0.1').searchParams);
+      res.writeHead(ok ? 200 : 400, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+        'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'", 'Referrer-Policy': 'no-referrer' });
+      return res.end(`<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Zoom PDV</title><p>${ok ? 'Google Drive conectado.' : 'A autorização do Google Drive não foi concluída.'}</p><a href="/">Voltar ao Zoom PDV</a></html>`);
+    }
     if (rota.startsWith('/api/')) return await api(req, res, rota);
     // fotos dos produtos: abertas sem a chave (a tag <img> não manda cabeçalhos); o nome aleatório não dá para adivinhar
     if (rota.startsWith('/fotos/') && req.method === 'GET') {

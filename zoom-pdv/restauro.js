@@ -101,18 +101,7 @@ function criar({ backups, db, fotos, fotosOs, comprovantes, cfg, salvarCfg }) {
     try {
       if (externa && !fs.statSync(externa).isDirectory()) throw new Error('A pasta externa de backup está indisponível.');
       fs.mkdirSync(tmp,{recursive:true});
-      const banco = 'zoom-pdv'+db.extensao;
-      db.exportar(path.join(tmp,banco));
-      const lista = arquivosDoEstado(db.state);
-      for (const nome of lista) {
-        const [dir,base] = nome.split('/');
-        fs.mkdirSync(path.join(tmp,dir),{recursive:true});
-        fs.copyFileSync(path.join(origens[dir],base), path.join(tmp,nome));
-      }
-      fs.writeFileSync(path.join(tmp,'preferencias-servidor.json'),JSON.stringify({pastaBackup:cfg.nuvem?.pasta || ''}));
-      const arquivos = [banco,'preferencias-servidor.json',...lista].map(nome => ({nome,sha256:digest(path.join(tmp,nome))}));
-      fs.writeFileSync(path.join(tmp,'manifesto.json'),JSON.stringify({formato:1,ext:db.extensao,criada:new Date().toISOString(),arquivos}));
-      const resultado = verificar(tmp);
+      const resultado = preparar(tmp);
       fs.renameSync(tmp,destino);
       cfg.restauro = {...resultado, pasta:id,externa,valido:true};
       salvarCfg();
@@ -120,6 +109,21 @@ function criar({ backups, db, fotos, fotosOs, comprovantes, cfg, salvarCfg }) {
     } catch (e) { return {ok:false,erro:e.message}; }
     finally { if (fs.existsSync(tmp)) fs.rmSync(tmp,{recursive:true,force:true}); }
   }
-  return { copiar,testar,info:()=>cfg.restauro || null };
+  function preparar(tmp) {
+    if (!db.state) throw new Error('O banco ainda não tem dados.');
+    const banco = 'zoom-pdv'+db.extensao;
+    db.exportar(path.join(tmp,banco));
+    const lista = arquivosDoEstado(db.state);
+    for (const nome of lista) {
+      const [dir,base] = nome.split('/');
+      fs.mkdirSync(path.join(tmp,dir),{recursive:true});
+      fs.copyFileSync(path.join(origens[dir],base), path.join(tmp,nome));
+    }
+    fs.writeFileSync(path.join(tmp,'preferencias-servidor.json'),JSON.stringify({pastaBackup:cfg.nuvem?.pasta || ''}));
+    const arquivos = [banco,'preferencias-servidor.json',...lista].map(nome => ({nome,sha256:digest(path.join(tmp,nome))}));
+    fs.writeFileSync(path.join(tmp,'manifesto.json'),JSON.stringify({formato:1,ext:db.extensao,criada:new Date().toISOString(),arquivos}));
+    return verificar(tmp);
+  }
+  return { copiar,testar,preparar,info:()=>cfg.restauro || null };
 }
 module.exports = { criar, arquivosDoEstado };

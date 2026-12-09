@@ -4533,6 +4533,15 @@ function protHTML() {
   if (!prot) return h + ("<p class=\"muted\">" + traduzirTextoHtml("Não foi possível falar com o servidor do PDV.") + "</p>");
   const N = prot.nuvem;
   const R = prot.restauro;
+  const D = prot.drive;
+  const backupDrive = D ? `<div class="list-item mt"><div class="grow"><b>${traduzirTextoHtml('Backup direto no Google Drive')}</b>
+    <small>${traduzirTextoHtml('Envia uma cópia verificada do banco, das fotos e dos comprovantes enquanto este servidor estiver ligado.')}</small>
+    ${D.erro ? `<small role="status">${esc(D.erro)}</small>` : ''}
+    ${D.conectado ? `<small>${traduzirTextoHtml('Google Drive conectado')}${D.ultima ? ' · ' + fmtDT(D.ultima) : ''}</small>
+    <div class="row-flex mt"><button class="btn sm" data-act="protDrive" data-op="copiar" ${D.enviando ? 'disabled' : ''}>${traduzirTextoHtml(D.enviando ? 'Enviando backup…' : 'Enviar backup agora')}</button>
+    <button class="btn sm" data-act="protDrive" data-op="desligar" ${D.enviando ? 'disabled' : ''}>${traduzirTextoHtml('Desconectar Google Drive')}</button></div>` :
+    `<div class="row-flex mt"><input id="prot-drive-oauth" type="file" accept=".json,application/json" aria-label="${traduzirTextoHtml('Arquivo OAuth do tipo Aplicativo para computador')}">
+    <button class="btn sm" data-act="protDrive" data-op="conectar">${traduzirTextoHtml('Conectar Google Drive')}</button></div>`}</div></div>` : '';
   const verificacao = srv.local ? `<div class="list-item mt"><div class="grow"><b>${traduzirTextoHtml("Cópia verificável")}</b>
     <small>${R?.valido ? 'Última cópia válida: ' + fmtDT(R.criada) + ' · Testada em ' + fmtDT(R.testada) +
     ' · ' + R.ordens + ' OS · ' + R.fotos + ' fotos · ' + (R.comprovantes || 0) + (R.comprovantes === 1 ? ' comprovante' : ' comprovantes') : R?.erro ? 'Última verificação falhou: ' + esc(R.erro) : 'Nenhuma cópia verificável criada.'}</small>
@@ -4554,10 +4563,38 @@ function protHTML() {
     <div class="sub">${traduzirTextoHtml("Outra pasta (ex.: pendrive)")}</div>
     <div class="row-flex"><input id="prot-pasta" placeholder="Ex.: E:\\Backup" value=""><button class="btn" data-act="protPasta">${traduzirTextoHtml("Usar")}</button></div>
     ${N.pasta ? `<div class="row-flex mt"><button class="btn sm" data-act="protCopiar">${traduzirTextoHtml("Copiar agora")}</button><button class="btn sm link-danger" data-act="protPasta" data-p="">${traduzirTextoHtml("Parar de copiar")}</button></div>` : ''}
-    ${verificacao}<div class="list-item mt"><div class="grow"><b>${traduzirTextoHtml("Ligar o PDV junto com o Windows")}</b><small>${traduzirTextoHtml("O servidor liga sozinho quando o computador liga, e o acesso pelo celular fica sempre pronto.")}</small></div>
+    ${backupDrive}${verificacao}<div class="list-item mt"><div class="grow"><b>${traduzirTextoHtml("Ligar o PDV junto com o Windows")}</b><small>${traduzirTextoHtml("O servidor liga sozinho quando o computador liga, e o acesso pelo celular fica sempre pronto.")}</small></div>
       <label class="chk"><input type="checkbox" data-ch="protInicio" ${prot.inicioWindows ? 'checked' : ''}><span>${prot.inicioWindows ? 'Ligado' : 'Desligado'}</span></label></div>`;
 }
 ACT.protAtualizar = () => protCarregar();
+ACT.protDrive = async el => {
+  const op = el.dataset.op;
+  let aba;
+  el.disabled = true;
+  try {
+    let corpo = {};
+    if (op === 'conectar') {
+      const arquivo = $('#prot-drive-oauth')?.files?.[0];
+      if (!arquivo || arquivo.size > 65536) throw new Error(traduzirTexto('Selecione o arquivo JSON do cliente OAuth para computador.'));
+      aba = window.open('about:blank', '_blank');
+      if (aba) aba.opener = null;
+      corpo = JSON.parse(await arquivo.text());
+    }
+    const r = await (await api(`/api/protecao/drive/${op}`, { method: 'POST', body: JSON.stringify(corpo) })).json();
+    if (!r.ok) throw new Error(r.erro);
+    if (op === 'conectar') {
+      (aba || window).location.href = r.url;
+      if (aba) window.addEventListener('focus', protCarregar, { once: true });
+      return;
+    }
+    toast(traduzirTexto(op === 'copiar' ? 'Backup enviado ao Google Drive' : 'Google Drive desconectado'), 'ok');
+  } catch (e) {
+    aba?.close();
+    toast(e.message || traduzirTexto('O servidor não respondeu'), 'warn');
+  } finally {
+    await protCarregar();
+  }
+};
 ACT.protPasta = async el => {
   const p = el.dataset.p != null ? el.dataset.p : ($('#prot-pasta') || {}).value || '';
   if (el.dataset.p == null && !p.trim()) return toast(traduzirTexto("Digite o caminho da pasta"), 'warn');

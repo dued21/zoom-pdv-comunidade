@@ -1322,5 +1322,16 @@ const mensagensIngles = Object.freeze({
   "x)": "x)",
   "Zera o sistema. Faça backup antes.": "Reset the system. Make a backup first.",
   "Zoom digital": "Digital zoom",
-  "Zoom PDV · Cupom de teste": "Zoom POS · Trial Coupon"
+  "Zoom PDV · Cupom de teste": "Zoom POS · Trial Coupon",
+  "Backup direto no Google Drive": "Direct Google Drive backup",
+  "Envia uma cópia verificada do banco, das fotos e dos comprovantes enquanto este servidor estiver ligado.": "Uploads a verified copy of the database, photos and receipts while this server is running.",
+  "Google Drive conectado": "Google Drive connected",
+  "Conectar Google Drive": "Connect Google Drive",
+  "Desconectar Google Drive": "Disconnect Google Drive",
+  "Google Drive desconectado": "Google Drive disconnected",
+  "Backup enviado ao Google Drive": "Backup uploaded to Google Drive",
+  "Enviando backup…": "Uploading backup…",
+  "Enviar backup agora": "Upload backup now",
+  "Arquivo OAuth do tipo Aplicativo para computador": "Desktop app OAuth file",
+  "Selecione o arquivo JSON do cliente OAuth para computador.": "Select the desktop OAuth client's JSON file."
 });
