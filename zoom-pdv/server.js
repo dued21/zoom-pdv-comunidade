@@ -73,10 +73,10 @@ function limparSenhasOS() {
 }
 limparSenhasOS();
 setInterval(limparSenhasOS, 60000).unref();
-const estoqueConfirmado = operador => Object.fromEntries(
+const estoqueConfirmado = operador => permissoes.custosOperacionais(db.state, operador, Object.fromEntries(
   (operador?.papel === 'estoque' ? ['reservasEstoque', 'unidadesSeriais'] : ['carrinhos', 'reservasEstoque', 'unidadesSeriais'])
     .map(campo => [campo, db.state?.[campo] || []])
-);
+));
 const respostaEstado = operador => JSON.stringify({
   rev: db.rev, bancoId: cfg.bancoId, escopo: permissoes.escopoEstado(db.state, operador),
   operadorId: operador?.id ?? null, state: permissoes.camposPublicos(segredosOS.estadoPublico(db.state), operador),
@@ -350,16 +350,17 @@ async function apiOperacoesLoja(req, res, rota) {
     }
     if (rota.startsWith('/api/loja/carrinhos/')) {
       const data = new Date().toISOString();
-      if (rota === '/api/loja/carrinhos/listar') return enviar(res, 200, { registros: carrinhosLoja.carrinhosVisiveis(db.state, data) });
+      if (rota === '/api/loja/carrinhos/listar') return enviar(res, 200, {
+        registros: permissoes.custosOperacionais(db.state, operador, carrinhosLoja.carrinhosVisiveis(db.state, data)) });
       const novo = structuredClone(db.state);
       const contexto = { operador, data, aba: req.headers['x-zoom-aba'] };
       let registro;
-      if (rota === '/api/loja/carrinhos/guardar') registro = carrinhosLoja.guardarCarrinho(novo, corpo, contexto);
+      if (rota === '/api/loja/carrinhos/guardar') registro = carrinhosLoja.guardarCarrinho(novo, permissoes.custosOperacionais(db.state, operador, corpo), contexto);
       else if (rota === '/api/loja/carrinhos/retomar') registro = carrinhosLoja.retomarCarrinho(novo, corpo.id, contexto);
       else if (rota === '/api/loja/carrinhos/descartar') registro = carrinhosLoja.descartarCarrinho(novo, corpo.id, contexto);
       else return enviar(res, 404, { erro: 'Operação de carrinho não encontrada.' });
       salvarEstado(novo);
-      return enviar(res, 200, { registro, rev: db.rev });
+      return enviar(res, 200, { registro: permissoes.custosOperacionais(db.state, operador, registro), rev: db.rev });
     }
     const eDevolucao = /^\/api\/loja\/devolucao(?:\/(?:itens|previa))?$/.test(rota);
     if (operador.papel !== 'admin' && !(gerenciado && eDevolucao)) {
@@ -428,7 +429,7 @@ async function apiOperacoesLoja(req, res, rota) {
     }
     if (rota === '/api/loja/devolucao/itens') {
       const { itens, anteriores } = operacoesLoja.modeloVenda(db.state, corpo.vendaId);
-      return enviar(res, 200, { itens, anteriores });
+      return enviar(res, 200, permissoes.custosOperacionais(db.state, operador, { itens, anteriores }));
     }
     if (rota === '/api/loja/devolucao/previa') {
       const { total, pagamentos } = operacoesLoja.calcularDevolucao(db.state, corpo.vendaId, corpo.itens);
@@ -493,7 +494,7 @@ async function apiOperacoesLoja(req, res, rota) {
         salvarEstado(novo);
         controle.consumir([prova]);
       }
-      return enviar(res, 200, { registro, rev: db.rev });
+      return enviar(res, 200, { registro: permissoes.custosOperacionais(db.state, operador, registro), rev: db.rev });
     }
     if (rota === '/api/loja/os-link') {
       const token = operacoesLoja.criarPortal(novo, corpo.osId, operador, data);
@@ -564,7 +565,7 @@ async function api(req, res, rota) {
     const operador = permissoes.ativa(db.state)
       ? controle.sessao(db.state, req.headers['x-zoom-sessao'], req.headers['x-aparelho'], false) : null;
     const escopo = permissoes.escopoEstado(db.state, operador);
-    const etag = `"${cfg.bancoId}:${db.rev}:${escopo}:${operador?.id ?? ''}"`;
+    const etag = `"${cfg.bancoId}:${db.rev}:${escopo}:${operador?.id ?? ''}:2"`;
     if (req.headers['if-none-match'] === etag) {
       res.writeHead(304, { 'Cache-Control': 'no-store', ETag: etag }); return res.end();
     }

@@ -8,7 +8,7 @@ function salvarRascunhoBalcao() {
   if (!user) return;
   try {
     const chave = chaveRascunhoBalcao();
-    if (pdv.itens.length || pdv.clienteId) sessionStorage.setItem(chave, JSON.stringify(pdv));
+    if (pdv.itens.length || pdv.clienteId) sessionStorage.setItem(chave, JSON.stringify(custosDoOperador() ? pdv : custoEstoque.semCustos(pdv)));
     else sessionStorage.removeItem(chave);
   } catch { /* O modo offline ainda pode guardar o atendimento no navegador enquanto a aba está aberta. */ }
 }
@@ -22,7 +22,8 @@ function restaurarRascunhoBalcao() {
       sessionStorage.removeItem(chave);
       return;
     }
-    pdv = r;
+    pdv = custosDoOperador() ? r : custoEstoque.semCustos(r);
+    if (pdv !== r) salvarRascunhoBalcao();
   } catch { }
 }
 ACT.carrinhoGuardar = () => {

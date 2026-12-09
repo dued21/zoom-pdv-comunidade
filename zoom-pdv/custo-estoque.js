@@ -2,6 +2,13 @@
 const custoEstoque = (() => {
   const centavos = valor => Number.isSafeInteger(valor) && valor >= 0;
   const conhecido = p => centavos(p.custo) && (p.custo > 0 || p.custoInformado === true);
+  const campoPrivado = nome => /^(?:custo|lucro|margem)(?:[A-Z_]|$)|^valorEstoque$/.test(nome);
+  function semCustos(valor) {
+    if (Array.isArray(valor)) return valor.map(semCustos);
+    if (!valor || typeof valor !== 'object') return valor;
+    return Object.fromEntries(Object.entries(valor).filter(([nome]) => !campoPrivado(nome))
+      .map(([nome, conteudo]) => [nome, semCustos(conteudo)]));
+  }
   function saldo(p) {
     const qtd = Math.max(0, p.estoque || 0);
     const v = p.valorEstoque;
@@ -50,6 +57,6 @@ const custoEstoque = (() => {
       if (depois && total === null) { p.custo = 0; p.custoInformado = false; }
     }
   }
-  return { saldo, custoSaida, movimentar };
+  return { saldo, custoSaida, movimentar, semCustos, campoPrivado };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = custoEstoque;

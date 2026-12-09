@@ -1,7 +1,8 @@
 'use strict';
 const { createHash, randomBytes, timingSafeEqual } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { ErroOperacao, operadorAdmin, proximo, registrarAuditoria } = require('./operacoes-loja');
-const { movimentar } = require('./custo-estoque');
+const { movimentar, custoSaida, semCustos, campoPrivado } = require('./custo-estoque');
 
 const PAPEIS = ['admin', 'vendedor', 'tecnico', 'estoque'];
 const TIPOS = ['preco', 'estoque', 'desconto', 'devolucao', 'cancelamento'];
@@ -146,7 +147,25 @@ function camposPublicos(estado, operador) {
       saida.config = config;
     }
   }
-  return saida;
+  return custosOperacionais(estado, operador, saida);
+}
+const custosOperacionais = (estado, operador, dados) => ativa(estado) && operador?.papel !== 'admin' ? semCustos(dados) : dados;
+
+function recuperarCustos(atual, anterior) {
+  if (!atual || !anterior || typeof atual !== 'object' || typeof anterior !== 'object') return;
+  if (Array.isArray(atual)) {
+    if (!Array.isArray(anterior)) return;
+    const porId = new Map(anterior.filter(item => item?.id != null).map(item => [item.id, item]));
+    atual.forEach((item, i) => {
+      const original = item?.id != null ? porId.get(item.id) : anterior[i];
+      if (item?.prodId === original?.prodId) recuperarCustos(item, original);
+    });
+    return;
+  }
+  for (const [campo, valor] of Object.entries(anterior)) {
+    if (campoPrivado(campo)) atual[campo] = structuredClone(valor);
+    else if (Object.hasOwn(atual, campo)) recuperarCustos(atual[campo], valor);
+  }
 }
 function salvarPolitica(estado, corpo, operador) {
   if (operador.papel !== 'admin') negado(403, 'Somente um administrador pode configurar as permissões.');
@@ -193,12 +212,19 @@ function validarMudancas(anterior, novo, operador, controle, provas) {
   novo.config ||= {};
   novo.config.controleOperadores = anterior.config.controleOperadores;
   if (operador.papel !== 'admin') {
+    Object.assign(novo, semCustos(novo));
+    for (const campo of Object.keys(novo)) {
+      if (campoPrivado(campo)) delete novo[campo];
+      else recuperarCustos(novo[campo], anterior[campo]);
+    }
     novo.config = anterior.config;
     const protegidos = operador.papel === 'estoque' ? [...GERENCIA, ...ATENDIMENTO] : GERENCIA;
     for (const campo of protegidos) {
       if (Object.hasOwn(anterior, campo)) novo[campo] = structuredClone(anterior[campo]);
       else delete novo[campo];
     }
+    if (Object.hasOwn(anterior, 'devolucoes')) novo.devolucoes = structuredClone(anterior.devolucoes);
+    else delete novo.devolucoes;
     novo.seq ||= {};
     for (const campo of protegidos) {
       if (Object.hasOwn(anterior.seq || {}, campo)) novo.seq[campo] = anterior.seq[campo];
@@ -218,11 +244,18 @@ function validarMudancas(anterior, novo, operador, controle, provas) {
   };
   const produtos = new Map((anterior.produtos || []).map(p => [p.id, p]));
   if (operador.papel !== 'admin') {
+    for (const ordem of novo.os || []) for (const peca of ordem.pecas || []) {
+      const p = produtos.get(peca.prodId);
+      if (p && !Object.hasOwn(peca, 'custo')) {
+        peca.custo = p.custo;
+        peca.custoInformado = p.custoInformado === true;
+      }
+    }
     const idsMov = new Set((anterior.mov || []).map(m => m.id));
     const vendas = new Map((anterior.vendas || []).map(v => [v.id, v]));
     const vendasNovas = (novo.vendas || []).filter(v => !vendas.has(v.id) && v.status === 'ok');
     const canceladas = (novo.vendas || []).filter(v => vendas.get(v.id)?.status === 'ok' && v.status === 'cancelada');
-    const deltasPrevistos = new Map();
+    const saldo = new Map([...produtos].map(([id, p]) => [id, { ...p }]));
     for (const v of vendasNovas) {
       if (v.userId !== operador.id) negado(403, 'A venda precisa pertencer ao operador autenticado.');
       const desconto = (v.desconto || 0) + (v.descItens || 0);
@@ -241,24 +274,40 @@ function validarMudancas(anterior, novo, operador, controle, provas) {
         !(orc?.itens || []).some(l => l.prodId === i.prodId && l.preco === i.preco) &&
         !(os?.pecas || []).some(l => l.prodId === i.prodId && l.valor === i.preco));
       if (precosAlterados.length) conferir({ tipo: 'preco', ref, valor: precosAlterados.reduce((total, i) => total + i.preco * i.qtd, 0) });
-      for (const i of itens.filter(i => produtos.has(i.prodId))) deltasPrevistos.set(i.prodId, (deltasPrevistos.get(i.prodId) || 0) - i.qtd);
+      if (v.osId && Number.isSafeInteger(os?.custoTrabalho)) v.custoTrabalhoOS = os.custoTrabalho;
+      for (const i of itens) {
+        if (!Number.isSafeInteger(i.qtd) || i.qtd < 1) negado(422, 'Quantidade de venda inválida.');
+        const p = saldo.get(i.prodId);
+        if (!p) continue;
+        const total = custoSaida(p, i.qtd);
+        Object.assign(i, { custo: total === null ? 0 : Math.round(total / i.qtd), custoInformado: total !== null, custoTotal: total });
+        movimentar(p, -i.qtd);
+      }
     }
     for (const v of canceladas) {
       conferir({ tipo: 'cancelamento', ref: String(v.id), valor: v.total });
-      for (const i of v.itens.filter(i => produtos.has(i.prodId))) deltasPrevistos.set(i.prodId, (deltasPrevistos.get(i.prodId) || 0) + i.qtd);
+      for (const i of vendas.get(v.id).itens) {
+        const p = saldo.get(i.prodId);
+        if (p) movimentar(p, i.qtd, null, i.custo > 0 || i.custoInformado === true ?
+          (i.custoTotal ?? i.custo * i.qtd) : false);
+      }
     }
     for (const p of novo.produtos || []) {
       const velho = produtos.get(p.id);
-      const deltaVenda = deltasPrevistos.get(p.id) || 0;
-      const ajusteAutomatico = Boolean(velho && deltaVenda < 0 && (() => {
-        const previsto = { ...velho }; movimentar(previsto, deltaVenda);
-        return previsto.estoque === p.estoque && previsto.custo === p.custo;
-      })());
-      if (!velho || velho.preco !== p.preco || (velho.custo !== p.custo && !ajusteAutomatico)) {
-        conferir({ tipo: 'preco', ref: String(p.id) + '/' + p.preco + '/' + p.custo, valor: Math.max(p.preco || 0, p.custo || 0) });
+      if (!velho || velho.preco !== p.preco) {
+        conferir({ tipo: 'preco', ref: String(p.id) + '/' + p.preco, valor: p.preco });
       }
-      const diferenca = p.estoque - (velho?.estoque || 0) - deltaVenda;
+      const previsto = saldo.get(p.id);
+      const diferenca = p.estoque - (previsto?.estoque || 0);
+      if (!Number.isSafeInteger(p.estoque) || !Number.isSafeInteger(diferenca)) negado(422, 'Quantidade de estoque inválida.');
       if (diferenca) conferir({ tipo: 'estoque', ref: String(p.id) + '/' + p.estoque, valor: Math.abs(diferenca) });
+      if (previsto) {
+        movimentar(previsto, diferenca);
+        for (const campo of ['custo', 'custoInformado', 'valorEstoque']) {
+          if (Object.hasOwn(previsto, campo)) p[campo] = previsto[campo];
+          else delete p[campo];
+        }
+      }
     }
     for (const m of novo.mov || []) {
       if (!idsMov.has(m.id) && !produtos.has(m.prodId) && !(novo.produtos || []).some(p => p.id === m.prodId)) {
@@ -268,7 +317,7 @@ function validarMudancas(anterior, novo, operador, controle, provas) {
     for (const v of novo.vendas || []) {
       const original = vendas.get(v.id);
       if (original && ['total', 'subtotal', 'descItens', 'desconto', 'itens', 'pagamentos'].some(k =>
-        JSON.stringify(v[k]) !== JSON.stringify(original[k]))) negado(403, 'Uma venda concluída só pode ser alterada pelo fluxo de estorno.');
+        !isDeepStrictEqual(semCustos(v[k]), semCustos(original[k])))) negado(403, 'Uma venda concluída só pode ser alterada pelo fluxo de estorno.');
     }
     if ((anterior.vendas || []).some(v => !(novo.vendas || []).some(n => n.id === v.id))) negado(403, 'Não é possível excluir vendas.');
   }
@@ -276,4 +325,4 @@ function validarMudancas(anterior, novo, operador, controle, provas) {
 }
 
 module.exports = { PAPEIS, ativa, regras, encontrarOperador, criarControle, AprovacaoNecessaria,
-  camposPublicos, escopoEstado, salvarPolitica, editarUsuario, validarMudancas };
+  camposPublicos, custosOperacionais, escopoEstado, salvarPolitica, editarUsuario, validarMudancas };

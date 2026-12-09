@@ -8,6 +8,8 @@ const path = require('node:path');
 const { setTimeout: esperar } = require('node:timers/promises');
 const { saldo, custoSaida, movimentar } = require('../zoom-pdv/custo-estoque');
 const { validarProvedor } = require('../zoom-pdv/pix-integrado');
+const semCustosInternos = resposta => assert.doesNotMatch(JSON.stringify(resposta),
+  /"(?:custo(?:Total|Informado|Trabalho(?:OS)?|UnitarioEntrada|TotalEntrada)?|valorEstoque|lucro|margem)":/);
 
 test('custo usa o saldo em centavos sem perder o arredondamento', () => {
   const p = { estoque: 10, custo: 1000 };
@@ -130,6 +132,8 @@ test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeo
     const restrito = await get('/api/estado', estoque);
     assert.equal(restrito.escopo, 'estoque');
     assert.ok(restrito.state.produtos.length);
+    semCustosInternos(restrito);
+    assert.ok(Number.isSafeInteger(snap.state.produtos[0].custo));
     for (const campo of ['clientes', 'os', 'vendas', 'despesas', 'pedidosCompra', 'carrinhos']) {
       assert.equal(Object.hasOwn(restrito.state, campo), false, campo);
     }
@@ -142,9 +146,12 @@ test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeo
     assert.equal(balcao.escopo, 'atendimento');
     assert.equal(balcao.state.clientes[0].nome, 'Cliente fictício');
     assert.equal(Object.hasOwn(balcao.state, 'despesas'), false);
+    semCustosInternos(balcao);
     const conflito = await api('/api/estado', { bancoId, baseRev: restrito.rev - 1, state: restrito.state }, estoque, 'PUT');
     assert.equal(conflito.status, 409);
-    assert.equal(Object.hasOwn((await conflito.json()).state, 'clientes'), false);
+    const respostaConflito = await conflito.json();
+    assert.equal(Object.hasOwn(respostaConflito.state, 'clientes'), false);
+    semCustosInternos(respostaConflito);
     assert.equal((await api('/api/estado', { bancoId, baseRev: restrito.rev - 1, state: restrito.state }, null, 'PUT')).status, 401);
     restrito.state.clientes = [];
     restrito.state.despesas = [{ id: 99, desc: 'Exemplo sem autorização' }];
@@ -183,7 +190,11 @@ test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeo
     snap = await get('/api/estado');
     snap.state.vendas.push(venda);
     movimentar(snap.state.produtos[0], -1);
-    assert.equal((await salvar(snap, [autorizacao])).status, 200);
+    const custoEsperado = custoSaida((await get('/api/estado')).state.produtos[0], 1);
+    snap.state.vendas[0].itens[0].custoTotal = 999999;
+    const vendaConfirmada = await salvar(snap, [autorizacao]);
+    assert.equal(vendaConfirmada.status, 200);
+    semCustosInternos(await vendaConfirmada.json());
     const dadosPix = { vendaId: 1, indice: 0 };
     const arquivoPix = Buffer.from('%PDF-1.4\n%%EOF\n');
     const anexado = await loja('pix/anexar', { ...dadosPix, arquivo: arquivoPix.toString('base64') }, vendedor);
@@ -196,10 +207,15 @@ test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeo
     assert.equal((await loja('pix/anexar', { ...dadosPix, indice: 1, arquivo: arquivoPix.toString('base64') }, vendedor)).status, 404);
     const tecnico = (await entrar(4, '3296')).sessao;
     assert.equal((await loja('pix/baixar-comprovante', dadosPix, tecnico)).status, 403);
-    assert.deepEqual((await get('/api/estado', tecnico)).state.comprovantesPix, []);
-    assert.equal((await get('/api/estado', vendedor)).state.comprovantesPix[0].vendaId, 1);
+    const assistencia = await get('/api/estado', tecnico);
+    assert.deepEqual(assistencia.state.comprovantesPix, []);
+    semCustosInternos(assistencia);
+    const vendedorComVenda = await get('/api/estado', vendedor);
+    assert.equal(vendedorComVenda.state.comprovantesPix[0].vendaId, 1);
+    semCustosInternos(vendedorComVenda);
     const persistido = await get('/api/estado');
     assert.equal(persistido.state.vendas[0].pagamentos[0].provedorId, cobranca.provedorId);
+    assert.equal(persistido.state.vendas[0].itens[0].custoTotal, custoEsperado);
     assert.ok(!Object.hasOwn(persistido.state, 'cobrancasPix'));
     assert.ok(persistido.state.auditoria.some(a => a.acao === 'Autorização de desconto' && a.operador === 'Admin teste'));
 
@@ -220,11 +236,17 @@ test('compras, inventário, limites e Pix integrado passam pelo SQLite', { timeo
     assert.equal(bloqueioRetorno.status, 428);
     const { autorizacao: liberarRetorno } = await loja('autorizar', { acao: (await bloqueioRetorno.json()).acao,
       responsavelId: 1, pinResponsavel: '3875' }, vendedor).then(r => r.json());
-    assert.equal((await loja('devolucao', { ...retorno, autorizacao: liberarRetorno }, vendedor)).status, 200);
-    assert.equal((await loja('devolucao', retorno, vendedor)).status, 200);
+    const efetuado = await loja('devolucao', { ...retorno, autorizacao: liberarRetorno }, vendedor);
+    assert.equal(efetuado.status, 200);
+    semCustosInternos(await efetuado.json());
+    const reenvio = await loja('devolucao', retorno, vendedor);
+    assert.equal(reenvio.status, 200);
+    semCustosInternos(await reenvio.json());
+    semCustosInternos(await loja('devolucao/itens', { vendaId: 1 }, vendedor).then(r => r.json()));
     const depoisDoRetorno = await get('/api/estado');
     assert.equal(depoisDoRetorno.state.devolucoes.length, 1);
     assert.equal(depoisDoRetorno.state.devolucoes[0].aprovadoPor, 1);
+    assert.equal(depoisDoRetorno.state.devolucoes[0].itens[0].custoTotal, custoEsperado);
 
     const adminAtivo = (await entrar(1, '3875')).sessao;
     const segundoDispositivo = 'vendedor-notebook-teste';

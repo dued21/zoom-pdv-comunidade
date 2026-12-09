@@ -306,8 +306,11 @@ function api(p, opt = {}) {
   if (sessaoOperador) h['x-zoom-sessao'] = sessaoOperador;
   return fetch(p, { cache: 'no-store', ...opt, headers: { ...h, ...opt.headers } });
 }
+const escopoSemCustos = escopo => escopo === 'atendimento' || escopo === 'estoque' || escopo === 'entrada';
+const custosDoOperador = () => !controleAtivo() || isAdmin();
 function dadosCacheServidor() {
-  return { bancoId: srv.bancoId, local: srv.local, escopo: srv.escopo, operadorEscopo: srv.operadorEscopo, rev: srv.rev, state };
+  return { bancoId: srv.bancoId, local: srv.local, escopo: srv.escopo, operadorEscopo: srv.operadorEscopo, rev: srv.rev,
+    state: escopoSemCustos(srv.escopo) ? custoEstoque.semCustos(state) : state };
 }
 function dadosFilaServidor() {
   return { ...dadosCacheServidor(), base: srv.base, pendente: true, edicao: srv.edicao, forcar: srv.forcar,
@@ -484,14 +487,20 @@ function mergeEstado(base, mine, theirs, avisar = false) {
   return out;
 }
 function srvAplicar(j, juntar) {
-  if (j.state) state = migrate(juntar && srv.base ? mergeEstado(JSON.parse(srv.base), state, j.state, true) : (juntar ? state : j.state));
-  srv.base = j.state ? JSON.stringify(j.state) : null;
+  const restrito = escopoSemCustos(j.escopo);
+  const remoto = restrito ? custoEstoque.semCustos(j.state) : j.state;
+  if (remoto) {
+    const anterior = juntar && srv.base ? JSON.parse(srv.base) : null;
+    const local = restrito ? custoEstoque.semCustos(state) : state;
+    state = migrate(anterior ? mergeEstado(restrito ? custoEstoque.semCustos(anterior) : anterior, local, remoto, true) : (juntar ? local : remoto));
+  }
+  srv.base = remoto ? JSON.stringify(remoto) : null;
   srv.rev = j.rev; srv.bancoId = j.bancoId || null;
   srv.escopo = j.escopo || 'livre'; srv.operadorEscopo = j.operadorId ?? null;
   if (user) user = state.users.find(u => u.id === user.id && u.ativo !== false) || null;
 }
 function srvLer(versao) {
-  const etag = `"${srv.bancoId}:${srv.rev}:${srv.escopo}:${srv.operadorEscopo ?? ''}"`;
+  const etag = `"${srv.bancoId}:${srv.rev}:${srv.escopo}:${srv.operadorEscopo ?? ''}:2"`;
   const headers = versao && srv.bancoId ? { 'if-none-match': etag } : {};
   return api('/api/estado', { headers, signal: AbortSignal.timeout(15000) });
 }
@@ -544,7 +553,7 @@ async function srvPush() {
       (srv.operadorId != null && srv.operadorId !== srv.operadorEscopo))) return;
   srv.enviando = true; clearTimeout(srv.retry); srv.retry = null;
   if (!srv.envio) srv.envio = {
-    id: idOperacao(), json: JSON.stringify(state), edicao: srv.edicao, forcar: srv.forcar,
+    id: idOperacao(), json: JSON.stringify(escopoSemCustos(srv.escopo) ? custoEstoque.semCustos(state) : state), edicao: srv.edicao, forcar: srv.forcar,
     rev: srv.rev, bancoId: srv.bancoId, operadorId: srv.operadorId ?? user?.id,
     aprovacoes: autorizacoesPendentes.map(p => p.id),
   };
@@ -681,10 +690,12 @@ async function srvLerCache() {
 }
 const chaveFilaOperador = (bancoId, operadorId) => srvCacheKey + '-operador-' + bancoId + '-' + operadorId;
 function srvRestaurarFila(cache) {
-  state = migrate(cache.state);
+  const restrito = escopoSemCustos(cache.escopo);
+  state = migrate(restrito ? custoEstoque.semCustos(cache.state) : cache.state);
   srv.rev = cache.rev; srv.bancoId = cache.bancoId || null;
   srv.escopo = cache.escopo || 'livre'; srv.operadorEscopo = cache.operadorEscopo ?? null;
-  srv.base = cache.base || (cache.pendente ? null : JSON.stringify(state));
+  srv.base = cache.base && restrito ? JSON.stringify(custoEstoque.semCustos(JSON.parse(cache.base))) :
+    cache.base || (cache.pendente ? null : JSON.stringify(state));
   srv.pendente = !!cache.pendente; srv.envio = cache.envio || null; srv.operadorId = cache.operadorId;
   autorizacoesPendentes = Array.isArray(cache.autorizacoesPendentes) ? cache.autorizacoesPendentes : [];
   srv.edicao = cache.edicao || 0; srv.forcar = cache.forcar || 0;
@@ -2216,9 +2227,10 @@ function prodModal(id, modelo, seminovo = false) {
     ${fld(traduzirTexto("Cor"), 'corVariacao', p.variacao?.cor, 'c3', 'maxlength="40"')}
     ${fld(traduzirTexto("Tamanho"), 'tamanhoVariacao', p.variacao?.tamanho, 'c3', 'maxlength="40"')}
     ${fld(traduzirTexto("Capacidade"), 'capacidadeVariacao', p.variacao?.capacidade, 'c3', 'maxlength="40"')}
-    ${moneyFld(traduzirTexto("Custo unitário (R$) *"), 'custo', temCustoRegistrado(p) ? String(p.custo) : '', 'c3', 'required data-in="prodCalc"')}${fld('Markup %', 'markup', mk, 'c3', `inputmode="decimal" data-in="prodCalc" placeholder="${traduzirTextoHtml("ex.: 60")}" autocomplete="off" ${entradaPrivada()}`)}${moneyFld(traduzirTexto("Preço de venda *"), 'preco', p.preco, 'c3', 'data-in="prodCalc"')}
+    ${custosDoOperador() ? `${moneyFld(traduzirTexto("Custo unitário (R$) *"), 'custo', temCustoRegistrado(p) ? String(p.custo) : '', 'c3', 'required data-in="prodCalc"')}${fld('Markup %', 'markup', mk, 'c3', `inputmode="decimal" data-in="prodCalc" placeholder="${traduzirTextoHtml("ex.: 60")}" autocomplete="off" ${entradaPrivada()}`)}` : ''}${moneyFld(traduzirTexto("Preço de venda *"), 'preco', p.preco, 'c3', custosDoOperador() ? 'data-in="prodCalc"' : '')}
+    ${custosDoOperador() ? `
     <div class="field c3"><label>${traduzirTextoHtml("Margem de lucro")}</label><div id="prod-margem" style="padding:9px 0;font-weight:600">${valorPrivado(p.preco ? fmtPct(pct(p.preco - p.custo, p.preco)) + ' · ' + brl(p.preco - p.custo) : '—')}</div></div>
-    <p class="hint c12">${traduzirTextoHtml("Informe quanto você pagou por uma unidade. Digite 0,00 se o produto realmente teve custo zero.")}</p>
+    <p class="hint c12">${traduzirTextoHtml("Informe quanto você pagou por uma unidade. Digite 0,00 se o produto realmente teve custo zero.")}</p>` : ''}
     ${id ? `<div class="field c3"><label>${traduzirTextoHtml("Estoque atual")}</label><div style="padding:9px 0"><b>${p.estoque}</b> <button type="button" class="btn sm ghost" data-act="estMov" data-id="${id}">${traduzirTextoHtml("ajustar")}</button></div></div>` : fld(traduzirTexto("Estoque inicial"), 'estoque', seminovo ? 1 : 0, 'c3', seminovo ? 'type="number" readonly' : 'type="number" step="1" min="0"')}
     ${fld(traduzirTexto("Estoque mínimo"), 'estoqueMin', p.estoqueMin, 'c3', 'type="number" step="1" min="0"')}
     <div class="c6" style="display:flex;flex-direction:column;justify-content:flex-end">${chk(traduzirTexto("Controlar IMEI / nº de série na venda (celulares)"), 'imei', seminovo || p.imei, '', seminovo ? 'disabled' : '')}${chk(traduzirTexto("Produto ativo (aparece na venda)"), 'ativo', p.ativo !== false, '')}</div>
@@ -2285,9 +2297,10 @@ FORMS.produto = async f => {
   if (!d.nome.trim()) return toast(traduzirTexto("Informe o nome"), 'warn');
   const preco = parseMoney(d.preco);
   if (preco <= 0) return toast(traduzirTexto("Informe o preço de venda"), 'warn');
-  const custo = parseMoney(d.custo);
-  if (!/^\d+(?:[,.]\d{1,2})?$|^\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(d.custo.trim()) ||
-      !Number.isSafeInteger(custo)) return toast(traduzirTexto("Informe um custo unitário válido"), 'warn');
+  const custoVisivel = custosDoOperador();
+  const custo = custoVisivel ? parseMoney(d.custo) : undefined;
+  if (custoVisivel && (!/^\d+(?:[,.]\d{1,2})?$|^\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(d.custo.trim()) ||
+      !Number.isSafeInteger(custo))) return toast(traduzirTexto("Informe um custo unitário válido"), 'warn');
   const codigo = d.codigo.trim(), barras = d.barras.trim();
   if (codigo && state.produtos.some(p => p.id !== id && norm(p.codigo) === norm(codigo))) return toast(traduzirTexto("Já existe produto com esse código"), 'bad');
   if (barras && state.produtos.some(p => p.id !== id && p.barras === barras)) return toast(traduzirTexto("Já existe produto com esse código de barras"), 'bad');
@@ -2305,8 +2318,8 @@ FORMS.produto = async f => {
   }
   const pAtual = id && prodById(id);
   const idProposto = id || (state.seq.produtos || 0) + 1;
-  if (!relatorio && !ficha && (!pAtual || pAtual.preco !== preco || pAtual.custo !== custo) &&
-      !await prepararAutorizacao({ tipo: 'preco', ref: idProposto + '/' + preco + '/' + custo, valor: Math.max(preco, custo) })) return;
+  if (!relatorio && !ficha && (!pAtual || pAtual.preco !== preco || (custoVisivel && pAtual.custo !== custo)) &&
+      !await prepararAutorizacao({ tipo: 'preco', ref: idProposto + '/' + preco, valor: preco })) return;
   const estoqueInicial = parseInt(d.estoque, 10) || 0;
   if (!id && !relatorio && !ficha && estoqueInicial && !await prepararAutorizacao({ tipo: 'estoque', ref: idProposto + '/' + estoqueInicial, valor: estoqueInicial })) return;
   const data = { foto: d.foto || '', nome: d.nome.trim(), categoria: d.categoria, marca: d.marca.trim(), barras, custo, custoInformado: true, preco, estoqueMin: parseInt(d.estoqueMin, 10) || 0, imei: d.imei, ativo: d.ativo, obs: d.obs, garantiaDias: String(d.garantiaDias).trim() === '' ? null : Math.max(0, parseInt(d.garantiaDias, 10) || 0) };
@@ -2353,7 +2366,7 @@ function estMovModal(id) {
   openModal({ title: traduzirTexto("Movimentar estoque"), size: 'sm', html: `<form data-form="estMov" data-id="${id}"><div class="modal-b"><p><b>${esc(p.nome)}</b><br><span class="muted">Estoque atual: ${p.estoque}</span></p><div class="form-grid">
     ${sel(traduzirTexto("Tipo"), 'tipo', [['entrada', 'Entrada (+) chegou mercadoria'], ['saida', 'Saída (−) consumo interno'],
       ['perda', 'Perda ou avaria (−)'], ['ajuste', 'Ajuste: definir quantidade exata']], 'entrada', 'c12')}
-    ${fld(traduzirTexto("Quantidade"), 'qtd', '', 'c6', 'type="number" min="0" step="1" required autofocus')}${moneyFld(traduzirTexto("Custo unit. (opcional)"), 'custo', 0, 'c6')}${fld(traduzirTexto("Motivo / observação"), 'obs', '', 'c12')}
+    ${fld(traduzirTexto("Quantidade"), 'qtd', '', 'c6', 'type="number" min="0" step="1" required autofocus')}${custosDoOperador() ? moneyFld(traduzirTexto("Custo unit. (opcional)"), 'custo', 0, 'c6') : ''}${fld(traduzirTexto("Motivo / observação"), 'obs', '', 'c12')}
     ${p.imei && srv.on && isAdmin() ? `<div class="c12"><button type="button" class="btn sm" data-act="seriesAbrir" data-id="${id}">${traduzirTextoHtml('Importar TXT do 3uTools')}</button></div>` : ''}
   </div></div>${foot(traduzirTexto("Confirmar"))}</form>` });
 }
@@ -2364,13 +2377,9 @@ FORMS.estMov = async f => {
   if (delta === 0) return toast(traduzirTexto("O estoque já está nessa quantidade"), 'warn');
   if (d.tipo === 'perda' && !d.obs.trim()) return toast(traduzirTexto("Informe o motivo da perda ou avaria."), 'warn');
   if (d.tipo === 'perda' && p.estoque + delta < 0) return toast(traduzirTexto("A perda é maior que o estoque registrado."), 'warn');
-  const custo = d.tipo === 'entrada' && d.custo.trim() ? parseMoney(d.custo) : null;
+  const custo = custosDoOperador() && d.tipo === 'entrada' && d.custo?.trim() ? parseMoney(d.custo) : null;
   if (custo !== null && (!Number.isSafeInteger(custo) || custo < 0)) return toast(traduzirTexto("Informe um custo válido."), 'warn');
   if (!await prepararAutorizacao({ tipo: 'estoque', ref: p.id + '/' + (p.estoque + delta), valor: Math.abs(delta) })) return;
-  const simulado = { ...p };
-  custoEstoque.movimentar(simulado, delta, custo);
-  if (simulado.custo !== p.custo && !await prepararAutorizacao({ tipo: 'preco', ref: p.id + '/' + p.preco + '/' + simulado.custo,
-    valor: Math.max(p.preco, simulado.custo) })) return;
   addMov(p, d.tipo, delta, d.obs.trim(), '', custo); save(); closeAllModals(); toast(traduzirTexto("Estoque atualizado"), 'ok'); render();
 };
 // entrada de mercadoria (várias linhas)
@@ -2382,23 +2391,28 @@ ACT.entradaModal = () => {
 };
 function entBody() {
   const prods = state.produtos.filter(p => p.ativo).sort((a, b) => a.nome.localeCompare(b.nome));
+  const financeiro = custosDoOperador();
   const tot = sum(entDraft.rows, r => (parseInt(r.qtd, 10) || 0) * parseMoney(r.custo));
   return `<div class="form-grid">${fld(traduzirTexto("Fornecedor"), 'fornecedor', entDraft.fornecedor, 'c8')}${fld(traduzirTexto("Nº da nota / pedido"), 'nota', entDraft.nota, 'c4')}</div>
-  <table class="t mt"><thead><tr><th>${traduzirTextoHtml("Produto")}</th><th style="width:90px">${traduzirTextoHtml("Qtd")}</th><th style="width:130px">${traduzirTextoHtml("Custo unit.")}</th><th class="right" style="width:110px">Subtotal</th><th style="width:36px"></th></tr></thead><tbody>
+  <table class="t mt"><thead><tr><th>${traduzirTextoHtml("Produto")}</th><th style="width:90px">${traduzirTextoHtml("Qtd")}</th>${financeiro ? `<th style="width:130px">${traduzirTextoHtml("Custo unit.")}</th><th class="right" style="width:110px">Subtotal</th>` : ''}<th style="width:36px"></th></tr></thead><tbody>
   ${entDraft.rows.map((r, i) => `<tr class="ent-row"><td><select name="prod" data-ch="entProd" data-i="${i}"><option value="">${traduzirTextoHtml("Selecione…")}</option>${prods.map(p => `<option value="${p.id}" ${String(p.id) === String(r.prodId) ? 'selected' : ''}>${esc(p.nome)} (est. ${p.estoque})</option>`).join('')}</select></td>
-    <td><input name="qtd" type="number" min="1" value="${esc(r.qtd)}" data-in="entCalc"></td><td><input name="custo" class="money" inputmode="decimal" autocomplete="off" ${entradaPrivada()} value="${esc(r.custo)}" placeholder="0,00" data-in="entCalc"></td>
-    <td class="right num">${valorPrivado(brl((parseInt(r.qtd, 10) || 0) * parseMoney(r.custo)))}</td><td><button class="icon-btn" data-act="entDel" data-i="${i}">×</button></td></tr>`).join('')}
+    <td><input name="qtd" type="number" min="1" value="${esc(r.qtd)}" data-in="entCalc"></td>${financeiro ? `<td><input name="custo" class="money" inputmode="decimal" autocomplete="off" ${entradaPrivada()} value="${esc(r.custo)}" placeholder="0,00" data-in="entCalc"></td>
+    <td class="right num">${valorPrivado(brl((parseInt(r.qtd, 10) || 0) * parseMoney(r.custo)))}</td>` : ''}<td><button class="icon-btn" data-act="entDel" data-i="${i}">×</button></td></tr>`).join('')}
   </tbody></table><button class="btn sm ghost mt" data-act="entAdd">${traduzirTextoHtml("+ Adicionar produto")}</button>
-  <div class="os-tot"><span class="muted">${traduzirTextoHtml("Total da entrada")}</span><b id="ent-tot">${valorPrivado(brl(tot))}</b></div><p class="hint">${traduzirTextoHtml("O custo informado atualiza o preço de custo do produto.")}</p>`;
+  ${financeiro ? `<div class="os-tot"><span class="muted">${traduzirTextoHtml("Total da entrada")}</span><b id="ent-tot">${valorPrivado(brl(tot))}</b></div><p class="hint">${traduzirTextoHtml("O custo informado atualiza o preço de custo do produto.")}</p>` : ''}`;
 }
 function entSync() {
   const b = $('#ent-body'); if (!b) return;
   entDraft.fornecedor = b.querySelector('[name=fornecedor]').value; entDraft.nota = b.querySelector('[name=nota]').value;
-  entDraft.rows = $$('.ent-row', b).map(r => ({ prodId: r.querySelector('[name=prod]').value, qtd: r.querySelector('[name=qtd]').value, custo: r.querySelector('[name=custo]').value }));
+  entDraft.rows = $$('.ent-row', b).map(r => ({ prodId: r.querySelector('[name=prod]').value, qtd: r.querySelector('[name=qtd]').value, custo: r.querySelector('[name=custo]')?.value || '' }));
 }
 const entRerender = () => { $('#ent-body').innerHTML = entBody(); };
 CH.entProd = el => { entSync(); const r = entDraft.rows[+el.dataset.i]; const p = prodById(+el.value); if (p && !r.custo && temCustoRegistrado(p)) r.custo = moneyIn(p.custo); entRerender(); };
-IN.entCalc = () => { entSync(); $('#ent-tot [data-finance-value]').textContent = brl(sum(entDraft.rows, r => (parseInt(r.qtd, 10) || 0) * parseMoney(r.custo))); };
+IN.entCalc = () => {
+  entSync();
+  const total = $('#ent-tot [data-finance-value]');
+  if (total) total.textContent = brl(sum(entDraft.rows, r => (parseInt(r.qtd, 10) || 0) * parseMoney(r.custo)));
+};
 ACT.entAdd = () => { entSync(); entDraft.rows.push({ prodId: '', qtd: '1', custo: '' }); entRerender(); };
 ACT.entDel = el => { entSync(); entDraft.rows.splice(+el.dataset.i, 1); if (!entDraft.rows.length) entDraft.rows.push({ prodId: '', qtd: '1', custo: '' }); entRerender(); };
 ACT.entSalvar = () => {
