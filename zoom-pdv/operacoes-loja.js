@@ -156,6 +156,8 @@ function aplicarAuditoria(anterior, novo, operadorId, data) {
   if (!anterior) return;
   const operador = (anterior.users || []).find(u => u.id === operadorId && u.ativo !== false);
   conferirGarantias(anterior, novo, operador, data);
+  conferirMedidasAparelho(anterior, novo);
+  conferirRegistrosIcloud(anterior, novo, operador, data);
   const produtos = new Map((anterior.produtos || []).map(p => [p.id, p]));
   const movimentosAntigos = new Set((anterior.mov || []).map(m => m.id));
   const ajustados = new Set((novo.mov || []).filter(m => !movimentosAntigos.has(m.id)
@@ -195,6 +197,51 @@ function aplicarAuditoria(anterior, novo, operadorId, data) {
       registrarAuditoria(novo, 'Desconto em venda', 'Venda nº ' + venda.num, operador, data,
         { desconto: anteriorDesconto, total: a?.total ?? venda.subtotal }, { desconto, total: venda.total });
     }
+  }
+}
+
+function conferirMedidasAparelho(anterior, novo) {
+  const anteriores = new Map((anterior.os || []).map(o => [o.id, o.aparelho]));
+  const medidas = [['bateriaSaude', 0, 100], ['bateriaCiclos', 0, 100000], ['capacidadeGB', 1, 65536]];
+  for (const os of novo.os || []) {
+    const aparelho = os.aparelho;
+    if (!aparelho) continue;
+    const antigo = anteriores.get(os.id);
+    for (const k of [...medidas.map(([campo]) => campo), 'versaoSistema']) {
+      if (!Object.hasOwn(aparelho, k) && antigo && Object.hasOwn(antigo, k)) aparelho[k] = antigo[k];
+    }
+    for (const [k, min, max] of medidas) {
+      const valor = aparelho[k];
+      if (valor != null && (!Number.isInteger(valor) || valor < min || valor > max)) {
+        throw new ErroOperacao(422, 'Confira a saúde da bateria, os ciclos e a capacidade do aparelho.');
+      }
+    }
+    if (aparelho.versaoSistema != null && (typeof aparelho.versaoSistema !== 'string' || aparelho.versaoSistema.length > 40)) {
+      throw new ErroOperacao(422, 'Confira a versão do sistema do aparelho.');
+    }
+  }
+}
+
+function conferirRegistrosIcloud(anterior, novo, operador, data) {
+  const anteriores = new Map((anterior.os || []).map(o => [o.id, o.icloud]));
+  for (const os of novo.os || []) {
+    const antigo = anteriores.get(os.id);
+    if (!Object.hasOwn(os, 'icloud')) {
+      if (antigo) os.icloud = antigo;
+      continue;
+    }
+    const registro = os.icloud;
+    if (registro !== null && (!registro || !['ativado', 'desativado', 'inconclusivo'].includes(registro.status) ||
+        !['aparelho', '3utools', 'cliente'].includes(registro.fonte))) {
+      throw new ErroOperacao(422, 'Confira o status do iCloud e a fonte da verificação.');
+    }
+    if (antigo?.status === registro?.status && antigo?.fonte === registro?.fonte) {
+      os.icloud = antigo ?? null;
+      continue;
+    }
+    os.icloud = registro ? { status: registro.status, fonte: registro.fonte, em: data, userId: operador?.id ?? null } : null;
+    const resumo = r => r ? { status: r.status, fonte: r.fonte } : null;
+    registrarAuditoria(novo, 'Verificação do iCloud', 'OS nº ' + os.num, operador, data, resumo(antigo), resumo(os.icloud));
   }
 }
 

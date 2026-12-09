@@ -350,6 +350,10 @@ const OS_SENHA_CAMPOS = ['senhaEnvelope', 'senhaRemover', 'senhaGuardada'];
 function merge3(b, m, t, ctx, col, campo) {
   if (jeq(m, b)) return t;
   if (jeq(t, b)) return m;
+  if (col === 'os' && campo === 'icloud') {
+    if (!jeq(m, t)) ctx.conflitos++;
+    return m;
+  }
   if (col === 'salvoEm' && !campo) return m > t ? m : t;
   if (col === 'produtos' && campo === 'estoque' && [b, m, t].every(Number.isFinite)) return t + (m - b);
   if (col === 'seq' && [m, t].every(Number.isSafeInteger)) return Math.max(m, t);
@@ -1302,7 +1306,7 @@ function cartTotals() {
 function filtrarProdutosPDV(q = pdvUI.busca) {
   const t = norm(q).split(/\s+/).filter(Boolean);
   return state.produtos.filter(p => p.ativo && (pdvUI.cat === 'Todas' || p.categoria === pdvUI.cat) &&
-    t.every(w => norm(`${nomeProduto(p)} ${p.marca} ${p.codigo} ${p.barras} ${p.categoria} ${p.variacao?.grupo || ''}`).includes(w)));
+    t.every(w => norm(`${nomeProduto(p)} ${p.marca} ${p.modelo || ''} ${p.codigo} ${p.barras} ${p.categoria} ${p.variacao?.grupo || ''}`).includes(w)));
 }
 VIEWS.pdv = {
   title: 'Vender', cls: 'pdv-mode', render() {
@@ -2002,7 +2006,7 @@ function prodFiltrados() {
     if (prodUI.filtro === 'baixo' && !(p.ativo && p.estoque <= p.estoqueMin)) return false;
     if (prodUI.filtro === 'zerado' && !(p.ativo && p.estoque <= 0)) return false;
     if (prodUI.cat !== 'Todas' && p.categoria !== prodUI.cat) return false;
-    return t.every(w => norm(`${nomeProduto(p)} ${p.marca} ${p.codigo} ${p.barras} ${p.variacao?.grupo || ''}`).includes(w));
+    return t.every(w => norm(`${nomeProduto(p)} ${p.marca} ${p.modelo || ''} ${p.codigo} ${p.barras} ${p.variacao?.grupo || ''}`).includes(w));
   }).sort((a, b) => a.nome.localeCompare(b.nome));
 }
 function prodTable() {
@@ -2049,6 +2053,8 @@ function prodModal(id, modelo) {
     <div class="form-grid">
     ${fld(traduzirTexto("Nome do produto *"), 'nome', p.nome, 'c8', 'required autofocus placeholder="Ex.: Samsung Galaxy A15 128GB Azul"')}${sel(traduzirTexto("Categoria"), 'categoria', state.categorias, p.categoria, 'c4')}
     ${fld(traduzirTexto("Marca"), 'marca', p.marca, 'c4')}${fld(traduzirTexto("Código interno"), 'codigo', p.codigo, 'c4', 'placeholder="automático"')}${fld(traduzirTexto("Código de barras (EAN)"), 'barras', p.barras, 'c4', 'placeholder="passe o leitor aqui"')}
+    ${fld(traduzirTexto('Modelo'), 'modelo', p.modelo, 'c8', 'maxlength="100"')}
+    <div class="field c4"><button class="btn" type="button" data-act="prodSelecionarModelo" aria-haspopup="dialog">${traduzirTextoHtml('Escolher modelo')}</button></div>
     ${fld(traduzirTexto("Grupo de variações"), 'grupoVariacao', p.variacao?.grupo, 'c3', 'maxlength="80"')}
     ${fld(traduzirTexto("Cor"), 'corVariacao', p.variacao?.cor, 'c3', 'maxlength="40"')}
     ${fld(traduzirTexto("Tamanho"), 'tamanhoVariacao', p.variacao?.tamanho, 'c3', 'maxlength="40"')}
@@ -2135,6 +2141,7 @@ FORMS.produto = async f => {
   const estoqueInicial = parseInt(d.estoque, 10) || 0;
   if (!id && estoqueInicial && !await prepararAutorizacao({ tipo: 'estoque', ref: idProposto + '/' + estoqueInicial, valor: estoqueInicial })) return;
   const data = { foto: d.foto || '', nome: d.nome.trim(), categoria: d.categoria, marca: d.marca.trim(), barras, custo, custoInformado: true, preco, estoqueMin: parseInt(d.estoqueMin, 10) || 0, imei: d.imei, ativo: d.ativo, obs: d.obs, garantiaDias: String(d.garantiaDias).trim() === '' ? null : Math.max(0, parseInt(d.garantiaDias, 10) || 0) };
+  data.modelo = d.modelo.trim().slice(0, 100);
   data.variacao = { grupo: d.grupoVariacao.trim().slice(0, 80), cor: d.corVariacao.trim().slice(0, 40),
     tamanho: d.tamanhoVariacao.trim().slice(0, 40), capacidade: d.capacidadeVariacao.trim().slice(0, 40) };
   if (id) { const p = prodById(id); Object.assign(p, data, { codigo: codigo || p.codigo }); delete p.exemplo; }
@@ -2536,7 +2543,7 @@ function osCampoCatalogo(campo, valor) {
   </div></div>`;
 }
 
-function osDadosCatalogo(campo, aparelho) {
+function osDadosCatalogo(campo, aparelho, cadastrados = []) {
   const marcas = new Map(), modelos = new Map();
   const marcaAtual = osMarcaChave(aparelho.marca);
   const guardar = (lista, nome, detalhe = '') => {
@@ -2550,8 +2557,7 @@ function osDadosCatalogo(campo, aparelho) {
   if (campo === 'marca' && celular) {
     for (const m of OS_MARCAS_RAPIDAS) if (Object.hasOwn(OS_CATALOGO, m)) guardar(marcas, m, m === 'Apple' ? 'iPhone' : '');
   }
-  for (let i = state.os.length - 1; i >= 0; i--) {
-    const a = state.os[i]?.aparelho;
+  for (const a of [...cadastrados, ...state.os.slice().reverse().map(o => o.aparelho)]) {
     if (!a || (a.tipo || 'Celular') !== aparelho.tipo) continue;
     if (campo === 'marca') {
       const canonica = marcasCatalogo.find(m => osMarcaChave(m) === osMarcaChave(a.marca));
@@ -2595,12 +2601,23 @@ function osAbrirCatalogo(campo) {
   osSync();
   const aparelho = osDraft.aparelho;
   if (campo === 'modelo' && !aparelho.marca) return osAbrirCatalogo('marca');
-  const seletor = osSeletor = { campo, sessao: osSessao, opcoes: osDadosCatalogo(campo, aparelho), visiveis: [], limite: 60 };
-  const titulo = campo === 'marca' ? 'Escolher marca' : `Modelos de ${esc(aparelho.marca)}`;
+  const sessao = osSessao;
+  abrirSeletorAparelho(campo, aparelho, () => osSessao === sessao, nome => {
+    if (campo === 'marca' && osMarcaChave(aparelho.marca) !== osMarcaChave(nome)) aparelho.modelo = '';
+    aparelho[campo] = nome;
+    osRerender();
+    if (campo === 'marca') osAbrirCatalogo('modelo');
+  });
+}
+
+function abrirSeletorAparelho(campo, aparelho, ativo, aplicar, cadastrados) {
+  const seletor = osSeletor = { ativo, aplicar, opcoes: osDadosCatalogo(campo, aparelho, cadastrados), visiveis: [], limite: 60 };
+  const titulo = campo === 'marca' ? traduzirTextoHtml('Escolher marca') : traduzirTextoHtml('Escolher modelo') + ' · ' + esc(aparelho.marca);
+  const codigos = campo === 'modelo' && seletor.opcoes.some(o => o.detalhe);
   openModal({
     title: titulo, size: 'md',
-    html: `<form data-form="osCatalogo"><div class="modal-b os-catalogo-modal"><div class="field"><label for="os-catalogo-busca">${campo === 'marca' ? 'Buscar marca' : 'Buscar modelo ou código'}</label>
-      <input id="os-catalogo-busca" placeholder="${campo === 'marca' ? 'Ex.: Samsung' : 'Ex.: Galaxy A15 ou SM-A155M'}" maxlength="100" autocomplete="off" data-in="osCatalogo" autofocus></div>
+    html: `<form data-form="osCatalogo"><div class="modal-b os-catalogo-modal"><div class="field"><label for="os-catalogo-busca">${traduzirTextoHtml(campo === 'marca' ? 'Buscar marca' : codigos ? 'Buscar modelo ou código' : 'Buscar modelo')}</label>
+      <input id="os-catalogo-busca" maxlength="100" autocomplete="off" data-in="osCatalogo" autofocus></div>
       <p class="muted small" id="os-catalogo-contagem" aria-live="polite"></p><div class="pick-list os-catalogo-itens" id="os-catalogo-itens"></div>
       <button type="button" class="btn sm ghost" id="os-catalogo-mais" data-act="osCatalogoMais" hidden>${traduzirTextoHtml("Mostrar mais")}</button></div>
       <div class="modal-f"><button type="button" class="btn" data-act="closeModal">${traduzirTextoHtml("Voltar")}</button><button type="button" class="btn primary" id="os-catalogo-manual" data-act="osCatalogoManual" hidden></button></div></form>`,
@@ -2611,15 +2628,31 @@ function osAbrirCatalogo(campo) {
 
 function osCatalogoAplicar(nome) {
   const seletor = osSeletor;
-  if (!seletor || osSessao !== seletor.sessao || !nome) return;
+  if (!seletor || !seletor.ativo() || !nome) return;
   closeModal();
-  const aparelho = osDraft.aparelho;
-  const campo = seletor.campo;
-  if (campo === 'marca' && osMarcaChave(aparelho.marca) !== osMarcaChave(nome)) aparelho.modelo = '';
-  aparelho[campo] = nome;
-  osRerender();
-  if (campo === 'marca') osAbrirCatalogo('modelo');
+  seletor.aplicar(nome);
 }
+
+ACT.prodSelecionarModelo = el => {
+  const f = el.closest('form');
+  const aparelho = { tipo: 'Celular', marca: f.marca.value.trim() };
+  const cadastrados = state.produtos.map(p => ({ tipo: 'Celular', marca: p.marca, modelo: p.modelo }));
+  const ativo = () => f.isConnected && !f.closest('.saindo');
+  const selecionarModelo = () => abrirSeletorAparelho('modelo', aparelho, ativo, modelo => {
+    f.marca.value = aparelho.marca;
+    f.modelo.value = modelo;
+    const nome = norm(modelo).startsWith(norm(aparelho.marca) + ' ') ? modelo : aparelho.marca + ' ' + modelo;
+    if (!f.nome.value.trim() || f.nome.value === f.nome.dataset.sugerido) {
+      f.nome.value = f.nome.dataset.sugerido = nome;
+    }
+    f.modelo.focus();
+  }, cadastrados);
+  if (aparelho.marca) selecionarModelo();
+  else abrirSeletorAparelho('marca', aparelho, ativo, marca => {
+    aparelho.marca = marca;
+    selecionarModelo();
+  }, cadastrados);
+};
 ACT.osAbrirCatalogo = el => osAbrirCatalogo(el.dataset.campo);
 IN.osCatalogo = () => { osSeletor.limite = 60; osCatalogoResultados(); $('#os-catalogo-itens').scrollTop = 0; };
 ACT.osCatalogoMais = () => { osSeletor.limite += 60; osCatalogoResultados(); };
@@ -2689,7 +2722,7 @@ ACT.osAbrir = el => { const o = state.os.find(x => x.id === +el.dataset.id); if 
 function osModal() {
   [ph3d.rx, ph3d.ry] = PH_VIEWS.front;
   const sessao = osSessao = { fotos: new Map(), abort: new AbortController(), ocupado: '', usb: null,
-    baseStatus: osDraft.status, baseFotos: Object.fromEntries(Object.keys(OS_FASES).map(f => [f, osFotos(osDraft, f)])) };
+    baseStatus: osDraft.status, baseIcloud: osDraft.icloud, baseFotos: Object.fromEntries(Object.keys(OS_FASES).map(f => [f, osFotos(osDraft, f)])) };
   openModal({
     title: osDraft.id ? `${traduzirTextoHtml('Ordem de serviço')} Nº ${pad(osDraft.num, 4)}` : traduzirTextoHtml('Nova ordem de serviço'), size: 'xl',
     html: `<div class="modal-b" id="os-body">${osBody()}</div><div class="modal-f" id="os-foot">${osFooter()}</div>`,
@@ -3021,18 +3054,48 @@ function osSenhaMontar() {
   limpar.onclick = () => { seq = []; visivel = false; desenhar(); };
   menu.onchange();
 }
+const OS_ICLOUD_STATUS = { ativado: 'Ativado', desativado: 'Desativado', inconclusivo: 'Inconclusivo' };
+const OS_ICLOUD_FONTES = { aparelho: 'Conferido no aparelho', '3utools': 'Relatório do 3uTools (ID Lock)', cliente: 'Informado pelo cliente' };
+const osMesmoIcloud = (a, b) => a?.status === b?.status && a?.fonte === b?.fonte;
+const OS_MEDIDAS_APARELHO = {
+  bateriaSaude: { rotulo: 'Saúde da bateria (%)', min: 0, max: 100 },
+  bateriaCiclos: { rotulo: 'Ciclos de carga', min: 0, max: 100000 },
+  capacidadeGB: { rotulo: 'Capacidade (GB)', min: 1, max: 65536 },
+};
+function osMedidasAparelhoHTML(a) {
+  return Object.entries(OS_MEDIDAS_APARELHO).map(([k, { rotulo, min, max }]) =>
+    fld(traduzirTexto(rotulo), 'ap_' + k, a[k] ?? '', 'c3', `type="number" min="${min}" max="${max}" step="1"`)
+  ).join('') + fld(traduzirTexto('Versão do sistema'), 'ap_versaoSistema', a.versaoSistema ?? (a.ios || a.android || ''), 'c3', 'maxlength="40"');
+}
+function osIcloudHTML(registro) {
+  const opcoes = (lista, vazio) => [['', traduzirTexto(vazio)], ...Object.entries(lista).map(([valor, nome]) => [valor, traduzirTexto(nome)])];
+  return `<div class="sect">
+    <h3>${traduzirTextoHtml('Bloqueio de Ativação (iCloud)')}</h3>
+    <div class="form-grid">
+      ${sel(traduzirTexto('Status do iCloud'), 'icloud_status', opcoes(OS_ICLOUD_STATUS, 'Não verificado'), registro?.status, 'c6')}
+      ${sel(traduzirTexto('Fonte da verificação'), 'icloud_fonte', opcoes(OS_ICLOUD_FONTES, 'Selecione a fonte'), registro?.fonte, 'c6')}
+    </div>
+    ${registro?.em ? `<small class="muted">${traduzirTextoHtml('Registro salvo em')} ${fmtDT(registro.em)}.</small>` : ''}
+  </div>`;
+}
 function osBody() {
   const o = osDraft; const c = o.clienteId ? cliById(o.clienteId) : null; const t = osTotais(o);
   return `<div class="os-grid"><div>
     ${o.garantiaOrigem ? `<p class="alert">Atendimento em garantia · ${esc(garantiaOrigemOS(o))}</p>` : ''}
     <div class="sect"><h3>${traduzirTextoHtml("Cliente")}</h3><div class="pick-cli"><div id="os-cli">${c ? `<b>${esc(c.nome)}</b><small>${esc(c.telefone || 'sem telefone')}</small>` : ("<span class=\"muted\">" + traduzirTextoHtml("Nenhum cliente selecionado") + "</span>")}</div><button class="btn sm" data-act="osCli">${c ? 'Trocar' : 'Selecionar cliente'}</button></div></div>
-    <div class="sect"><div class="os-foto-bar"><h3>${traduzirTextoHtml("Aparelho")}</h3>${srv.on && srv.local ? `<button class="btn sm primary" data-act="osLerUSB" ${osSessao?.ocupado ? 'disabled' : ''}>${traduzirTextoHtml("Ler aparelho pelo USB")}</button>` : ''}</div><div class="form-grid">
+    <div class="sect"><div class="os-foto-bar"><h3>${traduzirTextoHtml("Aparelho")}</h3><div>
+      <button class="btn sm" data-act="osEscolherRelatorio3u" ${osSessao?.ocupado ? 'disabled' : ''}>${traduzirTextoHtml('Importar TXT do 3uTools')}</button>
+      ${srv.on && srv.local ? `<button class="btn sm primary" data-act="osLerUSB" ${osSessao?.ocupado ? 'disabled' : ''}>${traduzirTextoHtml("Ler aparelho pelo USB")}</button>` : ''}
+      <input type="file" id="os-relatorio-3u" data-ch="osRelatorio3u" accept=".txt,text/plain" hidden>
+    </div></div><div class="form-grid">
       ${sel(traduzirTexto("Tipo"), 'ap_tipo', ['Celular', 'Tablet', 'Smartwatch', 'Notebook', 'Fone', 'Outro'], o.aparelho.tipo, 'c4')}${osCampoCatalogo('marca', o.aparelho.marca)}${osCampoCatalogo('modelo', o.aparelho.modelo)}
       ${fld(traduzirTexto("Cor"), 'ap_cor', o.aparelho.cor, 'c4')}${fld('IMEI', 'ap_imei', o.aparelho.imei, 'c4', 'placeholder="15 dígitos" inputmode="numeric"')}${fld('IMEI 2', 'ap_imei2', o.aparelho.imei2 || '', 'c4', 'inputmode="numeric"')}
       ${fld(traduzirTexto("Número de série"), 'ap_serial', o.aparelho.serial || '', 'c8')}${osSenhaHTML(o.aparelho)}
+      ${osMedidasAparelhoHTML(o.aparelho)}
     </div>
     ${o.aparelho.ios || o.aparelho.android || o.aparelho.armazenamento ? `<p class="muted small os-usb-info">${esc([o.aparelho.ios && 'iOS ' + o.aparelho.ios, o.aparelho.android && 'Android ' + o.aparelho.android, o.aparelho.armazenamento && fmtBytes(o.aparelho.armazenamento) + ' na partição de dados', o.aparelho.build].filter(Boolean).join(' · '))}</p>` : ''}
     ${osSessao?.usb ? `<div class="os-foto-bar os-usb-info"><span class="muted small">${traduzirTextoHtml("Se o IMEI não veio, abra")} <b>*#06#</b> ${traduzirTextoHtml("no aparelho ou digite os 15 dígitos.")}</span><button class="btn sm" data-act="osImeiTela" ${osSessao.ocupado ? 'disabled' : ''}>${traduzirTextoHtml("Ler IMEI da tela")}</button></div>` : ''}</div>
+    ${osIcloudHTML(o.icloud)}
     <div class="sect"><h3>${traduzirTextoHtml("Entrada")}</h3><div class="form-grid">${area(traduzirTexto("Defeito relatado pelo cliente *"), 'defeito', o.defeito, 'c12', 'rows="2" data-in="osTriagem"')}${fld(traduzirTexto("Acessórios deixados"), 'acessorios', o.acessorios, 'c12', 'placeholder="Ex.: chip, capinha, carregador"')}${area(traduzirTexto("Estado do aparelho / observações"), 'obsEntrada', o.obsEntrada, 'c12', 'rows="2" placeholder="Riscos, trincas, sinais de umidade, aparelho já aberto…"')}</div></div>
     ${osBancada(o)}
     ${osDiagnosticoHTML(o)}
@@ -3070,7 +3133,15 @@ function osSync() {
   o.avaliacoes = osLerAvaliacoes(b,o);
   const senhaTipo = v('ap_senha_tipo');
   o.aparelho = { ...o.aparelho, tipo: v('ap_tipo'), marca: v('ap_marca').trim(), modelo: v('ap_modelo').trim(), cor: v('ap_cor').trim(), imei: v('ap_imei').trim(), imei2: v('ap_imei2').trim(), serial: v('ap_serial').trim(), senhaTipo,
-    senha: ['pin','senha'].includes(senhaTipo) ? v('ap_senha') : '', senhaPadrao: senhaTipo === 'padrao' ? osPontosPadrao(v('ap_senha_padrao')) : [] };
+    senha: ['pin','senha'].includes(senhaTipo) ? v('ap_senha') : '', senhaPadrao: senhaTipo === 'padrao' ? osPontosPadrao(v('ap_senha_padrao')) : [],
+    versaoSistema: v('ap_versaoSistema').trim() };
+  for (const k of Object.keys(OS_MEDIDAS_APARELHO)) {
+    const input = b.querySelector(`[name="ap_${k}"]`);
+    o.aparelho[k] = input.value ? Number(input.value) : (input.validity.badInput ? NaN : null);
+  }
+  const statusIcloud = v('icloud_status');
+  const icloud = statusIcloud ? { status: statusIcloud, fonte: v('icloud_fonte') } : null;
+  if (!osMesmoIcloud(o.icloud, icloud)) o.icloud = icloud;
   o.defeito = v('defeito'); o.acessorios = v('acessorios'); o.obsEntrada = v('obsEntrada'); o.laudo = v('laudo');
   o.bancada = { testes: $$('[data-os-bancada]:checked', b).map(el => +el.dataset.osBancada),
     medicoes: v('bancada_testes').trim(), causa: v('bancada_causa').trim(), solucao: v('bancada_solucao').trim() };
@@ -3086,6 +3157,92 @@ function osSync() {
   if (custoTrabalho && verFinanceiro()) o.custoTrabalho = custoTrabalho.value.trim() ? Math.max(0, parseMoney(custoTrabalho.value)) : null;
 }
 function osRerender() { const b = $('#os-body'); if (!b) return; const st = b.scrollTop; b.innerHTML = osBody(); b.scrollTop = st; $('#os-foot').innerHTML = osFooter(); osFotosMontar(); osSenhaMontar(); }
+function osInterpretarRelatorio3u(texto) {
+  const dados = new Map(), leituras = new Map();
+  let tabela = false;
+  for (const linha of texto.split(/\r?\n/)) {
+    const colunas = linha.trim().split(/\t+| {2,}/);
+    const [rotulo, primeiro, lido] = colunas;
+    const chave = norm(rotulo.replace(/:$/, ''));
+    if (chave === 'test items' && norm(lido || '') === 'read value') {
+      tabela = true;
+      continue;
+    }
+    if (tabela && lido && colunas.length >= 4) leituras.set(chave, lido.trim());
+    else if (!tabela && primeiro) dados.set(chave, primeiro.trim());
+  }
+  const modelo = leituras.get('model name');
+  if (!tabela || !/^(?:iPhone|iPad|iPod)\b[\w .()+-]{0,55}$/i.test(modelo || '')) return null;
+  const aparelho = { marca: 'Apple', modelo, tipo: /^iPad\b/i.test(modelo) ? 'Tablet' : /^iPod\b/i.test(modelo) ? 'Outro' : 'Celular' };
+  const serial = leituras.get('serial number');
+  if (/^[a-z\d]{6,20}$/i.test(serial || '') && !/^(?:Unknown|Normal)$/i.test(serial)) aparelho.serial = serial;
+  const cor = leituras.get('device color');
+  if (cor && /\p{L}/u.test(cor) && cor.length <= 100 && !/^(?:Unknown|N\/A|None)$/i.test(cor)) aparelho.cor = cor.replace(/，\s*/g, ', ');
+  const versao = dados.get('ios version');
+  if (versao && versao.length <= 40 && /^\d+(?:\.\d+){0,3}(?:\s*\([\da-z]+\))?$/i.test(versao)) aparelho.versaoSistema = versao;
+  const medidas = {
+    bateriaSaude: /^(\d+)\s*%$/.exec(dados.get('battery life')),
+    bateriaCiclos: /^(\d+)$/.exec(dados.get('charge cycles')),
+    capacidadeGB: /^(\d+)\s*(GB|TB)$/i.exec(leituras.get('capacity')),
+  };
+  for (const [k, valor] of Object.entries(medidas)) {
+    if (!valor) continue;
+    const n = Number(valor[1]) * (valor[2]?.toUpperCase() === 'TB' ? 1024 : 1);
+    const { min, max } = OS_MEDIDAS_APARELHO[k];
+    if (Number.isInteger(n) && n >= min && n <= max) aparelho[k] = n;
+  }
+  for (const [campo, rotulo] of [['imei', 'imei'], ['imei2', 'imei 2']]) {
+    const n = leituras.get(rotulo) || dados.get(rotulo);
+    if (n && dgImeiValido(n)) aparelho[campo] = n;
+  }
+  if (aparelho.imei === aparelho.imei2) delete aparelho.imei2;
+  const idLock = norm(dados.get('id lock') || '');
+  const status = idLock === 'on' ? 'ativado' : idLock === 'off' ? 'desativado' : idLock === 'unknown' ? 'inconclusivo' : '';
+  return { aparelho, icloud: status ? { status, fonte: '3utools' } : null };
+}
+ACT.osEscolherRelatorio3u = () => $('#os-relatorio-3u')?.click();
+CH.osRelatorio3u = async input => {
+  const arquivo = input.files[0], sessao = osSessao;
+  input.value = '';
+  if (!arquivo || !sessao || sessao.ocupado) return;
+  const aviso = chave => toast(traduzirTexto(chave), 'warn');
+  if (arquivo.size > 512 * 1024) return aviso('O relatório TXT deve ter até 512 KB.');
+  let relatorio;
+  try {
+    const bytes = new Uint8Array(await arquivo.arrayBuffer());
+    const codificacao = bytes[0] === 255 && bytes[1] === 254 ? 'utf-16le'
+      : bytes[0] === 254 && bytes[1] === 255 ? 'utf-16be' : 'utf-8';
+    let texto;
+    try { texto = new TextDecoder(codificacao, { fatal: true }).decode(bytes); }
+    catch {
+      try { texto = new TextDecoder('gb18030', { fatal: true }).decode(bytes); }
+      catch { texto = new TextDecoder('windows-1252').decode(bytes); }
+    }
+    relatorio = osInterpretarRelatorio3u(texto);
+  } catch {
+    if (osSessao === sessao && input.isConnected) aviso('Não foi possível ler o arquivo TXT.');
+    return;
+  }
+  if (osSessao !== sessao || !input.isConnected || sessao.ocupado) return;
+  if (!relatorio) return aviso('Selecione o TXT exportado pelo Relatório de Verificação do 3uTools.');
+  osSync();
+  const { aparelho, icloud } = relatorio;
+  if (['serial', 'imei', 'imei2'].some(k => aparelho[k] && osDraft.aparelho[k] && norm(aparelho[k]) !== norm(osDraft.aparelho[k]))) {
+    return aviso('O número de série ou IMEI do relatório diverge do aparelho desta OS.');
+  }
+  const campos = { tipo: 'Tipo', marca: 'Marca', modelo: 'Modelo', cor: 'Cor', serial: 'Número de série', imei: 'IMEI', imei2: 'IMEI 2',
+    versaoSistema: 'Versão do sistema', ...Object.fromEntries(Object.entries(OS_MEDIDAS_APARELHO).map(([k, m]) => [k, m.rotulo])) };
+  const linhas = Object.entries(aparelho).map(([k, v]) => [campos[k], k === 'tipo' ? traduzirTexto(v) : v]);
+  const manterIcloud = icloud?.status === 'inconclusivo' && ['ativado', 'desativado'].includes(osDraft.icloud?.status);
+  if (icloud) linhas.push(['Status do iCloud', traduzirTexto(OS_ICLOUD_STATUS[icloud.status])]);
+  const previa = linhas.map(([rotulo, valor]) => `${traduzirTextoHtml(rotulo)} · <b>${esc(valor)}</b>`).join('<br>');
+  const mensagem = manterIcloud ? 'O resultado inconclusivo do relatório mantém o status do iCloud já registrado.' : 'Revise os dados que serão copiados para a ficha do aparelho.';
+  if (!(await confirmDialog(`${traduzirTextoHtml(mensagem)}<br><br>${previa}`,
+    { title: traduzirTextoHtml('Revisar relatório do 3uTools'), ok: traduzirTextoHtml('Preencher ficha') })) || osSessao !== sessao || !input.isConnected) return;
+  Object.assign(osDraft.aparelho, aparelho);
+  if (icloud && !manterIcloud && !osMesmoIcloud(osDraft.icloud, icloud)) osDraft.icloud = icloud;
+  osRerender();
+};
 function osFotosHTML(o, fase, titulo) {
   const fotos = osFotos(o, fase);
   const adicionar = srv.on && fotos.length < OS_MAX_FOTOS && !osSessao?.ocupado;
@@ -3225,6 +3382,11 @@ async function osIdentificarUSB(serial, transporte, sistema) {
   osDraft.aparelho = { ...osDraft.aparelho, ...Object.fromEntries(campos.filter(k => dados[k] || (outro && opcionaisAntigos.includes(k))).map(k => [k, dados[k] ?? ''])) };
   if (ios) { delete osDraft.aparelho.android; delete osDraft.aparelho.armazenamento; }
   else delete osDraft.aparelho.ios;
+  if (outro) {
+    for (const k of Object.keys(OS_MEDIDAS_APARELHO)) osDraft.aparelho[k] = null;
+    osDraft.icloud = null;
+  }
+  if (outro || dados.ios || dados.android) osDraft.aparelho.versaoSistema = dados.ios || dados.android || '';
   osRerender();
   if (!dados.imei && !dados.imei2) toast(ios
     ? 'iPhone identificado. Consulte Ajustes → Geral → Sobre para completar o IMEI.'
@@ -3255,6 +3417,20 @@ async function osPersist() {
   if (!o.clienteId) { toast(traduzirTexto("Selecione o cliente"), 'warn'); return null; }
   if (!o.aparelho.modelo && !o.aparelho.marca) { toast(traduzirTexto("Informe a marca/modelo do aparelho"), 'warn'); return null; }
   if (!o.defeito.trim()) { toast(traduzirTexto("Descreva o defeito relatado"), 'warn'); return null; }
+  for (const [k, { min, max }] of Object.entries(OS_MEDIDAS_APARELHO)) {
+    const n = o.aparelho[k];
+    if (n !== null && (!Number.isInteger(n) || n < min || n > max)) {
+      const mensagem = k === 'bateriaSaude' ? 'A saúde da bateria deve ser um número inteiro entre 0 e 100.'
+        : 'Confira os ciclos de carga e a capacidade do aparelho.';
+      toast(traduzirTexto(mensagem), 'warn');
+      return null;
+    }
+  }
+  if (o.icloud && !Object.hasOwn(OS_ICLOUD_FONTES, o.icloud.fonte)) {
+    toast(traduzirTexto('Informe a fonte da verificação do iCloud.'), 'warn');
+    return null;
+  }
+  if (o.icloud && !o.icloud.em) o.icloud = { ...o.icloud, em: nowISO() };
   if (o.aparelho.senhaTipo === 'padrao' && new Set(o.aparelho.senhaPadrao).size < 4) {
     toast(traduzirTexto("Desenhe um padrão de pelo menos quatro pontos ou selecione outro tipo de senha."), 'warn'); return null;
   }
@@ -3299,6 +3475,7 @@ async function osPersist() {
     if (!old) { toast(traduzirTexto("Esta OS saiu da lista. Abra novamente antes de salvar."), 'warn'); return null; }
     if (osSessao) o.fotos = osJuntarFotos(o, old, osSessao.baseFotos);
     if (osSessao && o.status === osSessao.baseStatus) o.status = old.status;
+    if (osSessao && osMesmoIcloud(o.icloud, osSessao.baseIcloud)) o.icloud = old.icloud;
     o.historico = [...(old.historico || [])];
     if (old.status !== o.status) { o.historico.push({ data: nowISO(), status: o.status, userId: user.id }); if (o.status === 'Entregue' && !o.entregueEm) o.entregueEm = nowISO(); }
     saved = clone(o); state.os[idx] = saved;
@@ -3307,6 +3484,7 @@ async function osPersist() {
   osDraft = clone(saved);
   if (osSessao) {
     osSessao.baseStatus = saved.status;
+    osSessao.baseIcloud = saved.icloud;
     osSessao.baseFotos = Object.fromEntries(Object.keys(OS_FASES).map(f => [f, osFotos(saved, f)]));
   }
   save(); return saved;
