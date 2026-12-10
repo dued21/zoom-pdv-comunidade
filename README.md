@@ -7,7 +7,7 @@ O Zoom PDV Comunidade é gratuito, em português e de código aberto. Foi feito 
 [![Baixar para Windows x64](https://img.shields.io/badge/Baixar_para_Windows-x64-0677E8?style=for-the-badge)](https://github.com/dued21/zoom-pdv-comunidade/releases/latest)
 [![Licença MIT](https://img.shields.io/badge/Licen%C3%A7a-MIT-278650?style=for-the-badge)](LICENSE)
 
-[📦 Ver todas as versões](https://github.com/dued21/zoom-pdv-comunidade/releases) · [📸 Conhecer as telas](#telas) · [🛠️ Executar pelo código](#executar-pelo-codigo)
+[📄 Apresentação em PDF](docs/Apresentacao-Zoom-PDV.pdf) · [📦 Ver todas as versões](https://github.com/dued21/zoom-pdv-comunidade/releases) · [📸 Conhecer as telas](#telas) · [🛠️ Executar pelo código](#executar-pelo-codigo)
 
 ![Painel inicial do Zoom PDV com faturamento, gráfico de vendas e atalhos para caixa e assistência](docs/imagens/painel.png)
 
