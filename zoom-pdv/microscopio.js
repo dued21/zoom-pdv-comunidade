@@ -3,11 +3,13 @@
 const microscopio = (() => {
   const media = navigator.mediaDevices;
   const mensagemInicial = 'Conecte o microscópio por USB, selecione a câmera e clique em Ligar câmera.';
-  const ajustesIniciais = { zoom: 1, brilho: 100, giro: 0, espelho: false };
+  const ajustesIniciais = { zoom: 1, brilho: 100, escala: 1, nitidez: 0, giro: 0, espelho: false };
   const ajustes = { ...ajustesIniciais };
   const video = document.createElement('video');
   video.muted = true;
   video.playsInline = true;
+  const base = document.createElement('canvas');
+  const contextoBase = base.getContext('2d', { alpha: false });
   let painel, visor, contexto, stream, quadro, geracao = 0;
   let camera = '', resolucao = '1920', mensagem = mensagemInicial, abrindo = false;
   let restricoes = {};
@@ -16,6 +18,12 @@ const microscopio = (() => {
 
   const render = () => `
     <div class="micro-bancada">
+      <svg class="micro-filtro" width="0" height="0" aria-hidden="true" focusable="false">
+        <defs><filter id="micro-filtro-nitidez" color-interpolation-filters="sRGB">
+          <feConvolveMatrix data-micro="matriz-nitidez" order="3" kernelMatrix="0 0 0 0 1 0 0 0 0"
+            divisor="1" edgeMode="duplicate" preserveAlpha="true"/>
+        </filter></defs>
+      </svg>
       <section class="micro-imagem" aria-label="${traduzirTextoHtml("Imagem do microscópio")}">
         <header><span>${traduzirTextoHtml("Visor")}</span><output data-micro="res"></output></header>
         <canvas data-micro="visor" hidden aria-label="${traduzirTextoHtml("Imagem ao vivo")}" role="img"></canvas>
@@ -40,6 +48,13 @@ const microscopio = (() => {
           <input type="range" id="micro-zoom" data-micro="zoom" min="1" max="5" step="0.1"></label>
         <label class="micro-faixa" for="micro-brilho"><span>${traduzirTextoHtml("Brilho da imagem")}</span><output data-micro="brilho-valor"></output>
           <input type="range" id="micro-brilho" data-micro="brilho" min="40" max="180" step="5"></label>
+        <div class="field"><label for="micro-escala">${traduzirTextoHtml("Ampliação de resolução")}</label>
+          <select id="micro-escala" data-micro="escala">
+            <option value="1">${traduzirTextoHtml("Resolução da câmera")}</option>
+            <option value="1.5">1,5×</option><option value="2">2×</option>
+          </select></div>
+        <label class="micro-faixa" for="micro-nitidez"><span>${traduzirTextoHtml("Nitidez")}</span><output data-micro="nitidez-valor"></output>
+          <input type="range" id="micro-nitidez" data-micro="nitidez" min="0" max="100" step="5"></label>
         <div class="micro-botoes">
           <button class="btn" data-micro="girar">${traduzirTextoHtml("Girar 90°")}</button>
           <button class="btn" data-micro="espelhar" aria-pressed="false">${traduzirTextoHtml("Espelhar")}</button>
@@ -99,6 +114,7 @@ const microscopio = (() => {
     if (!painel) return;
     visor.hidden = true;
     visor.width = visor.height = 0;
+    base.width = base.height = 0;
     item('vazio').hidden = false;
     item('res').textContent = '';
     item('foto').disabled = item('tela').disabled = true;
@@ -134,8 +150,13 @@ const microscopio = (() => {
   function atualizarAjustes() {
     item('zoom').value = ajustes.zoom;
     item('brilho').value = ajustes.brilho;
+    item('escala').value = ajustes.escala;
+    item('nitidez').value = ajustes.nitidez;
     item('zoom-valor').textContent = `${ajustes.zoom.toLocaleString('pt-BR')}×`;
     item('brilho-valor').textContent = `${ajustes.brilho}%`;
+    item('nitidez-valor').textContent = `${ajustes.nitidez}%`;
+    const realce = ajustes.nitidez * 0.005;
+    item('matriz-nitidez').setAttribute('kernelMatrix', `0 ${-realce} 0 ${-realce} ${1 + 4 * realce} ${-realce} 0 ${-realce} 0`);
     item('espelhar').setAttribute('aria-pressed', String(ajustes.espelho));
     desenhar();
   }
@@ -145,23 +166,43 @@ const microscopio = (() => {
     const w = video.videoWidth, h = video.videoHeight;
     const vertical = ajustes.giro % 180 !== 0;
     const largura = vertical ? h : w, altura = vertical ? w : h;
-    if (visor.width !== largura || visor.height !== altura || visor.hidden) {
-      visor.width = largura;
-      visor.height = altura;
+    const escala = Math.max(1, Math.min(ajustes.escala, 2560 / Math.max(w, h), Math.sqrt(3686400 / (w * h))));
+    const saidaLargura = Math.round(largura * escala), saidaAltura = Math.round(altura * escala);
+    if (visor.width !== saidaLargura || visor.height !== saidaAltura || visor.hidden) {
+      visor.width = saidaLargura;
+      visor.height = saidaAltura;
+      contexto.imageSmoothingQuality = 'high';
       visor.hidden = false;
       item('vazio').hidden = true;
-      item('res').textContent = `${w} × ${h} px`;
       item('foto').disabled = false;
       item('tela').disabled = !painel.querySelector('.micro-imagem').requestFullscreen;
       atualizarEstado();
     }
-    contexto.save();
-    contexto.translate(largura / 2, altura / 2);
-    contexto.scale(ajustes.espelho ? -ajustes.zoom : ajustes.zoom, ajustes.zoom);
-    contexto.rotate(ajustes.giro * Math.PI / 180);
-    contexto.filter = `brightness(${ajustes.brilho}%)`;
-    contexto.drawImage(video, -w / 2, -h / 2);
-    contexto.restore();
+    const tamanho = `${w} × ${h} px`;
+    const descricao = escala === 1 ? tamanho : `${tamanho} → ${saidaLargura} × ${saidaAltura} px`;
+    const indicador = item('res');
+    if (indicador.textContent !== descricao) indicador.textContent = descricao;
+
+    const filtrar = ajustes.nitidez > 0 && typeof contexto.filter === 'string';
+    const destino = filtrar ? contextoBase : contexto;
+    if (filtrar && (base.width !== largura || base.height !== altura)) {
+      base.width = largura;
+      base.height = altura;
+    }
+    destino.save();
+    const fator = filtrar ? 1 : escala;
+    destino.translate(destino.canvas.width / 2, destino.canvas.height / 2);
+    destino.scale((ajustes.espelho ? -1 : 1) * ajustes.zoom * fator, ajustes.zoom * fator);
+    destino.rotate(ajustes.giro * Math.PI / 180);
+    destino.filter = ajustes.brilho === 100 ? 'none' : `brightness(${ajustes.brilho}%)`;
+    destino.drawImage(video, -w / 2, -h / 2);
+    destino.restore();
+    if (filtrar) {
+      contexto.save();
+      contexto.filter = 'url(#micro-filtro-nitidez)';
+      contexto.drawImage(base, 0, 0, saidaLargura, saidaAltura);
+      contexto.restore();
+    }
   }
 
   function atualizarQuadro() {
@@ -420,6 +461,8 @@ const microscopio = (() => {
     item('listar').onclick = listar;
     item('zoom').oninput = e => { ajustes.zoom = Number(e.target.value); atualizarAjustes(); };
     item('brilho').oninput = e => { ajustes.brilho = Number(e.target.value); atualizarAjustes(); };
+    item('escala').onchange = e => { ajustes.escala = Number(e.target.value); atualizarAjustes(); };
+    item('nitidez').oninput = e => { ajustes.nitidez = Number(e.target.value); atualizarAjustes(); };
     item('girar').onclick = () => { ajustes.giro = (ajustes.giro + 90) % 360; atualizarAjustes(); };
     item('espelhar').onclick = () => { ajustes.espelho = !ajustes.espelho; atualizarAjustes(); };
     item('repor').onclick = () => { Object.assign(ajustes, ajustesIniciais); atualizarAjustes(); };
