@@ -311,33 +311,88 @@ function portalPublico(estado, token, data) {
   const o = portal && (estado.os || []).find(o => o.id === portal.osId);
   if (!o) throw new ErroOperacao(404, 'Link indisponível ou expirado.');
   const cotacao = orcamento(o);
-  const versao = digest(JSON.stringify(cotacao));
+  const garantia = dinheiro(o.garantiaDias);
+  const previsao = /^\d{4}-\d{2}-\d{2}$/.test(o.previsao || '') ? o.previsao : '';
+  const versao = digest(JSON.stringify({ cotacao, garantia, previsao }));
+  const anterior = portal.decisao;
+  const decisao = anterior && [anterior.versao, anterior.resultadoVersao].includes(versao)
+    ? anterior : anterior?.versao === digest(JSON.stringify(cotacao)) ? anterior : null;
+  const fotos = o.compartilharFotosPortal === true ? ['entrada', 'saida'].flatMap(fase =>
+    (o.fotos?.[fase] || []).slice(0, 8)
+      .filter(f => /^[a-f0-9]{24}\.(?:webp|jpg|png)$/.test(f.nome))
+      .map((f, i) => ({ nome: f.nome, titulo: (fase === 'entrada' ? 'Entrada' : 'Saída') + ' ' + (i + 1) }))) : [];
   return { portal, o, publico: {
     loja: texto(estado.config?.loja?.nome) || 'Assistência técnica', numero: o.num,
     aparelho: [texto(o.aparelho?.marca), texto(o.aparelho?.modelo)].filter(Boolean).join(' '),
     status: STATUS_PUBLICOS.has(o.status) ? o.status : 'Em análise',
-    previsao: /^\d{4}-\d{2}-\d{2}$/.test(o.previsao || '') ? o.previsao : '',
-    cotacao, versao, decisao: portal.decisao?.versao === versao ? portal.decisao.tipo : null,
+    previsao, garantia, fotos, cotacao: decisao?.cotacao || cotacao, versao,
+    decisao: decisao?.tipo || null, selecao: decisao?.selecao, totalAprovado: decisao?.total,
     podeResponder: o.status === 'Aguardando aprovação' && cotacao.itens.length > 0,
   } };
 }
 
-function responderPortal(estado, token, tipo, versao, data) {
+function responderPortal(estado, token, tipo, versao, data, escolha) {
   const { portal, o, publico } = portalPublico(estado, token, data);
   if (!['aprovar', 'recusar'].includes(tipo)) throw new ErroOperacao(400, 'Resposta inválida.');
-  if (publico.versao !== versao) throw new ErroOperacao(409, 'O orçamento mudou. Confira a versão atual antes de responder.');
-  if (portal.decisao?.versao === versao) {
-    if (portal.decisao.tipo === tipo) return false;
+  const cotacao = publico.cotacao;
+  const selecao = tipo === 'recusar' ? [] : escolha === undefined
+    ? cotacao.itens.map((_, indice) => indice)
+    : [...new Set(escolha)].sort((a, b) => a - b);
+  if (tipo === 'aprovar' && (!selecao.length || selecao.some(i => !Number.isSafeInteger(i) || i < 0 || i >= cotacao.itens.length))) {
+    throw new ErroOperacao(422, 'Selecione pelo menos um item válido do orçamento.');
+  }
+  const parcial = tipo === 'aprovar' && selecao.length < cotacao.itens.length;
+  const tipoSalvo = parcial ? 'parcial' : tipo;
+  const repetida = publico.decisao && portal.decisao?.versao === versao;
+  if (repetida) {
+    if (portal.decisao.tipo === tipoSalvo && JSON.stringify(portal.decisao.selecao || selecao) === JSON.stringify(selecao)) return false;
     throw new ErroOperacao(409, 'Já existe uma resposta para este orçamento.');
   }
+  if (publico.versao !== versao) throw new ErroOperacao(409, 'O orçamento mudou. Confira a versão atual antes de responder.');
+  if (publico.decisao) throw new ErroOperacao(409, 'Já existe uma resposta para este orçamento.');
   if (!publico.podeResponder) throw new ErroOperacao(409, 'Esta OS não aguarda aprovação.');
-  portal.decisao = { tipo, versao, data, total: publico.cotacao.total };
+  if (parcial) {
+    const subtotal = soma(cotacao.itens.map(i => i.qtd * i.valor));
+    const selecionado = soma(selecao.map(i => cotacao.itens[i].qtd * cotacao.itens[i].valor));
+    if (!Number.isSafeInteger(subtotal) || !Number.isSafeInteger(selecionado)) throw new ErroOperacao(422, 'Confira os valores do orçamento.');
+    const servicos = o.servicos || [];
+    o.servicos = servicos.filter((_, i) => selecao.includes(i));
+    o.pecas = (o.pecas || []).filter((_, i) => selecao.includes(servicos.length + i));
+    o.desconto = subtotal ? Number(BigInt(Math.min(subtotal, cotacao.desconto)) * BigInt(selecionado) / BigInt(subtotal)) : 0;
+    // Uma reserva da proposta original pode conter peças que o cliente não aprovou.
+    for (const r of estado.reservasEstoque || []) {
+      if (r.tipo === 'os' && r.origemId === o.id && r.status === 'reservada') Object.assign(r, { status: 'liberada', finalizadaEm: data });
+    }
+  }
+  const resultado = orcamento(o);
+  const total = tipo === 'aprovar' ? resultado.total : 0;
+  const resultadoVersao = digest(JSON.stringify({ cotacao: resultado, garantia: publico.garantia, previsao: publico.previsao }));
+  portal.decisao = { tipo: tipoSalvo, versao, resultadoVersao, data, total, selecao, cotacao };
+  o.respostaOrcamentoPortal = { tipo: tipoSalvo, data, total, selecao, cotacao };
   o.status = tipo === 'aprovar' ? 'Aprovada' : 'Em análise';
-  (o.historico ||= []).push({ data, status: o.status, obs: tipo === 'aprovar' ? 'Orçamento aprovado pelo cliente no portal' : 'Orçamento recusado pelo cliente no portal' });
-  registrarAuditoria(estado, tipo === 'aprovar' ? 'Orçamento aprovado no portal' : 'Orçamento recusado no portal',
-    'OS nº ' + o.num, { nome: 'Cliente no portal' }, data, { status: 'Aguardando aprovação' }, { status: o.status, total: publico.cotacao.total });
+  const acao = parcial ? 'Orçamento aprovado parcialmente no portal'
+    : tipo === 'aprovar' ? 'Orçamento aprovado no portal' : 'Orçamento recusado no portal';
+  (o.historico ||= []).push({ data, status: o.status, obs: acao });
+  registrarAuditoria(estado, acao, 'OS nº ' + o.num, { nome: 'Cliente no portal' }, data,
+    { status: 'Aguardando aprovação' }, { status: o.status, total });
   return true;
 }
 
+function preservarRespostasPortal(anterior, novo) {
+  const originais = new Map((anterior?.os || []).map(o => [o.id, o]));
+  for (const ordem of novo.os || []) {
+    const original = originais.get(ordem.id);
+    if (!original?.respostaOrcamentoPortal) {
+      delete ordem.respostaOrcamentoPortal;
+      continue;
+    }
+    ordem.respostaOrcamentoPortal = original.respostaOrcamentoPortal;
+    if (original.respostaOrcamentoPortal.tipo !== 'recusar' && !['Aguardando aprovação', 'Cancelada'].includes(ordem.status) &&
+        JSON.stringify(orcamento(ordem)) !== JSON.stringify(orcamento(original))) {
+      throw new ErroOperacao(409, 'O cliente já aprovou este orçamento. Para alterá-lo, salve a OS como Aguardando aprovação.');
+    }
+  }
+}
+
 module.exports = { ErroOperacao, TOKEN, operadorAdmin, proximo, registrarAuditoria, modeloVenda, calcularDevolucao, registrarDevolucao,
-  aplicarAuditoria, criarPortal, portalPublico, responderPortal };
+  aplicarAuditoria, criarPortal, portalPublico, responderPortal, preservarRespostasPortal };

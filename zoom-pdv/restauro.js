@@ -24,6 +24,7 @@ function arquivosDoEstado(state) {
     files.add(dir + '/' + nome);
   };
   for (const p of state.produtos || []) add('fotos', p.foto);
+  for (const u of state.unidadesSeriais || []) for (const foto of u.fichaSeminovo?.fotos || []) add('fotos', foto);
   for (const o of state.os || []) for (const fase of ['entrada','saida'])
     for (const f of o.fotos?.[fase] || []) add('os-fotos', f.nome);
   for (const d of state.despesas || []) add('comprovantes', d.comprovante?.nome);

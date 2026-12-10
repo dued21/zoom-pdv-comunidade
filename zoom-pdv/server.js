@@ -131,6 +131,7 @@ async function enviarComprovante(res, comprovante, rotulo = 'comprovante') {
 setTimeout(() => {
   try {
     const usadas = new Set(((db.state && db.state.produtos) || []).map(p => p.foto).filter(Boolean));
+    for (const u of db.state?.unidadesSeriais || []) for (const foto of u.fichaSeminovo?.fotos || []) usadas.add(foto);
     for (const n of fs.readdirSync(FOTOS)) {
       if (!FOTO_NOME.test(n) || usadas.has(n)) continue;
       const f = path.join(FOTOS, n);
@@ -276,7 +277,8 @@ const operacoesEstoque = new Map([
   ['/api/loja/compras/devolver', gestaoEstoque.devolverFornecedor],
   ['/api/loja/compras/credito', gestaoEstoque.baixarCreditoFornecedor],
 ]);
-const atendimentoPublico = require('./portal-os').criarAtendimento({ estado: () => db.state, salvar: salvarEstado, lerCorpo });
+const atendimentoPublico = require('./portal-os').criarAtendimento({ estado: () => db.state, salvar: salvarEstado, lerCorpo,
+  lerFoto: nome => fs.promises.readFile(path.join(FOTOS_OS, nome)) });
 const PORTAL_LAN = LAN_MICROSCOPIO || process.env.ZOOM_PORTAL_LAN === '1';
 const PORTAL_URL = (() => {
   try {
@@ -303,6 +305,26 @@ async function apiOperacoesLoja(req, res, rota) {
         (rota.startsWith('/api/loja/carrinhos/') || rota.startsWith('/api/loja/pix/'))) {
       return enviar(res, 403, { erro: 'Seu perfil não tem acesso ao atendimento do caixa.' });
     }
+    if (rota === '/api/loja/os-foto/microscopio') {
+      if (!['admin', 'tecnico'].includes(operador.papel)) return enviar(res, 403, { erro: 'Acesso reservado à assistência técnica.' });
+      const { osId, fase, nome } = corpo;
+      if (!['entrada', 'saida'].includes(fase) || typeof nome !== 'string' || !FOTO_NOME.test(nome) ||
+          !fs.existsSync(path.join(FOTOS_OS, nome))) return enviar(res, 422, { erro: 'Foto ou etapa inválida.' });
+      const novo = structuredClone(db.state);
+      const os = (novo.os || []).find(o => o.id === osId);
+      if (!os || ['Entregue', 'Cancelada'].includes(os.status)) return enviar(res, 409, { erro: 'A OS não está aberta para receber fotos.' });
+      os.fotos ||= {};
+      const fotos = os.fotos[fase] ||= [];
+      if (fotos.some(f => f.nome === nome)) return enviar(res, 200, { rev: db.rev });
+      if (fotos.length >= 8) return enviar(res, 409, { erro: 'O limite desta etapa é de oito fotos.' });
+      if (novo.os.some(o => ['entrada', 'saida'].some(etapa => o.fotos?.[etapa]?.some(f => f.nome === nome)))) {
+        return enviar(res, 409, { erro: 'Esta foto já foi anexada a uma ordem.' });
+      }
+      const em = new Date().toISOString();
+      fotos.push({ nome, em, fonte: 'microscopio', nota: typeof corpo.nota === 'string' ? corpo.nota.trim().slice(0, 240) : '' });
+      salvarEstado(novo);
+      return enviar(res, 200, { rev: db.rev });
+    }
     if (rota === '/api/loja/os-senha/revelar') {
       if (!['admin', 'tecnico'].includes(operador.papel)) {
         return enviar(res, 403, { erro: 'A senha do aparelho está disponível para administração e assistência técnica.' });
@@ -318,6 +340,16 @@ async function apiOperacoesLoja(req, res, rota) {
     if (rota === '/api/loja/autorizar') return enviar(res, 200, {
       autorizacao: controle.autorizar(db.state, operador, corpo.responsavelId, corpo.pinResponsavel, corpo.acao),
     });
+    if (rota === '/api/loja/preco-minimo') {
+      if (!['admin', 'vendedor', 'tecnico'].includes(operador.papel)) return enviar(res, 403, { erro: 'Seu perfil não pode consultar a venda.' });
+      if (!/^[a-f0-9]{32}$/.test(corpo.checkoutId || '')) return enviar(res, 422, { erro: 'Carrinho inválido.' });
+      const resultado = permissoes.precoMinimoVenda(db.state, corpo);
+      if (!resultado) return enviar(res, 200, { ativo: false });
+      const { descontoDisponivel, precisaAutorizar } = resultado;
+      return enviar(res, 200, { ativo: true, descontoDisponivel, precisaAutorizar,
+        acao: precisaAutorizar ? permissoes.acaoPisoVenda(corpo) : null,
+        ...(operador.papel === 'admin' ? { detalhes: resultado } : {}) });
+    }
     if (rota.startsWith('/api/loja/pix/')) {
       if (rota === '/api/loja/pix/listar') return enviar(res, 200, { cobrancas: servicoPix.listar(operador) });
       if (rota === '/api/loja/pix/criar') return enviar(res, 200, await servicoPix.criar(corpo, operador));
@@ -441,6 +473,9 @@ async function apiOperacoesLoja(req, res, rota) {
     }
     const novo = structuredClone(db.state);
     if (rota === '/api/loja/series/importar-3utools' || rota === '/api/loja/series/cadastrar-seminovo') {
+      if (Array.isArray(corpo.ficha?.fotos) && corpo.ficha.fotos.some(f => typeof f !== 'string' || !FOTO_NOME.test(f) || !fs.existsSync(path.join(FOTOS, f)))) {
+        return enviar(res, 422, { erro: 'Uma foto da unidade está indisponível.' });
+      }
       const registro = seriesLoja.importarRelatorio(novo, corpo, operador, data);
       salvarEstado(novo);
       return enviar(res, 200, { ...registro, rev: db.rev });
@@ -620,6 +655,7 @@ async function api(req, res, rota) {
         throw e;
       }
       const data = new Date().toISOString();
+      if (corpo.forcar !== true) operacoesLoja.preservarRespostasPortal(db.state, corpo.state);
       operacoesLoja.aplicarAuditoria(db.state, corpo.state, operador?.id ?? corpo.operadorId, data);
       carrinhosLoja.aplicarVendas(db.state, corpo.state, { data, aba: req.headers['x-zoom-aba'] });
       seriesLoja.aplicarVendas(db.state, corpo.state, data);

@@ -213,7 +213,7 @@ try { sessaoOperador = sessionStorage.getItem('zoom-pdv-sessao') || ''; } catch 
 const controleAtivo = () => state?.config?.controleOperadores?.ativo === true;
 const regraOperador = () => state?.config?.controleOperadores?.regras?.[user?.papel] || {};
 const tituloAcao = acao => ({ preco: 'Alteração de preço ou custo', estoque: 'Ajuste de estoque', desconto: 'Desconto em venda',
-  devolucao: 'Devolução acima do limite', cancelamento: 'Cancelamento de venda' })[acao.tipo] || 'Autorização';
+  devolucao: 'Devolução acima do limite', cancelamento: 'Cancelamento de venda', pisoVenda: 'Autorizar venda abaixo do limite' })[acao.tipo] || 'Autorização';
 function guardarSessao(valor) {
   sessaoOperador = valor;
   try { if (valor) sessionStorage.setItem('zoom-pdv-sessao', valor); else sessionStorage.removeItem('zoom-pdv-sessao'); } catch { }
@@ -231,6 +231,7 @@ function acaoPermitidaLocal(acao) {
   if (acao.tipo === 'preco') return r.preco === true;
   if (acao.tipo === 'estoque') return r.estoque === true;
   if (acao.tipo === 'cancelamento') return r.cancelar === true;
+  if (acao.tipo === 'pisoVenda') return false;
   return acao.valor <= (r[acao.tipo] || 0);
 }
 function pedirAutorizacao(acao) {
@@ -506,7 +507,7 @@ function srvLer(versao) {
 }
 async function operarLoja(rota, dados = {}, atualizar = false) {
   if (!srv.on || !user) throw new Error('Entre no servidor da loja.');
-  if (!['autorizar', 'pix/listar', 'pix/status'].includes(rota)) {
+  if (!['autorizar', 'pix/listar', 'pix/status', 'preco-minimo'].includes(rota)) {
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await persist(); }
     for (let i = 0; i < 25 && (srv.pendente || srv.enviando); i++) {
       await new Promise(resolve => setTimeout(resolve, 120));
@@ -1323,6 +1324,7 @@ VIEWS.dashboard = {
       ${isAdmin() ? kpi(traduzirTexto("Lucro bruto hoje"), valorPrivado(brl(m.lucro)), valorPrivado('Margem ' + fmtPct(m.margem))) : kpi(traduzirTexto("Caixa"), cx ? 'Aberto' : 'Fechado', cx ? 'desde ' + fmtH(cx.abertura) : '')}
       ${kpi(traduzirTexto("Assistência em andamento"), osAt.length, osAt.filter(o => o.status === 'Pronta').length + ' pronta(s) para retirada')}
     </div>
+    ${painelPendenciasHoje(hoje, osAt)}
     <div class="grid g-dash mt">
       <div class="card"><div class="card-h"><h3>${traduzirTextoHtml("Vendas dos últimos 7 dias")}</h3></div>${barChart(dias)}</div>
       <div class="card"><div class="card-h"><h3>${traduzirTextoHtml("Ações rápidas")}</h3></div><div class="quick">
@@ -1349,6 +1351,35 @@ VIEWS.dashboard = {
     ${aniv.length ? `<div class="card mt"><div class="card-h"><h3>${traduzirTextoHtml("Aniversariantes do mês")}</h3><span class="muted small">${traduzirTextoHtml("Boa hora para mandar um cupom pelo WhatsApp")}</span></div>${aniv.map(c => `<div class="list-item"><div class="grow">${esc(c.nome)}<small>${fmtKey(c.nascimento).slice(0, 5)}</small></div>${c.telefone ? `<button class="btn sm" data-act="whatsAniv" data-id="${c.id}">${traduzirTextoHtml("Parabenizar no WhatsApp")}</button>` : ''}</div>`).join('')}</div>` : ''}`;
   }
 };
+function painelPendenciasHoje(hoje, ordens) {
+  const statusDesde = o => [...(o.historico || [])].reverse().find(h => h.status === o.status)?.data || o.data;
+  const ordemLinha = o => ({ id: o.id, acao: 'osAbrir', titulo: `OS nº ${pad(o.num, 4)} · ${aparelhoTxt(o)}`,
+    detalhe: statusDesde(o) ? 'Desde ' + fmtDT(statusDesde(o)) : '' });
+  const filaOS = status => ordens.filter(o => o.status === status).sort((a, b) => String(statusDesde(a)).localeCompare(String(statusDesde(b)))).map(ordemLinha);
+  const grupos = [
+    ['Prontas para retirada', filaOS('Pronta')],
+    ['Aguardando peça', filaOS('Aguardando peça')],
+  ];
+  if (isAdmin()) {
+    const desde = addDays(hoje, -30);
+    const seminovos = (state.unidadesSeriais || []).filter(u => u.fichaSeminovo && u.status === 'em estoque' && u.data && dayKey(u.data) <= desde)
+      .sort((a, b) => a.data.localeCompare(b.data)).map(u => ({ numero: u.id, acao: 'serieVerRelatorio',
+        titulo: prodById(u.prodId)?.nome || 'Aparelho seminovo', detalhe: 'Entrada ' + fmtDT(u.data) + ' · ' + u.id }));
+    const pagamentos = state.caixas.flatMap(c => {
+      const esperado = caixaResumo(c).esperado;
+      const pendentes = ['pix', 'debito', 'credito'].filter(f => {
+        const r = c.conciliacao?.[f];
+        return r?.pendente > 0 || Boolean(r?.diferenca) || (!r && esperado[f] > 0);
+      });
+      return pendentes.length ? [{ id: c.id, acao: 'conciliarCaixa', titulo: `Caixa nº ${c.id}`, detalhe: pendentes.map(f => FORMAS[f]).join(' · ') }] : [];
+    });
+    grupos.push(['Seminovos há 30 dias no estoque', seminovos], ['Pagamentos a conferir', pagamentos]);
+  }
+  return `<section class="card mt"><div class="card-h"><h3>Pendências de hoje</h3></div>
+    ${grupos.map(([titulo, itens]) => `<details ${itens.length ? 'open' : ''}><summary>${titulo} · ${itens.length}</summary>
+      ${itens.length ? itens.map(i => `<button class="btn ghost" data-act="${i.acao}" data-id="${i.id ?? ''}" data-numero="${esc(i.numero || '')}">
+        ${esc(i.titulo)}${i.detalhe ? ' · ' + esc(i.detalhe) : ''}</button>`).join('') : '<p class="muted small">Sem pendências.</p>'}</details>`).join('')}</section>`;
+}
 ACT.novaOS = () => osNovo();
 ACT.novoProduto = () => prodModal(null);
 ACT.novoCliente = () => clienteModal(null);
@@ -1443,7 +1474,8 @@ function pdvCart() {
   <div class="cart-lines">${pdv.itens.length ? pdv.itens.map(i => `<div class="cart-line${i.key === cartNovo ? ' novo' : ''}">
       <div class="cl-info">${i.prodId && prodById(i.prodId) ? fotoTag(prodById(i.prodId).foto, 'cart') : ''}<div><div class="cl-name" data-act="cartEdit" data-key="${i.key}" title="${traduzirTextoHtml("Editar item, desconto ou brinde")}">${esc(nomeItemVenda(i))}</div>
       <div class="cl-sub">${brl(i.preco)}${i.qtd > 1 ? ' × ' + i.qtd : ''}${i.desc ? ` · <span class="pos">−${brl(i.desc)}</span>` : ''}</div>
-      ${i.imeiReq ? `<input class="imei ${i.imei ? '' : 'need'}" data-in="cartImei" data-key="${i.key}" placeholder="${traduzirTextoHtml("IMEI / nº de série")}" value="${esc(i.imei)}">` : ''}</div></div>
+      ${i.imeiReq ? `<input class="imei ${i.imei ? '' : 'need'}" data-in="cartImei" data-key="${i.key}" placeholder="${traduzirTextoHtml("IMEI / nº de série")}" value="${esc(i.imei)}">
+        ${unidadesDisponiveis(i.prodId, i).length ? `<button class="btn sm" data-act="cartEscolherSerie" data-key="${i.key}">Selecionar aparelho</button>` : ''}` : ''}</div></div>
       ${i.imeiReq ? '<span></span>' : `<div class="qty"><button data-act="cartQty" data-key="${i.key}" data-d="-1">−</button><span>${i.qtd}</span><button data-act="cartQty" data-key="${i.key}" data-d="1">+</button></div>`}
       <div class="cl-total">${brl(lineTotal(i))}<br><button class="icon-btn" data-act="cartRemove" data-key="${i.key}" title="${traduzirTextoHtml("Remover")}">×</button></div>
     </div>`).join('') : `<div class="cart-empty">${icon('cart')}<div>${traduzirTextoHtml("Carrinho vazio")}</div><div class="small">${traduzirTextoHtml("Busque um produto ou passe o leitor de código de barras.")}</div></div>`}</div>
@@ -1498,7 +1530,15 @@ function addToCart(p, qtd = 1) {
   if (!p) return false;
   const noCart = sum(pdv.itens.filter(i => i.prodId === p.id), i => i.qtd);
   if (!podeVenderQuantidade(p, noCart + qtd)) { toast(`Estoque insuficiente de ${p.nome} (disponível: ${Math.max(0, estoqueBalcao(p) - noCart)})`, 'bad'); return false; }
-  if (p.imei) { for (let k = 0; k < qtd; k++) pdv.itens.push({ key: uid(), prodId: p.id, nome: nomeProduto(p), qtd: 1, preco: p.preco, custo: p.custo, custoInformado: p.custoInformado === true, desc: 0, imei: '', imeiReq: true }); cartNovo = pdv.itens[pdv.itens.length - 1].key; }
+  if (p.imei) {
+    for (let k = 0; k < qtd; k++) {
+      const disponiveis = unidadesDisponiveis(p.id);
+      const imei = disponiveis.length === 1 && disponiveis[0].fichaSeminovo ? disponiveis[0].id : '';
+      pdv.itens.push({ key: uid(), prodId: p.id, nome: nomeProduto(p), qtd: 1, preco: p.preco, custo: p.custo,
+        custoInformado: p.custoInformado === true, desc: 0, imei, imeiReq: true });
+    }
+    cartNovo = pdv.itens.at(-1).key;
+  }
   else {
     const ex = pdv.itens.find(i => i.prodId === p.id && !i.imeiReq && !i.brinde && i.preco === p.preco && i.custo === p.custo && temCustoRegistrado(i) === temCustoRegistrado(p));
     if (ex) { ex.qtd += qtd; cartNovo = ex.key; } else { const it = { key: uid(), prodId: p.id, nome: nomeProduto(p), qtd, preco: p.preco, custo: p.custo, custoInformado: p.custoInformado === true, desc: 0, imei: '' }; pdv.itens.push(it); cartNovo = it.key; }
@@ -1507,6 +1547,27 @@ function addToCart(p, qtd = 1) {
 }
 ACT.addProd = el => { addToCart(prodById(+el.dataset.id)); };
 const cartItem = key => pdv.itens.find(i => i.key === key);
+function unidadesDisponiveis(prodId, linha) {
+  const usados = new Set(pdv.itens.filter(i => i !== linha).map(i => (i.imei || '').trim().toUpperCase()));
+  return (state.unidadesSeriais || []).filter(u => u.prodId === prodId && u.status === 'em estoque' &&
+    ![u.id, u.relatorio3u?.imei, u.relatorio3u?.imei2, u.relatorio3u?.serial, u.fichaSeminovo?.imei, u.fichaSeminovo?.serial].some(n => usados.has(n)));
+}
+ACT.cartEscolherSerie = el => {
+  const item = cartItem(el.dataset.key);
+  if (!item) return;
+  const unidades = unidadesDisponiveis(item.prodId, item);
+  openModal({ title: 'Selecione o aparelho da venda', size: 'sm', html: `<div class="modal-b">${unidades.map(u => {
+    const bateria = u.relatorio3u?.bateriaSaude ?? u.fichaSeminovo?.bateriaSaude;
+    return `<div class="row-flex"><button class="btn" data-act="cartDefinirSerie" data-key="${item.key}" data-numero="${esc(u.id)}">${esc(u.id)}${bateria != null ? ` · bateria ${bateria}%` : ''}</button>
+      ${u.fichaSeminovo || u.relatorio3u ? `<button class="btn sm ghost" data-act="serieVerRelatorio" data-numero="${esc(u.id)}">Ver ficha</button>` : ''}</div>`;
+  }).join('')}</div>` });
+};
+ACT.cartDefinirSerie = el => {
+  const linha = cartItem(el.dataset.key);
+  if (!linha || !unidadesDisponiveis(linha.prodId, linha).some(u => u.id === el.dataset.numero)) return;
+  linha.imei = el.dataset.numero;
+  closeModal(); renderCart();
+};
 ACT.cartQty = el => {
   const i = cartItem(el.dataset.key); if (!i) return;
   const d = +el.dataset.d;
@@ -1698,7 +1759,7 @@ function payCreditoAtualizar() {
   const i = $('#parc-info'); if (i) i.innerHTML = parcInfo(v, n);
 }
 IN.payValor = el => { if (pay.forma === 'pix') IN.payPixValor(el); if (pay.forma === 'credito') payCreditoAtualizar(); };
-CH.payParc = el => { pay.parc = +el.value || 1; payCreditoAtualizar(); };
+CH.payParc = el => { pay.parc = +el.value || 1; payCreditoAtualizar(); void atualizarPisoVenda(); };
 // texto do pagamento no cartão: "3x de R$ 70,00 (total R$ 210,00 com juros)"
 function pagTxt(p) {
   if (!(p.parcelas > 1) && !(p.cobrado > p.valor)) return '';
@@ -1776,6 +1837,7 @@ function renderPay() {
   const notas = [500, 1000, 2000, 5000, 10000, 20000].filter(n => n > rest).slice(0, 4);
   $('#pay-body').innerHTML = `
   <div class="pay-total"><span>${traduzirTextoHtml("Total a pagar")}</span><b class="num">${brl(t.total)}</b></div>
+  ${pisoAtivo() ? '<p class="hint" id="pay-piso" role="status">Consultando limite de desconto…</p>' : ''}
   ${vendaOffline() ? `<p class="alert warn">${traduzirTextoHtml('Sem conexão. Registre dinheiro ou cartão já aprovado na maquininha. A venda ficará pendente de envio.')}</p>` : ''}
   <div class="pay-forms">${Object.entries(FORMAS).map(([k, n]) => `<button class="pay-f ${pay.forma === k ? 'on' : ''}" data-act="payForma" data-f="${k}" ${vendaOffline() && !pagamentosOffline.has(k) ? 'disabled' : ''}>${traduzirTextoHtml(n)}</button>`).join('')}</div>
   ${rest > 0 ? `<div class="pay-add"><div class="field"><label>Valor em ${FORMAS[pay.forma]}</label><input id="pay-valor" class="money xl" inputmode="decimal" autocomplete="off" ${pay.forma === 'pix' || pay.forma === 'credito' ? 'data-in="payValor"' : ''} value="${esc(pay.txt ?? moneyIn(rest))}"></div>
@@ -1797,6 +1859,38 @@ function renderPay() {
     if (inp) { inp.focus(); inp.select(); } else ok.focus();
   }
   payPixAtualizar();
+  void atualizarPisoVenda();
+}
+const pisoAtivo = () => srv.on && controleAtivo() && state.config.precoMinimoBalcao === true;
+function consultarPisoVenda(simularRestante) {
+  const total = cartTotals().total;
+  const pagamentos = pay.lista.map(p => ({ ...p }));
+  const falta = total - sum(pagamentos, p => p.valor);
+  if (simularRestante && falta > 0) {
+    const parcelas = pay.forma === 'credito' ? pay.parc : 1;
+    pagamentos.push({ forma: pay.forma, valor: falta, parcelas,
+      cobrado: pay.forma === 'credito' ? comJuros(falta, parcelas) : undefined });
+  }
+  return operarLoja('preco-minimo', { checkoutId: pdv.checkoutId, total, pagamentos,
+    itens: pdv.itens.map(i => ({ prodId: i.prodId, qtd: i.qtd, preco: i.preco, desc: i.desc, imei: i.imei, brinde: i.brinde === true })) });
+}
+let consultaPiso;
+async function atualizarPisoVenda() {
+  const alvo = $('#pay-piso');
+  if (!alvo || !pisoAtivo()) return;
+  const atual = consultaPiso = {};
+  try {
+    const r = await consultarPisoVenda(true);
+    if (!alvo.isConnected || consultaPiso !== atual) return;
+    alvo.textContent = r.precisaAutorizar ? 'Esta venda precisa de autorização para seguir.'
+      : 'Desconto adicional disponível: ' + brl(r.descontoDisponivel) + '.';
+    if (isAdmin() && verFinanceiro() && r.detalhes) {
+      alvo.textContent += r.detalhes.incompleto ? ' Há itens sem custo confirmado.'
+        : ` Mínimo ${brl(r.detalhes.totalMinimo)} · custo ${brl(r.detalhes.custoTotal)} · taxa da loja ${brl(r.detalhes.taxas)}.`;
+    }
+  } catch {
+    if (alvo.isConnected && consultaPiso === atual) alvo.textContent = 'Limite indisponível. Confirme a conexão com o servidor.';
+  }
 }
 ACT.payForma = el => { const inp = $('#pay-valor'); const cur = inp ? inp.value : null; const t = cartTotals(); const rest = t.total - sum(pay.lista, p => p.valor); pay.txt = cur && parseMoney(cur) !== rest ? cur : null; pay.forma = el.dataset.f; renderPay(); };
 ACT.payAdd = () => {
@@ -1848,6 +1942,18 @@ async function concluirVenda() {
     return toast(traduzirTexto('Confira os dados da venda e a conexão antes de concluir.'), 'warn');
   }
   const erro = erroCarrinhoIdentificado(); if (erro) return toast(erro, 'warn');
+  if (pisoAtivo()) {
+    if (pay.verificandoPiso) return;
+    if (offline) return toast('Conecte ao servidor para conferir o preço mínimo antes de concluir.', 'warn');
+    const pagamento = pay, carrinho = pdv;
+    pagamento.verificandoPiso = true;
+    try {
+      const piso = await consultarPisoVenda(false);
+      if (piso.acao && !await prepararAutorizacao(piso.acao)) return;
+      if (pagamento !== pay || carrinho !== pdv || !$('#pay-ok')) return;
+    } catch (e) { return toast(e.message, 'warn'); }
+    finally { pagamento.verificandoPiso = false; }
+  }
   const cred = sum(pay.lista.filter(p => p.forma === 'crediario'), p => p.valor);
   let cronograma = null;
   if (cred) {
@@ -2221,6 +2327,12 @@ function prodModal(id, modelo, seminovo = false) {
       ${sel(traduzirTextoHtml('Condição física'), 'seminovoCondicao', [['', traduzirTexto('Selecione…')], ['excelente', traduzirTexto('Excelente')], ['bom', traduzirTexto('Bom')], ['regular', traduzirTexto('Regular')], ['avaria', traduzirTexto('Com avaria')]], '', 'c6')}
       ${fld(traduzirTextoHtml('Saúde da bateria (%)'), 'seminovoBateria', '', 'c6', 'type="number" min="0" max="100" step="1"')}
       ${area(traduzirTextoHtml('Avarias e acessórios inclusos'), 'seminovoObs', '', 'c12', 'rows="2" maxlength="500"')}
+      ${sel('Fornecedor do aparelho', 'seminovoFornecedor', [['', 'Sem fornecedor vinculado'],
+        ...(state.fornecedores || []).filter(f => f.ativo !== false).map(f => [f.id, f.nome])], '', 'c12')}
+      ${area('Testes feitos na loja', 'seminovoTestes', '', 'c12', 'rows="3" maxlength="1200" placeholder="Por exemplo, Face ID, carregamento e câmeras"')}
+      <div class="field c12"><label for="seminovo-fotos">Fotos extras da unidade</label>
+        <input type="file" id="seminovo-fotos" accept="image/*" multiple data-ch="seminovoFotos">
+        <small data-seminovo-fotos role="status"></small></div>
     </div></fieldset>` : ''}
     ${fld(traduzirTexto("Código interno"), 'codigo', p.codigo, 'c6', 'placeholder="automático"')}${fld(traduzirTexto("Código de barras (EAN)"), 'barras', p.barras, 'c6', 'placeholder="passe o leitor aqui"')}
     ${fld(traduzirTexto("Grupo de variações"), 'grupoVariacao', p.variacao?.grupo, 'c3', 'maxlength="80"')}
@@ -2304,7 +2416,7 @@ FORMS.produto = async f => {
   const codigo = d.codigo.trim(), barras = d.barras.trim();
   if (codigo && state.produtos.some(p => p.id !== id && norm(p.codigo) === norm(codigo))) return toast(traduzirTexto("Já existe produto com esse código"), 'bad');
   if (barras && state.produtos.some(p => p.id !== id && p.barras === barras)) return toast(traduzirTexto("Já existe produto com esse código de barras"), 'bad');
-  if (fotoEnviando) return toast(traduzirTexto("Espere a foto terminar de enviar"), 'warn');
+  if (fotoEnviando || f.dataset.enviandoFotos) return toast(traduzirTexto("Espere a foto terminar de enviar"), 'warn');
   const relatorio = estoqueRelatorios3u.get(f);
   let ficha;
   if (f.seminovoCondicao) {
@@ -2314,6 +2426,7 @@ FORMS.produto = async f => {
       return toast(traduzirTexto('Informe um IMEI válido ou o número de série do aparelho.'), 'warn');
     }
     ficha = { imei, serial, condicao: d.seminovoCondicao, obs: d.seminovoObs.trim(),
+      fornecedorId: Number(d.seminovoFornecedor) || null, testes: d.seminovoTestes.trim(), fotos: JSON.parse(f.dataset.fotosUnidade || '[]'),
       bateriaSaude: relatorio?.bateriaSaude == null && d.seminovoBateria !== '' ? Number(d.seminovoBateria) : undefined };
   }
   const pAtual = id && prodById(id);
@@ -2349,6 +2462,30 @@ FORMS.produto = async f => {
     if (ini) addMov(p, 'entrada', ini, 'Estoque inicial');
   }
   save(); closeModal(); toast(traduzirTexto("Produto salvo"), 'ok'); render();
+};
+CH.seminovoFotos = async el => {
+  const f = el.form, arquivos = Array.from(el.files || []);
+  if (f.dataset.enviandoFotos) return;
+  if (arquivos.length > 5) { el.value = ''; return toast('Escolha até cinco fotos extras.', 'warn'); }
+  const fotos = [];
+  f.dataset.enviandoFotos = '1';
+  el.disabled = true;
+  try {
+    for (const arquivo of arquivos) {
+      if (arquivo.size > 24 * 1024 * 1024) throw new Error('Cada foto pode ter até 24 MB antes da compactação.');
+      const blob = await fotoReduzir(arquivo, 1600);
+      if (!blob) throw new Error('Foto da unidade inválida.');
+      const r = await api('/api/foto', { method: 'POST', body: blob, tipo: blob.type, signal: AbortSignal.timeout(15000) });
+      const j = await r.json();
+      if (!r.ok || !OS_FOTO_NOME.test(j.nome)) throw new Error(j.erro || 'Não foi possível guardar a foto.');
+      fotos.push(j.nome);
+    }
+    f.dataset.fotosUnidade = JSON.stringify(fotos);
+    f.querySelector('[data-seminovo-fotos]').textContent = `${fotos.length} fotos extras.`;
+  } catch (e) {
+    el.value = '';
+    toast(e.message, 'warn');
+  } finally { delete f.dataset.enviandoFotos; el.disabled = false; }
 };
 ACT.prodDel = async el => {
   const id = +el.dataset.id; const p = prodById(id);
@@ -3300,11 +3437,15 @@ function osBody() {
     <div class="sect"><h3>${traduzirTextoHtml("Entrada")}</h3><div class="form-grid">${area(traduzirTexto("Defeito relatado pelo cliente *"), 'defeito', o.defeito, 'c12', 'rows="2" data-in="osTriagem"')}${fld(traduzirTexto("Acessórios deixados"), 'acessorios', o.acessorios, 'c12', 'placeholder="Ex.: chip, capinha, carregador"')}${area(traduzirTexto("Estado do aparelho / observações"), 'obsEntrada', o.obsEntrada, 'c12', 'rows="2" placeholder="Riscos, trincas, sinais de umidade, aparelho já aberto…"')}</div></div>
     ${osBancada(o)}
     ${osDiagnosticoHTML(o)}
-    <div class="sect"><h3>${traduzirTextoHtml("Fotos do aparelho")}</h3>${Object.entries(OS_FASES).map(([fase, titulo]) => osFotosHTML(o, fase, titulo)).join('')}</div>
+    <div class="sect"><h3>${traduzirTextoHtml("Fotos do aparelho")}</h3>${Object.entries(OS_FASES).map(([fase, titulo]) => osFotosHTML(o, fase, titulo)).join('')}
+      ${srv.on && osFotos(o, 'entrada').length && osFotos(o, 'saida').length ? '<button class="btn sm" data-act="osFotosComparar">Comparar antes e depois</button>' : ''}
+      <label class="ck"><input type="checkbox" name="compartilharFotosPortal" ${o.compartilharFotosPortal ? 'checked' : ''}> Mostrar fotos no link do cliente</label></div>
     <div class="sect"><h3>${traduzirTextoHtml("Avarias do aparelho (3D)")}</h3><div id="ph3d-wrap">${ph3dHTML(o)}</div></div>
     <div class="sect"><h3>${traduzirTextoHtml("Checklist de entrada")}</h3>${o.diagId ? (() => { const d = (state.diagnosticos || []).find(x => x.id === o.diagId); return d ? `<div class="alert" style="margin-bottom:10px">Diagnóstico pelo cabo USB: laudo nº ${pad(d.num, 4)} de ${fmtDT(d.data)}. O checklist foi preenchido pelos testes.<button class="btn sm" data-act="dgLaudoId" data-id="${d.id}">${traduzirTextoHtml("Imprimir laudo")}</button></div>` : ''; })() : ''}<div class="check-grid">${CHECKLIST.map(k => `<label class="ck"><span>${esc(k)}</span><select data-ck="${esc(k)}">${['', 'OK', 'Defeito', 'Não testado'].map(x => `<option value="${x}" ${(o.checklist[k] || '') === x ? 'selected' : ''}>${x || '—'}</option>`).join('')}</select></label>`).join('')}</div></div>
   </div><div>
     <div class="sect"><h3>${traduzirTextoHtml("Orçamento")}</h3>
+      ${o.respostaOrcamentoPortal ? `<div class="alert">${{ aprovar: 'Aprovado pelo cliente', parcial: 'Aprovado parcialmente pelo cliente', recusar: 'Recusado pelo cliente' }[o.respostaOrcamentoPortal.tipo] || ''}
+        · ${fmtDT(o.respostaOrcamentoPortal.data)}${o.respostaOrcamentoPortal.tipo !== 'recusar' ? ' · ' + brl(o.respostaOrcamentoPortal.total) : ''}</div>` : ''}
       <div class="sub">${traduzirTextoHtml("Serviços / mão de obra")}</div>
       ${o.servicos.map((s, i) => `<div class="os-serv"><input name="s_desc" value="${esc(s.desc)}" placeholder="${traduzirTextoHtml("Ex.: Troca de tela")}" data-in="osCalc"><input name="s_valor" class="money" inputmode="decimal" value="${s.valor ? moneyIn(s.valor) : ''}" placeholder="0,00" data-in="osCalc"><button class="icon-btn" data-act="osDelServ" data-i="${i}" title="${traduzirTextoHtml("Remover")}">×</button></div>`).join('')}
       <button class="btn sm ghost" data-act="osAddServ">${traduzirTextoHtml("+ Serviço")}</button>
@@ -3344,6 +3485,7 @@ function osSync() {
   const icloud = statusIcloud ? { status: statusIcloud, fonte: v('icloud_fonte') } : null;
   if (!osMesmoIcloud(o.icloud, icloud)) o.icloud = icloud;
   o.defeito = v('defeito'); o.acessorios = v('acessorios'); o.obsEntrada = v('obsEntrada'); o.laudo = v('laudo');
+  o.compartilharFotosPortal = b.querySelector('[name=compartilharFotosPortal]').checked;
   o.bancada = { testes: $$('[data-os-bancada]:checked', b).map(el => +el.dataset.osBancada),
     medicoes: v('bancada_testes').trim(), causa: v('bancada_causa').trim(), solucao: v('bancada_solucao').trim() };
   o.checklist = {}; $$('[data-ck]', b).forEach(s => { if (s.value) o.checklist[s.dataset.ck] = s.value; });
@@ -3565,6 +3707,34 @@ ACT.osFotoVer = async el => {
     if (osSessao === sessao) openModal({ title: OS_FASES[fase], size: 'lg', html: `<div class="modal-b center"><img class="os-foto-ampliada" src="${esc(url)}" alt="Foto do aparelho"></div><div class="modal-f"><button class="btn primary" data-act="closeModal">${traduzirTextoHtml("Fechar")}</button></div>` });
   } catch (e) { if (osSessao === sessao) toast(e.message, 'warn'); }
 };
+ACT.osFotosComparar = () => {
+  const sessao = osSessao;
+  if (!sessao || sessao.ocupado) return;
+  const fases = Object.entries(OS_FASES);
+  const html = fases.map(([fase, titulo]) => {
+    const fotos = osFotos(osDraft, fase);
+    const opcoes = fotos.map((f, i) => [f.nome, `Foto ${i + 1}${f.fonte === 'microscopio' ? ' · microscópio' : ''}`]);
+    return `<section data-os-comparar="${fase}">${sel(titulo, 'os_comparar_' + fase, opcoes, fotos.at(-1)?.nome)}
+      <img class="os-foto-ampliada" alt="${esc(titulo)}"><p class="muted small"></p></section>`;
+  }).join('');
+  openModal({ title: 'Comparar antes e depois', size: 'lg', html: `<div class="modal-b os-grid">${html}</div>` });
+  for (const [fase] of fases) {
+    const secao = document.querySelector(`[data-os-comparar="${fase}"]`);
+    const campo = secao.querySelector('select'), imagem = secao.querySelector('img'), nota = secao.querySelector('p');
+    const carregar = async () => {
+      const nome = campo.value;
+      const f = osFotos(osDraft, fase).find(f => f.nome === nome);
+      imagem.removeAttribute('src');
+      nota.textContent = f?.nota || '';
+      try {
+        const url = await osCarregarFoto(sessao, nome);
+        if (secao.isConnected && campo.value === nome) imagem.src = url;
+      } catch { if (secao.isConnected && campo.value === nome) nota.textContent = 'Foto indisponível.'; }
+    };
+    campo.onchange = carregar;
+    void carregar();
+  }
+};
 ACT.osFotoRemover = async el => {
   const sessao = osSessao, fase = el.dataset.fase, nome = el.dataset.nome;
   if (!sessao || sessao.ocupado || !Object.hasOwn(OS_FASES, fase)) return;
@@ -3716,6 +3886,10 @@ async function osPersist() {
   } else {
     const idx = state.os.findIndex(x => x.id === o.id); const old = state.os[idx];
     if (!old) { toast(traduzirTexto("Esta OS saiu da lista. Abra novamente antes de salvar."), 'warn'); return null; }
+    if (old.respostaOrcamentoPortal?.data !== o.respostaOrcamentoPortal?.data) {
+      toast('O cliente respondeu pelo portal. Reabra a OS para conferir o orçamento antes de editar.', 'warn');
+      return null;
+    }
     if (osSessao) o.fotos = osJuntarFotos(o, old, osSessao.baseFotos);
     if (osSessao && o.status === osSessao.baseStatus) o.status = old.status;
     if (osSessao && osMesmoIcloud(o.icloud, osSessao.baseIcloud)) o.icloud = old.icloud;
@@ -3751,7 +3925,7 @@ ACT.osPortal = () => {
   const portal = state.portaisOS.find(p => p.osId === osId && p.expira > nowISO());
   openModal({ title: traduzirTexto("Link de acompanhamento"), size: 'sm', html: `<div class="modal-b">
     <p>${traduzirTextoHtml("O link mostra o andamento e o orçamento e vale por 30 dias. Para aceitar respostas, salve a OS como")} <b>${traduzirTextoHtml("Aguardando aprovação")}</b>.</p>
-    ${portal?.decisao ? `<p>${traduzirTextoHtml("Última resposta do cliente:")} <b>${portal.decisao.tipo === 'aprovar' ? 'Aprovado' : 'Recusado'}</b> em ${fmtDT(portal.decisao.data)}.</p>` : ''}
+    ${portal?.decisao ? `<p>${traduzirTextoHtml("Última resposta do cliente:")} <b>${{ aprovar: 'Aprovado', parcial: 'Aprovado parcialmente', recusar: 'Recusado' }[portal.decisao.tipo] || ''}</b> em ${fmtDT(portal.decisao.data)}.</p>` : ''}
     ${portal ? ("<p>" + traduzirTextoHtml("Gerar outro link invalida o anterior.") + "</p>") : ''}</div>
     <div class="modal-f">${portal ? `<button class="btn link-danger" data-act="osRevogarPortal" data-id="${osId}">${traduzirTextoHtml("Revogar link")}</button>` : ''}
     <button class="btn primary" data-act="osGerarPortal" data-id="${osId}">${traduzirTextoHtml("Salvar OS e gerar link")}</button></div>` });
@@ -4501,6 +4675,11 @@ VIEWS.config = {
         <div class="form-grid">${Array.from({ length: MAX_PARC }, (_, i) => fld(`Taxa ${i + 1}x (%)${i ? '' : ' · deixe 0 se não repassa'}`, 'taxa' + (i + 1), (C.credito || {})['taxa' + (i + 1)] || '', 'c4', 'inputmode="decimal" placeholder="Ex.: 4,99"')).join('')}</div>
         ${taxaParc(MAX_PARC) ? `<p class="muted small mt">Venda de R$ 100,00 em ${MAX_PARC}x: passar ${brl(comJuros(10000, MAX_PARC))} (${parcelasCartaoTxt(comJuros(10000, MAX_PARC), MAX_PARC)}).</p>` : ''}
         <div class="mt" style="text-align:right"><button class="btn primary">${traduzirTextoHtml("Salvar taxas")}</button></div></form>
+      ${srv.on && controleAtivo() ? `<form class="card mt" data-form="pisoVenda"><h3>Preço mínimo no caixa</h3>
+        <p class="muted">Inclui o custo dos produtos e brindes e as taxas que a loja absorve. Abaixo do limite, o vendedor pede autorização.</p>
+        <div class="form-grid">${chk('Ativar preço mínimo', 'precoMinimoBalcao', C.precoMinimoBalcao === true, 'c12')}
+          ${fld('Taxa de débito (%)', 'taxaDebitoBalcao', C.taxaDebitoBalcao || '0', 'c6', 'inputmode="decimal"')}</div>
+        <button class="btn primary mt">Salvar preço mínimo</button></form>` : ''}
       <div class="card mt"><h3>${traduzirTextoHtml("Aparência")}</h3><p class="muted">${traduzirTextoHtml("Vale só para este aparelho. No automático, segue o modo claro ou escuro do Windows ou do celular.")}</p>
         <div class="chips">${[['claro', 'Claro'], ['escuro', 'Escuro'], ['auto', 'Automático']].map(([t, l]) => `<button class="chip ${temaPref() === t ? 'on' : ''}" data-act="temaSet" data-t="${t}">${l}</button>`).join('')}</div></div>
       <div class="card mt"><h3>${traduzirTextoHtml("Categorias de produto")}</h3><p class="muted">${traduzirTextoHtml("Usadas para organizar a tela de venda e os relatórios.")}</p>
@@ -4534,6 +4713,14 @@ FORMS.config = f => {
   Object.assign(C.loja, { nome: d.nome.trim() || 'Minha loja', cnpj: d.cnpj, telefone: d.telefone, instagram: d.instagram, endereco: d.endereco, cidade: d.cidade });
   Object.assign(C, { garantiaVenda: parseInt(d.garantiaVenda, 10) || 0, garantiaOS: parseInt(d.garantiaOS, 10) || 0, cupomMsg: d.cupomMsg, imprimirAuto: d.imprimirAuto, permitirSemEstoque: d.permitirSemEstoque, osTermos: d.osTermos, garantiaTermos: d.garantiaTermos, reparoTermos: d.reparoTermos, validadeOrc: Math.max(1, parseInt(d.validadeOrc, 10) || 7), orcTexto: d.orcTexto });
   save(); render(); toast(traduzirTexto("Configurações salvas"), 'ok');
+};
+FORMS.pisoVenda = f => {
+  if (!isAdmin() || !controleAtivo()) return;
+  const taxa = Number(f.taxaDebitoBalcao.value.replace(',', '.'));
+  if (!Number.isFinite(taxa) || taxa < 0 || taxa >= 50) return toast('Informe uma taxa de débito entre 0 e 49,99%.', 'warn');
+  state.config.precoMinimoBalcao = f.precoMinimoBalcao.checked;
+  state.config.taxaDebitoBalcao = Math.round(taxa * 100) / 100;
+  save(); render(); toast('Preço mínimo atualizado.', 'ok');
 };
 // ---------- segurança dos dados: cópia na nuvem e início com o Windows ----------
 let prot = null;

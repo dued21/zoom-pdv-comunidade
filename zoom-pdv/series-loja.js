@@ -60,6 +60,19 @@ function importarRelatorio(estado, corpo, operador, data) {
     if (['excelente', 'bom', 'regular', 'avaria'].includes(ficha.condicao)) avaliacao.condicao = ficha.condicao;
     const obs = texto(ficha.obs, 500);
     if (obs) avaliacao.obs = obs;
+    const testes = texto(ficha.testes, 1200);
+    if (testes) avaliacao.testes = testes;
+    if (ficha.fornecedorId != null) {
+      const fornecedor = (estado.fornecedores || []).find(f => f.id === ficha.fornecedorId && f.ativo !== false);
+      if (!fornecedor) falha(422, 'Selecione um fornecedor cadastrado.');
+      avaliacao.fornecedorId = fornecedor.id;
+      avaliacao.fornecedorNome = texto(fornecedor.nome, 120);
+    }
+    if (ficha.fotos != null && (!Array.isArray(ficha.fotos) || ficha.fotos.length > 5 ||
+        ficha.fotos.some(f => typeof f !== 'string' || !/^[a-f0-9]{24}\.(webp|jpg|png)$/.test(f)))) {
+      falha(422, 'Confira as fotos da unidade.');
+    }
+    avaliacao.fotos = [...new Set([corpo.produto?.foto, ...(ficha.fotos || [])].filter(f => /^[a-f0-9]{24}\.(webp|jpg|png)$/.test(f)))];
     for (const k of ['imei', 'serial']) {
       const numero = lerNumero(ficha[k], k);
       if (numero && !relatorio[k]) avaliacao[k] = numero;
@@ -138,7 +151,10 @@ function importarRelatorio(estado, corpo, operador, data) {
     if (relatorio.icloud === 'inconclusivo' && ['ativado', 'desativado'].includes(unidade.relatorio3u?.icloud)) delete relatorio.icloud;
     unidade.relatorio3u = { ...unidade.relatorio3u, ...relatorio };
   }
-  if (ficha) unidade.fichaSeminovo = avaliacao;
+  if (ficha) {
+    if (corpo.produto || custo !== null) avaliacao.custoAquisicao = corpo.produto ? p.custo : custo;
+    unidade.fichaSeminovo = { ...unidade.fichaSeminovo, ...avaliacao };
+  }
   unidade.atualizadaEm = data;
   registrarAuditoria(estado, origem ? 'Importação de relatório 3uTools' : 'Cadastro de seminovo', p.nome, operador, data, null, { entrada: darEntrada ? 1 : 0 });
   return { prodId: p.id, unidade, darEntrada };
@@ -159,6 +175,7 @@ function aplicarVendas(anterior, novo, data) {
   const unidades = new Map(novo.unidadesSeriais.flatMap(u => chavesUnidade(u).map(numero => [numero, u])));
   const historico = new Set((anterior.vendas || []).filter(v => v.status === 'ok')
     .flatMap(v => (v.itens || []).filter(i => i.prodId && i.imei).map(i => normalizar(i.imei))));
+  const produtosSeminovos = new Set(novo.unidadesSeriais.filter(u => u.fichaSeminovo).map(u => u.prodId));
   for (const v of novo.vendas || []) {
     const existente = vendasAnteriores.get(v.id);
     if (existente?.status === 'ok' && v.status === 'cancelada') {
@@ -176,6 +193,7 @@ function aplicarVendas(anterior, novo, data) {
       const u = unidades.get(serie);
       if (!p?.imei && !u && !serie) continue;
       if (!CHAVE.test(serie) || i.qtd !== 1) falha(422, `Informe uma série válida para cada unidade de ${i.nome}.`);
+      if (!u && produtosSeminovos.has(i.prodId)) falha(422, 'Selecione uma unidade seminova cadastrada no estoque.');
       if (u && (u.prodId !== i.prodId || !disponivel(u))) falha(422, `A série ${serie} pertence a outro produto ou já foi baixada.`);
       if (!u && historico.has(serie)) falha(422, `A série ${serie} já aparece em uma venda ativa.`);
       const registro = u || { id: serie, prodId: i.prodId, data };

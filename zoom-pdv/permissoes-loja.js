@@ -5,7 +5,7 @@ const { ErroOperacao, operadorAdmin, proximo, registrarAuditoria } = require('./
 const { movimentar, custoSaida, semCustos, campoPrivado } = require('./custo-estoque');
 
 const PAPEIS = ['admin', 'vendedor', 'tecnico', 'estoque'];
-const TIPOS = ['preco', 'estoque', 'desconto', 'devolucao', 'cancelamento'];
+const TIPOS = ['preco', 'estoque', 'desconto', 'devolucao', 'cancelamento', 'pisoVenda'];
 const REGRAS_PADRAO = { preco: false, estoque: false, desconto: 0, devolucao: 0, cancelar: false };
 const EM_MS = 12 * 60 * 60 * 1000;
 const sha = t => createHash('sha256').update(String(t)).digest();
@@ -21,6 +21,63 @@ function encontrarOperador(estado, id, pin) {
 }
 const ativa = estado => estado?.config?.controleOperadores?.ativo === true;
 const regras = (estado, papel) => ({ ...REGRAS_PADRAO, ...estado?.config?.controleOperadores?.regras?.[papel] });
+
+function precoMinimoVenda(estado, venda, saldo) {
+  const config = estado?.config;
+  if (!ativa(estado) || config?.precoMinimoBalcao !== true) return null;
+  const itens = venda.itens;
+  if (!valido(venda.total) || !Array.isArray(itens) || !itens.length || itens.length > 250) negado(422, 'Confira os dados da venda.');
+  const produtos = saldo || new Map((estado.produtos || []).map(p => [p.id, p]));
+  const provisao = new Map();
+  const seriais = new Map();
+  for (const u of estado.unidadesSeriais || []) {
+    for (const chave of [u.id, u.relatorio3u?.imei, u.relatorio3u?.imei2, u.relatorio3u?.serial, u.fichaSeminovo?.imei, u.fichaSeminovo?.serial]) {
+      if (chave) seriais.set(chave, u);
+    }
+  }
+  let aquisicao = 0, incompleto = false;
+  for (const i of itens) {
+    if (!Number.isSafeInteger(i.qtd) || i.qtd < 1) negado(422, 'Quantidade de venda inválida.');
+    const produto = produtos.get(i.prodId);
+    if (!produto) { incompleto = true; continue; }
+    const p = provisao.get(i.prodId) || { ...produto };
+    const unidade = typeof i.imei === 'string' && seriais.get(i.imei.trim().toUpperCase());
+    const custoUnidade = unidade?.prodId === i.prodId ? unidade.fichaSeminovo?.custoAquisicao : null;
+    const custo = i.qtd === 1 && valido(custoUnidade) ? custoUnidade : custoSaida(p, i.qtd);
+    if (custo == null) incompleto = true;
+    else aquisicao += custo;
+    movimentar(p, -i.qtd);
+    provisao.set(i.prodId, p);
+  }
+  let taxas = 0, cartao = 0;
+  const pagamentos = venda.pagamentos || [];
+  if (!Array.isArray(pagamentos) || pagamentos.length > 100) negado(422, 'Confira os pagamentos.');
+  for (const p of pagamentos) {
+    if (!['credito', 'debito'].includes(p.forma)) continue;
+    if (!valido(p.valor) || p.valor > venda.total) negado(422, 'Valor de cartão inválido.');
+    cartao += p.valor;
+    const parcelas = p.parcelas || 1;
+    if (!Number.isInteger(parcelas) || parcelas < 1 || parcelas > 3) negado(422, 'Parcelamento inválido.');
+    const percentual = Number(String(p.forma === 'credito' ? config.credito?.['taxa' + parcelas] || 0 : config.taxaDebitoBalcao || 0).replace(',', '.'));
+    const taxa = Number.isFinite(percentual) && percentual > 0 && percentual < 50 ? Math.round(percentual * 100) : 0;
+    const divisor = BigInt(10000 - taxa);
+    const brutoEsperado = Number((BigInt(p.valor) * 10000n + divisor - 1n) / divisor);
+    const bruto = p.forma === 'credito' && p.cobrado === brutoEsperado ? brutoEsperado : p.valor;
+    const taxaCentavos = Number((BigInt(bruto) * BigInt(taxa) + 9999n) / 10000n);
+    taxas += Math.max(0, taxaCentavos - (bruto - p.valor));
+  }
+  if (cartao > venda.total || !valido(aquisicao + taxas)) negado(422, 'Confira os valores da venda.');
+  const totalMinimo = aquisicao + taxas;
+  const precisaAutorizar = incompleto || venda.total < totalMinimo;
+  const descontoDisponivel = precisaAutorizar ? 0 : Math.max(0, venda.total - totalMinimo);
+  return { custoTotal: aquisicao, taxas, totalMinimo, descontoDisponivel, incompleto, precisaAutorizar };
+}
+
+const acaoPisoVenda = venda => ({ tipo: 'pisoVenda',
+  ref: (venda.checkoutId || String(venda.id)) + '/' + sha(JSON.stringify([
+    venda.itens.map(i => [i.prodId ?? null, i.qtd, i.preco, i.desc || 0, String(i.imei || '').trim().toUpperCase(), i.brinde === true]),
+    (venda.pagamentos || []).map(p => [p.forma, p.valor, p.parcelas || 1, p.cobrado || 0]),
+  ])).toString('hex'), valor: venda.total });
 
 class AprovacaoNecessaria extends ErroOperacao {
   constructor(acao) {
@@ -274,6 +331,7 @@ function validarMudancas(anterior, novo, operador, controle, provas) {
         !(orc?.itens || []).some(l => l.prodId === i.prodId && l.preco === i.preco) &&
         !(os?.pecas || []).some(l => l.prodId === i.prodId && l.valor === i.preco));
       if (precosAlterados.length) conferir({ tipo: 'preco', ref, valor: precosAlterados.reduce((total, i) => total + i.preco * i.qtd, 0) });
+      if (precoMinimoVenda(anterior, v, saldo)?.precisaAutorizar) conferir(acaoPisoVenda(v));
       if (v.osId && Number.isSafeInteger(os?.custoTrabalho)) v.custoTrabalhoOS = os.custoTrabalho;
       for (const i of itens) {
         if (!Number.isSafeInteger(i.qtd) || i.qtd < 1) negado(422, 'Quantidade de venda inválida.');
@@ -325,4 +383,4 @@ function validarMudancas(anterior, novo, operador, controle, provas) {
 }
 
 module.exports = { PAPEIS, ativa, regras, encontrarOperador, criarControle, AprovacaoNecessaria,
-  camposPublicos, custosOperacionais, escopoEstado, salvarPolitica, editarUsuario, validarMudancas };
+  camposPublicos, custosOperacionais, escopoEstado, salvarPolitica, editarUsuario, validarMudancas, precoMinimoVenda, acaoPisoVenda };

@@ -13,6 +13,7 @@ const microscopio = (() => {
   let painel, visor, contexto, stream, quadro, geracao = 0;
   let camera = '', resolucao = '1920', mensagem = mensagemInicial, abrindo = false;
   let restricoes = {};
+  let evidencia;
   const rotaAoVivo = '/api/microscopio/ao-vivo';
   let aoVivo = null;
 
@@ -31,6 +32,8 @@ const microscopio = (() => {
       </section>
       <section class="micro-controles" aria-label="${traduzirTextoHtml("Controles do microscópio")}">
         <h2>${traduzirTextoHtml("Câmera")}</h2>
+        <div class="field" data-micro="vinculo-os" hidden><label for="micro-os">Ordem de serviço</label><select id="micro-os" data-micro="os"></select></div>
+        <div class="field" data-micro="etapa-os" hidden><label for="micro-fase">Etapa da foto</label><select id="micro-fase" data-micro="fase"><option value="entrada">Entrada · antes</option><option value="saida">Saída · depois</option></select></div>
         <div class="field"><label for="micro-camera">${traduzirTextoHtml("Dispositivo de vídeo")}</label>
           <select id="micro-camera" data-micro="camera"><option value="">${traduzirTextoHtml("Automático (prioriza microscópio USB)")}</option></select></div>
         <div class="field"><label for="micro-resolucao">${traduzirTextoHtml("Resolução preferida")}</label>
@@ -63,8 +66,17 @@ const microscopio = (() => {
         <div data-micro="nativos" class="micro-nativos" hidden></div>
         <div class="micro-botoes micro-saida">
           <button class="btn primary" data-micro="foto" disabled>${traduzirTextoHtml("Capturar foto")}</button>
+          <button class="btn" data-micro="foto-os" disabled>Capturar para OS</button>
           <button class="btn" data-micro="tela" disabled>${traduzirTextoHtml("Tela cheia")}</button>
           <button class="btn" data-micro="compartilhar" disabled>${traduzirTextoHtml("Ver no celular")}</button>
+        </div>
+        <div class="sect" data-micro="evidencia" hidden>
+          <h2>Foto para a ordem de serviço</h2>
+          <canvas data-micro="anotacao" aria-label="Foto para marcar pontos da inspeção"></canvas>
+          <p class="muted small">Toque ou clique na foto para marcar um ponto.</p>
+          <div class="field"><label for="micro-nota">Observação</label><input id="micro-nota" data-micro="nota" maxlength="240"></div>
+          <div class="micro-botoes"><button class="btn" data-micro="desfazer-marca">Desfazer marca</button>
+            <button class="btn primary" data-micro="salvar-os">Salvar na OS</button><button class="btn" data-micro="cancelar-os">Cancelar</button></div>
         </div>
         <div class="micro-compartilhar" data-micro="compartilhamento" hidden>
           <p data-micro="aviso-celular" role="status"></p>
@@ -96,6 +108,7 @@ const microscopio = (() => {
     item('camera').disabled = item('resolucao').disabled = item('listar').disabled = !!stream || abrindo;
     item('compartilhar').disabled = !srv.local || !stream || visor.hidden || (!!aoVivo && !aoVivo.codigo);
     item('compartilhar').textContent = aoVivo?.codigo ? 'Parar transmissão' : 'Ver no celular';
+    item('foto-os').disabled = !srv.on || !['admin', 'tecnico'].includes(user?.papel) || !stream || visor.hidden || !item('os').value;
   }
 
   function parar(aviso = mensagemInicial) {
@@ -112,6 +125,7 @@ const microscopio = (() => {
     }
     mensagem = aviso;
     if (!painel) return;
+    fecharEvidencia();
     visor.hidden = true;
     visor.width = visor.height = 0;
     base.width = base.height = 0;
@@ -444,10 +458,81 @@ const microscopio = (() => {
     }, 'image/png');
   }
 
+  function fecharEvidencia() {
+    evidencia = null;
+    item('evidencia').hidden = true;
+    const foto = item('anotacao');
+    foto.width = foto.height = 0;
+  }
+
+  function desenharEvidencia() {
+    const foto = item('anotacao'), ctx = foto.getContext('2d');
+    ctx.drawImage(evidencia.original, 0, 0);
+    const raio = Math.max(7, Math.round(Math.max(foto.width, foto.height) * 0.018));
+    for (const [x, y] of evidencia.marcas) {
+      ctx.beginPath();
+      ctx.arc(x, y, raio, 0, 2 * Math.PI);
+      ctx.strokeStyle = '#18181b'; ctx.lineWidth = 5; ctx.stroke();
+      ctx.strokeStyle = '#ff5964'; ctx.lineWidth = 3; ctx.stroke();
+    }
+  }
+
+  function atualizarOrdens() {
+    const abertas = (state.os || []).filter(o => !['Entregue', 'Cancelada'].includes(o.status));
+    const os = item('os'), escolhida = os.value;
+    const permitido = srv.on && ['admin', 'tecnico'].includes(user?.papel);
+    item('vinculo-os').hidden = item('etapa-os').hidden = !permitido;
+    os.replaceChildren(new Option('Selecione a ordem', ''), ...abertas.map(o => new Option(`OS nº ${o.num} · ${aparelhoTxt(o)}`, o.id)));
+    if (abertas.some(o => String(o.id) === escolhida)) os.value = escolhida;
+  }
+
+  function capturarOS() {
+    if (visor.hidden || evidencia?.salvando || !item('os').value) return;
+    const foto = item('anotacao'), original = document.createElement('canvas');
+    const escala = Math.min(1, 1600 / Math.max(visor.width, visor.height));
+    foto.width = original.width = Math.max(1, Math.round(visor.width * escala));
+    foto.height = original.height = Math.max(1, Math.round(visor.height * escala));
+    original.getContext('2d').drawImage(visor, 0, 0, foto.width, foto.height);
+    evidencia = { original, marcas: [] };
+    item('nota').value = '';
+    item('evidencia').hidden = false;
+    item('salvar-os').disabled = false;
+    desenharEvidencia();
+    item('nota').focus();
+  }
+
+  async function salvarEvidencia() {
+    if (!evidencia || evidencia.salvando) return;
+    const captura = evidencia;
+    const osId = Number(item('os').value), fase = item('fase').value, nota = item('nota').value;
+    captura.salvando = true;
+    item('salvar-os').disabled = true;
+    try {
+      if (!captura.nome) {
+        const blob = await new Promise(resolve => item('anotacao').toBlob(resolve, 'image/jpeg', .88));
+        if (!blob || evidencia !== captura) return;
+        const r = await api('/api/os-foto', { method: 'POST', body: blob, tipo: blob.type, signal: AbortSignal.timeout(15000) });
+        const upload = await r.json();
+        if (!r.ok) throw new Error(upload.erro || 'Não foi possível enviar a foto.');
+        captura.nome = upload.nome;
+      }
+      await operarLoja('os-foto/microscopio', { osId, fase, nome: captura.nome, nota }, true);
+      if (evidencia === captura) fecharEvidencia();
+      toast('Foto do microscópio salva na OS.', 'ok');
+    } catch (erro) {
+      if (evidencia === captura) {
+        captura.salvando = false;
+        item('salvar-os').disabled = false;
+        toast(erro.message, 'warn');
+      }
+    }
+  }
+
   function montar() {
     const novoPainel = document.querySelector('.micro-bancada');
     if (painel) {
       novoPainel.replaceWith(painel);
+      atualizarOrdens(); atualizarEstado();
       return;
     }
     painel = novoPainel;
@@ -467,12 +552,28 @@ const microscopio = (() => {
     item('espelhar').onclick = () => { ajustes.espelho = !ajustes.espelho; atualizarAjustes(); };
     item('repor').onclick = () => { Object.assign(ajustes, ajustesIniciais); atualizarAjustes(); };
     item('foto').onclick = capturar;
+    item('os').onchange = atualizarEstado;
+    item('foto-os').onclick = capturarOS;
+    item('cancelar-os').onclick = () => { if (!evidencia?.salvando) fecharEvidencia(); };
+    item('salvar-os').onclick = salvarEvidencia;
+    item('desfazer-marca').onclick = () => {
+      if (!evidencia || evidencia.salvando) return;
+      evidencia.marcas.pop(); evidencia.nome = null; desenharEvidencia();
+    };
+    item('anotacao').onclick = e => {
+      if (!evidencia || evidencia.salvando || evidencia.marcas.length >= 20) return;
+      const foto = e.currentTarget, r = foto.getBoundingClientRect();
+      evidencia.marcas.push([(e.clientX - r.left) * foto.width / r.width, (e.clientY - r.top) * foto.height / r.height]);
+      evidencia.nome = null;
+      desenharEvidencia();
+    };
     item('compartilhar').onclick = alternarAoVivo;
     item('rede').onchange = qrAoVivo;
     item('tela').onclick = async () => {
       try { await painel.querySelector('.micro-imagem').requestFullscreen(); }
       catch { mensagem = 'Tela cheia indisponível nesta janela.'; atualizarEstado(); }
     };
+    atualizarOrdens();
     atualizarEstado();
     atualizarAjustes();
     montarNativos(ativo());

@@ -223,10 +223,14 @@ ACT.serieVerRelatorio = el => {
     f.imei && ['IMEI', f.imei],
     f.serial && [traduzirTexto('Número de série'), f.serial],
     f.bateriaSaude != null && [traduzirTexto('Saúde da bateria (informada na loja)'), f.bateriaSaude + '%'],
+    f.fornecedorNome && isAdmin() && ['Fornecedor', f.fornecedorNome],
+    f.custoAquisicao != null && isAdmin() && ['Custo de aquisição', verFinanceiro() ? brl(f.custoAquisicao) : '••••'],
+    f.testes && ['Testes feitos na loja', f.testes],
     f.obs && [traduzirTexto('Avarias e acessórios inclusos'), f.obs],
   ].filter(Boolean) : [];
   openModal({ title: traduzirTextoHtml(f ? 'Ficha do seminovo' : 'Relatório do 3uTools'), size: 'md', html: `
     <div class="modal-b">${linhas.length ? `<p>${linhas.map(([k, v]) => `${esc(k)} · <b>${esc(v)}</b>`).join('<br>')}</p>` : ''}
+    ${f?.fotos?.length ? `<div class="row-flex">${f.fotos.map(nome => fotoTag(nome, 'grande')).join('')}</div>` : ''}
     ${r ? `<p>${previaRelatorio3u({ aparelho, icloud: icloud ? { status: icloud } : null })}</p>${pecasRelatorio3u(pecas)}
     <p class="muted small">${traduzirTextoHtml('Registro salvo em')} ${fmtDT(em)}.</p>` : ''}</div>` });
 };
