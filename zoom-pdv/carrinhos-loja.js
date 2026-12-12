@@ -154,11 +154,16 @@ function aplicarVendas(anterior, novo, contexto) {
       falha(422, 'A venda offline precisa de dinheiro ou cartão e deve ser registrada direto no balcão.');
     }
     for (const i of v.itens || []) {
-      if (!saldo.produtos.find(p => p.id === i.prodId)?.modeloNaVenda) continue;
-      if (!texto(i.modeloVendido, 100) || i.modeloVendido.length > 100) {
+      const produto = saldo.produtos.find(p => p.id === i.prodId);
+      if (!produto?.modeloNaVenda) continue;
+      const modelo = texto(i.modeloVendido, 100);
+      if (!modelo || i.modeloVendido.length > 100) {
         falha(422, 'Escolha o modelo antes de concluir a venda.');
       }
-      i.modeloVendido = i.modeloVendido.trim();
+      if (produto.modelosVenda?.length && !produto.modelosVenda.includes(modelo)) {
+        falha(422, 'Escolha um modelo cadastrado para este produto.');
+      }
+      i.modeloVendido = modelo;
     }
     const brindes = (v.itens || []).filter(i => i.brinde === true);
     if (brindes.some(i => !i.prodId || !inteiro(i.desc || 0, 1000000000) || (i.desc || 0) !== i.preco * i.qtd)) {

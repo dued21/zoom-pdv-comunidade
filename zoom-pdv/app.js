@@ -1549,17 +1549,26 @@ function addToCart(p, qtd = 1) {
 ACT.addProd = el => { addToCart(prodById(+el.dataset.id)); };
 const cartItem = key => pdv.itens.find(i => i.key === key);
 const produtoExigeModelo = item => !!(item.prodId && prodById(item.prodId)?.modeloNaVenda);
-const linhaSemModelo = () => pdv.itens.find(i => produtoExigeModelo(i) && !i.modeloVendido?.trim());
+const linhaSemModelo = () => pdv.itens.find(i => {
+  if (!produtoExigeModelo(i)) return false;
+  const modelos = prodById(i.prodId).modelosVenda;
+  return !i.modeloVendido?.trim() || (modelos?.length && !modelos.includes(i.modeloVendido));
+});
 function escolherModeloVenda(item, continuar) {
   const ativo = () => cartItem(item.key) === item && produtoExigeModelo(item);
+  const produto = prodById(item.prodId);
+  const aplicar = modelo => {
+    item.modeloVendido = modelo;
+    renderCart();
+    continuar?.();
+  };
+  if (produto.modelosVenda?.length) {
+    return abrirSeletorAparelho('modelo', { marca: '' }, ativo, aplicar, undefined, produto.modelosVenda);
+  }
   const aparelho = { tipo: 'Celular', marca: '' };
   abrirSeletorAparelho('marca', aparelho, ativo, marca => {
     aparelho.marca = marca;
-    abrirSeletorAparelho('modelo', aparelho, ativo, modelo => {
-      item.modeloVendido = modelo;
-      renderCart();
-      continuar?.();
-    });
+    abrirSeletorAparelho('modelo', aparelho, ativo, aplicar);
   });
 }
 ACT.cartModelo = el => {
@@ -2362,7 +2371,9 @@ function prodModal(id, modelo, seminovo = false) {
     ${fld(traduzirTexto("Cor"), 'corVariacao', p.variacao?.cor, 'c3', 'maxlength="40"')}
     ${fld(traduzirTexto("Tamanho"), 'tamanhoVariacao', p.variacao?.tamanho, 'c3', 'maxlength="40"')}
     ${fld(traduzirTexto("Capacidade"), 'capacidadeVariacao', p.variacao?.capacidade, 'c3', 'maxlength="40"')}
-    ${seminovo ? '' : chk(traduzirTexto('Escolher modelo na venda (estoque compartilhado)'), 'modeloNaVenda', p.modeloNaVenda, 'c12')}
+    ${seminovo ? '' : chk(traduzirTexto('Escolher modelo na venda (estoque compartilhado)'), 'modeloNaVenda', p.modeloNaVenda, 'c12') +
+      area(traduzirTextoHtml('Modelos para venda (um por linha)'), 'modelosVenda', p.modelosVenda?.join('\n'), 'c12',
+        `maxlength="20200" placeholder="${traduzirTextoHtml('Deixe em branco para usar o catálogo geral.')}"`)}
     ${custosDoOperador() ? `${moneyFld(traduzirTexto("Custo unitário (R$) *"), 'custo', temCustoRegistrado(p) ? String(p.custo) : '', 'c3', 'required data-in="prodCalc"')}${fld('Markup %', 'markup', mk, 'c3', `inputmode="decimal" data-in="prodCalc" placeholder="${traduzirTextoHtml("ex.: 60")}" autocomplete="off" ${entradaPrivada()}`)}` : ''}${moneyFld(traduzirTexto("Preço de venda *"), 'preco', p.preco, 'c3', custosDoOperador() ? 'data-in="prodCalc"' : '')}
     ${custosDoOperador() ? `
     <div class="field c3"><label>${traduzirTextoHtml("Margem de lucro")}</label><div id="prod-margem" style="padding:9px 0;font-weight:600">${valorPrivado(p.preco ? fmtPct(pct(p.preco - p.custo, p.preco)) + ' · ' + brl(p.preco - p.custo) : '—')}</div></div>
@@ -2462,6 +2473,10 @@ FORMS.produto = async f => {
   const data = { foto: d.foto || '', nome: d.nome.trim(), categoria: d.categoria, marca: d.marca.trim(), barras, custo, custoInformado: true, preco, estoqueMin: parseInt(d.estoqueMin, 10) || 0, imei: d.imei, ativo: d.ativo, obs: d.obs, garantiaDias: String(d.garantiaDias).trim() === '' ? null : Math.max(0, parseInt(d.garantiaDias, 10) || 0) };
   data.modelo = d.modelo.trim().slice(0, 100);
   data.modeloNaVenda = d.modeloNaVenda === true;
+  data.modelosVenda = [...new Set((d.modelosVenda || '').split(/\r?\n/).map(m => m.trim()).filter(Boolean))];
+  if (data.modelosVenda.length > 200 || data.modelosVenda.some(m => m.length > 100)) {
+    return toast(traduzirTexto('Use até 200 modelos de até 100 caracteres cada.'), 'warn');
+  }
   data.variacao = { grupo: d.grupoVariacao.trim().slice(0, 80), cor: d.corVariacao.trim().slice(0, 40),
     tamanho: d.tamanhoVariacao.trim().slice(0, 40), capacidade: d.capacidadeVariacao.trim().slice(0, 40) };
   if (relatorio || ficha) {
@@ -2947,7 +2962,7 @@ function osCatalogoResultados() {
     return peso(a) - peso(b);
   });
   seletor.visiveis = encontrados.slice(0, seletor.limite);
-  const manual = texto && !encontrados.some(o => norm(o.nome) === q);
+  const manual = !seletor.listaDoProduto && texto && !encontrados.some(o => norm(o.nome) === q);
   $('#os-catalogo-itens').innerHTML = seletor.visiveis.map((o, i) => `<button type="button" class="pick os-catalogo-opcao" data-act="osCatalogoEscolher" data-i="${i}"><div><b>${esc(o.nome)}</b>${o.detalhe ? `<small>${esc(o.detalhe)}</small>` : ''}</div></button>`).join('') ||
     `<div class="empty">${q ? 'Nenhum resultado para esta busca.' : 'Ainda não há opções para este aparelho.'}</div>`;
   $('#os-catalogo-contagem').textContent = encontrados.length ? `Mostrando ${seletor.visiveis.length} de ${encontrados.length}` : '';
@@ -2970,9 +2985,12 @@ function osAbrirCatalogo(campo) {
   });
 }
 
-function abrirSeletorAparelho(campo, aparelho, ativo, aplicar, cadastrados) {
-  const seletor = osSeletor = { ativo, aplicar, opcoes: osDadosCatalogo(campo, aparelho, cadastrados), visiveis: [], limite: 60 };
-  const titulo = campo === 'marca' ? traduzirTextoHtml('Escolher marca') : traduzirTextoHtml('Escolher modelo') + ' · ' + esc(aparelho.marca);
+function abrirSeletorAparelho(campo, aparelho, ativo, aplicar, cadastrados, listaDoProduto) {
+  const opcoes = listaDoProduto ? listaDoProduto.map(nome => ({ nome, detalhe: '', busca: norm(nome) })) :
+    osDadosCatalogo(campo, aparelho, cadastrados);
+  const seletor = osSeletor = { ativo, aplicar, opcoes, listaDoProduto, visiveis: [], limite: 60 };
+  const titulo = campo === 'marca' ? traduzirTextoHtml('Escolher marca') : traduzirTextoHtml('Escolher modelo') +
+    (aparelho.marca ? ' · ' + esc(aparelho.marca) : '');
   const codigos = campo === 'modelo' && seletor.opcoes.some(o => o.detalhe);
   openModal({
     title: titulo, size: 'md',
@@ -2988,7 +3006,7 @@ function abrirSeletorAparelho(campo, aparelho, ativo, aplicar, cadastrados) {
 
 function osCatalogoAplicar(nome) {
   const seletor = osSeletor;
-  if (!seletor || !seletor.ativo() || !nome) return;
+  if (!seletor || !seletor.ativo() || !nome || (seletor.listaDoProduto && !seletor.listaDoProduto.includes(nome))) return;
   closeModal();
   seletor.aplicar(nome);
 }
