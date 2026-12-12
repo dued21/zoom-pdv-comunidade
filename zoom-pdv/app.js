@@ -1412,7 +1412,7 @@ function podeVenderQuantidade(p, qtd) {
 }
 const pdvUI = { busca: '', cat: 'Todas', carrinhoMovel: false, rolagemCatalogo: 0 };
 const lineTotal = i => i.preco * i.qtd - (i.desc || 0);
-const nomeItemVenda = i => i.nome + (i.brinde ? ' ' + traduzirTexto('(brinde)') : '');
+const nomeItemVenda = i => [i.nome, i.modeloVendido].filter(Boolean).join(' · ') + (i.brinde ? ' ' + traduzirTexto('(brinde)') : '');
 function cartTotals() {
   const subtotal = sum(pdv.itens, i => i.preco * i.qtd);
   const descItens = sum(pdv.itens, i => i.desc || 0);
@@ -1473,6 +1473,7 @@ function pdvCart() {
   ${pdv.trocaId ? `<div class="alert">Venda de substituição da troca nº ${pad(state.devolucoes.find(d => d.id === pdv.trocaId)?.vendaNum || 0, 6)}</div>` : ''}
   <div class="cart-lines">${pdv.itens.length ? pdv.itens.map(i => `<div class="cart-line${i.key === cartNovo ? ' novo' : ''}">
       <div class="cl-info">${i.prodId && prodById(i.prodId) ? fotoTag(prodById(i.prodId).foto, 'cart') : ''}<div><div class="cl-name" data-act="cartEdit" data-key="${i.key}" title="${traduzirTextoHtml("Editar item, desconto ou brinde")}">${esc(nomeItemVenda(i))}</div>
+      ${produtoExigeModelo(i) ? `<button type="button" class="btn sm" data-act="cartModelo" data-key="${i.key}">${traduzirTextoHtml(i.modeloVendido ? 'Alterar modelo' : 'Escolher modelo para venda')}</button>` : ''}
       <div class="cl-sub">${brl(i.preco)}${i.qtd > 1 ? ' × ' + i.qtd : ''}${i.desc ? ` · <span class="pos">−${brl(i.desc)}</span>` : ''}</div>
       ${i.imeiReq ? `<input class="imei ${i.imei ? '' : 'need'}" data-in="cartImei" data-key="${i.key}" placeholder="${traduzirTextoHtml("IMEI / nº de série")}" value="${esc(i.imei)}">
         ${unidadesDisponiveis(i.prodId, i).length ? `<button class="btn sm" data-act="cartEscolherSerie" data-key="${i.key}">Selecionar aparelho</button>` : ''}` : ''}</div></div>
@@ -1540,13 +1541,31 @@ function addToCart(p, qtd = 1) {
     cartNovo = pdv.itens.at(-1).key;
   }
   else {
-    const ex = pdv.itens.find(i => i.prodId === p.id && !i.imeiReq && !i.brinde && i.preco === p.preco && i.custo === p.custo && temCustoRegistrado(i) === temCustoRegistrado(p));
+    const ex = !p.modeloNaVenda && pdv.itens.find(i => i.prodId === p.id && !i.imeiReq && !i.brinde && !i.modeloVendido && i.preco === p.preco && i.custo === p.custo && temCustoRegistrado(i) === temCustoRegistrado(p));
     if (ex) { ex.qtd += qtd; cartNovo = ex.key; } else { const it = { key: uid(), prodId: p.id, nome: nomeProduto(p), qtd, preco: p.preco, custo: p.custo, custoInformado: p.custoInformado === true, desc: 0, imei: '' }; pdv.itens.push(it); cartNovo = it.key; }
   }
   renderCart(); return true;
 }
 ACT.addProd = el => { addToCart(prodById(+el.dataset.id)); };
 const cartItem = key => pdv.itens.find(i => i.key === key);
+const produtoExigeModelo = item => !!(item.prodId && prodById(item.prodId)?.modeloNaVenda);
+const linhaSemModelo = () => pdv.itens.find(i => produtoExigeModelo(i) && !i.modeloVendido?.trim());
+function escolherModeloVenda(item, continuar) {
+  const ativo = () => cartItem(item.key) === item && produtoExigeModelo(item);
+  const aparelho = { tipo: 'Celular', marca: '' };
+  abrirSeletorAparelho('marca', aparelho, ativo, marca => {
+    aparelho.marca = marca;
+    abrirSeletorAparelho('modelo', aparelho, ativo, modelo => {
+      item.modeloVendido = modelo;
+      renderCart();
+      continuar?.();
+    });
+  });
+}
+ACT.cartModelo = el => {
+  const item = cartItem(el.dataset.key);
+  if (item && produtoExigeModelo(item)) escolherModeloVenda(item);
+};
 function unidadesDisponiveis(prodId, linha) {
   const usados = new Set(pdv.itens.filter(i => i !== linha).map(i => (i.imei || '').trim().toUpperCase()));
   return (state.unidadesSeriais || []).filter(u => u.prodId === prodId && u.status === 'em estoque' &&
@@ -1826,6 +1845,8 @@ ACT.finalizar = async () => {
       return toast('Confira o estoque disponível de ' + (p?.nome || 'um produto que foi removido') + '.', 'warn');
     }
   }
+  const semModelo = linhaSemModelo();
+  if (semModelo) return escolherModeloVenda(semModelo, ACT.finalizar);
   if (!await autorizarCarrinho()) return;
   pay = { lista: [], forma: 'dinheiro', txt: null, parc: 1, pix: {}, fiadoParcelas: 1, fiadoVencimento: addDays(dayKey(), 30) };
   openModal({ title: traduzirTexto("Pagamento"), size: 'md', html: `<div class="modal-b" id="pay-body"></div><div class="modal-f"><button class="btn" data-act="closeModal">${traduzirTextoHtml("Voltar")}</button><button class="btn primary lg" id="pay-ok" data-act="concluirVenda" disabled>${traduzirTextoHtml("Concluir venda")}</button></div>`, onOpen: renderPay });
@@ -1933,6 +1954,7 @@ ACT.payCliente = () => clienteSelectModal(id => { pdv.clienteId = id; renderCart
 CH.noop = () => { };
 ACT.concluirVenda = () => concluirVenda();
 async function concluirVenda() {
+  if (linhaSemModelo()) return toast(traduzirTexto('Escolha o modelo antes de concluir a venda.'), 'warn');
   const t = cartTotals(); const pago = sum(pay.lista, p => p.valor);
   if (pago < t.total) return;
   if (sincronizacaoBloqueada()) return toast(traduzirTexto('Confira a pendência em Sincronização antes de registrar outra venda.'), 'warn');
@@ -1978,7 +2000,8 @@ async function concluirVenda() {
       return { prodId: i.prodId, nome: i.nome, qtd: i.qtd, preco: i.preco,
         custo: provisao ? (custoTotal === null ? 0 : Math.round(custoTotal / i.qtd)) : i.custo || 0,
         custoInformado: provisao ? custoTotal !== null : i.custoInformado === true,
-        custoTotal, desc: i.desc || 0, imei: i.imei || '', garantiaDias, ...(i.brinde && { brinde: true }) };
+        custoTotal, desc: i.desc || 0, imei: i.imei || '', garantiaDias,
+        ...(i.modeloVendido && { modeloVendido: i.modeloVendido }), ...(i.brinde && { brinde: true }) };
     }),
     subtotal: t.subtotal, descItens: t.descItens, desconto: t.desconto, total: t.total,
     pagamentos: pay.lista.map(p => ({ ...p })), troco: pago - t.total,
@@ -2339,6 +2362,7 @@ function prodModal(id, modelo, seminovo = false) {
     ${fld(traduzirTexto("Cor"), 'corVariacao', p.variacao?.cor, 'c3', 'maxlength="40"')}
     ${fld(traduzirTexto("Tamanho"), 'tamanhoVariacao', p.variacao?.tamanho, 'c3', 'maxlength="40"')}
     ${fld(traduzirTexto("Capacidade"), 'capacidadeVariacao', p.variacao?.capacidade, 'c3', 'maxlength="40"')}
+    ${seminovo ? '' : chk(traduzirTexto('Escolher modelo na venda (estoque compartilhado)'), 'modeloNaVenda', p.modeloNaVenda, 'c12')}
     ${custosDoOperador() ? `${moneyFld(traduzirTexto("Custo unitário (R$) *"), 'custo', temCustoRegistrado(p) ? String(p.custo) : '', 'c3', 'required data-in="prodCalc"')}${fld('Markup %', 'markup', mk, 'c3', `inputmode="decimal" data-in="prodCalc" placeholder="${traduzirTextoHtml("ex.: 60")}" autocomplete="off" ${entradaPrivada()}`)}` : ''}${moneyFld(traduzirTexto("Preço de venda *"), 'preco', p.preco, 'c3', custosDoOperador() ? 'data-in="prodCalc"' : '')}
     ${custosDoOperador() ? `
     <div class="field c3"><label>${traduzirTextoHtml("Margem de lucro")}</label><div id="prod-margem" style="padding:9px 0;font-weight:600">${valorPrivado(p.preco ? fmtPct(pct(p.preco - p.custo, p.preco)) + ' · ' + brl(p.preco - p.custo) : '—')}</div></div>
@@ -2437,6 +2461,7 @@ FORMS.produto = async f => {
   if (!id && !relatorio && !ficha && estoqueInicial && !await prepararAutorizacao({ tipo: 'estoque', ref: idProposto + '/' + estoqueInicial, valor: estoqueInicial })) return;
   const data = { foto: d.foto || '', nome: d.nome.trim(), categoria: d.categoria, marca: d.marca.trim(), barras, custo, custoInformado: true, preco, estoqueMin: parseInt(d.estoqueMin, 10) || 0, imei: d.imei, ativo: d.ativo, obs: d.obs, garantiaDias: String(d.garantiaDias).trim() === '' ? null : Math.max(0, parseInt(d.garantiaDias, 10) || 0) };
   data.modelo = d.modelo.trim().slice(0, 100);
+  data.modeloNaVenda = d.modeloNaVenda === true;
   data.variacao = { grupo: d.grupoVariacao.trim().slice(0, 80), cor: d.corVariacao.trim().slice(0, 40),
     tamanho: d.tamanhoVariacao.trim().slice(0, 40), capacidade: d.capacidadeVariacao.trim().slice(0, 40) };
   if (relatorio || ficha) {
