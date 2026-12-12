@@ -380,6 +380,8 @@ function atualizarPainelSincronizacao() {
     outroBanco: 'O banco é diferente. Volte ao servidor original.',
     erro: 'O servidor recusou os dados. Confira a operação antes de tentar novamente.' })[srv.status] ||
     (srv.enviando ? 'Enviando alterações.' : 'Servidor conectado.');
+  const remoto = $('#sync-remoto');
+  if (remoto) remoto.textContent = (srv.local ? (isAdmin() ? situacaoWindows() + (contatoWindows ? ' · ' + fmtDT(new Date(contatoWindows).toISOString()) : '') + ' · ' : '') : traduzirTexto('Servidor da loja') + ' · ') + traduzirTexto('Revisão') + ' ' + (srv.rev ?? '—');
   const estado = $('#sync-conexao');
   estado.textContent = status + (srv.cacheOk ? '' : ' Falha no armazenamento local. Mantenha esta tela aberta.');
   const offline = $('#sync-offline');
@@ -397,6 +399,8 @@ function atualizarPainelSincronizacao() {
 }
 ACT.syncPainel = () => openModal({ title: traduzirTexto("Sincronização deste dispositivo"), size: 'lg', html: `<div class="modal-b">
   <p id="sync-conexao" role="status"></p>
+  <p id="sync-remoto" class="muted"></p>
+  ${srv.local && isAdmin() ? `<p class="muted small">${traduzirTextoHtml("Ativo indica contato nos últimos 30 segundos. Confira a revisão nos dois computadores para comparar os dados.")}</p>` : ''}
   <div class="sect"><h3>${traduzirTextoHtml('Vender offline')}</h3><p id="sync-offline"></p>
     <p class="muted small">${traduzirTextoHtml('Entre e abra o caixa com o servidor ligado. Se a conexão cair, use esta mesma aba para guardar vendas em dinheiro ou cartão. O envio é automático quando o servidor volta.')}</p></div>
   ${isAdmin() ? `<div class="sect"><h3>${traduzirTextoHtml('Backup no Google Drive')}</h3>
@@ -453,6 +457,11 @@ FORMS.aprovarOperacao = async f => {
 const PERFIS_OPERACAO = [['vendedor', 'Vendedor'], ['tecnico', 'Técnico'], ['estoque', 'Estoque']];
 ACT.permissoesAbrir = () => {
   if (!isAdmin()) return;
+  const inicial = state.users.find(u => u.ativo !== false && u.papel === 'admin' && u.pin === '1234');
+  if (!controleAtivo() && inicial) {
+    toast(traduzirTexto("Troque o PIN inicial e abra Permissões por função novamente."), 'warn');
+    return ACT.userModal({ dataset: { id: inicial.id } });
+  }
   const config = state.config.controleOperadores || {};
   openModal({ title: traduzirTexto("Permissões por função"), size: 'lg', html: `<form data-form="politicaOperadores"><div class="modal-b">
     <label class="chk"><input type="checkbox" name="ativo" ${config.ativo ? 'checked' : ''}> ${traduzirTextoHtml("Exigir autorização de operador no servidor")}</label>

@@ -638,6 +638,22 @@ function srvRefresh() {
   const c2 = $('#content'); if (c2) c2.scrollTop = st;
   if (foco && $('#pdv-busca')) $('#pdv-busca').focus();
 }
+let contatoWindows = null, consultaRemota = 0;
+async function verificarComputadores() {
+  if (!srv.local || !isAdmin() || document.hidden || Date.now() - consultaRemota < 10000) return;
+  consultaRemota = Date.now();
+  try {
+    const r = await api('/api/info', { signal: AbortSignal.timeout(5000) });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const pcs = (await r.json()).aparelhos.filter(a => a.tipo === 'Windows' && a.via !== 'pc');
+    contatoWindows = pcs.length ? Date.now() - Math.min(...pcs.map(a => a.haSeg)) * 1000 : 0;
+  } catch { contatoWindows = null; }
+  updateSaveInd();
+}
+function situacaoWindows() {
+  if (contatoWindows === null) return traduzirTexto("Windows remoto sem confirmação");
+  return traduzirTexto(contatoWindows && Date.now() - contatoWindows <= 30000 ? "Windows remoto ativo" : "Sem Windows remoto ativo");
+}
 async function srvPoll() {
   if (srv.trocandoSessao || !srv.on || srv.enviando || srv.consultando || saveTimer || ['negado', 'outroBanco', 'erro'].includes(srv.status)) return;
   if (srv.renderPendente && podeRedesenhar()) srvRefresh();
@@ -649,6 +665,7 @@ async function srvPoll() {
   srv.consultando = true;
   try {
     const r = await srvLer(true);
+    if (r.ok || r.status === 304) verificarComputadores();
     if (r.status === 401 || r.status === 403) { srv.status = 'negado'; return; }
     if (r.status !== 304 && !r.ok) throw new Error('HTTP ' + r.status);
     const j = r.status === 304 ? null : await r.json();
@@ -1165,7 +1182,7 @@ function updateSaveInd() {
     }
     if (!srv.cacheOk && srv.pendente) { el.innerHTML = ("<span class=\"pill warn\">" + traduzirTextoHtml("Falha no armazenamento local. Mantenha esta tela aberta.") + "</span>"); return; }
     if (srv.status === 'offline') { el.innerHTML = `<span class="pill warn" title="${traduzirTextoHtml("O Zoom PDV tenta reconectar automaticamente.")}">${srv.local ? 'Servidor indisponível' : 'Sem conexão com o PC'}${srv.pendente ? ' · alterações guardadas neste navegador' : ''}</span>`; return; }
-    el.innerHTML = `<span class="saved ${saveStatus}">${saveStatus === 'salvando' ? 'Salvando…' : srv.local ? '✓ Salvo no PC' : '✓ Sincronizado'}</span>`; return;
+    el.innerHTML = `<span class="saved ${saveStatus}">${saveStatus === 'salvando' ? 'Salvando…' : srv.enviando || srv.pendente ? traduzirTexto("Sincronizando…") : srv.local ? isAdmin() ? '✓ PC · ' + situacaoWindows() : '✓ Salvo no PC' : '✓ Sincronizado'}</span>`; return;
   }
   if (fileHandle && filePerm !== 'granted') { el.innerHTML = `<button class="pill warn" data-act="reativarArquivo">${traduzirTextoHtml("Clique para reativar o arquivo de dados")}</button>`; return; }
   el.innerHTML = `<span class="saved ${saveStatus}">${saveStatus === 'salvando' ? 'Salvando…' : '✓ Salvo'}${fileHandle ? ' no PC + arquivo' : ''}</span>`;
@@ -2642,6 +2659,69 @@ CH.importCSV = async el => {
 };
 
 // ===================== ESTOQUE =====================
+function movimentosModelos() {
+  const totais = new Map(), vendas = new Map();
+  function somar(i, qtd) {
+    if (!i?.modeloVendido) return;
+    const chave = JSON.stringify([i.prodId, i.modeloVendido]);
+    totais.set(chave, (totais.get(chave) || 0) + qtd);
+  }
+  for (const v of state.vendas) {
+    if (v.status !== 'ok') continue;
+    vendas.set(v.id, v);
+    for (const i of v.itens) somar(i, i.qtd);
+  }
+  for (const d of state.devolucoes) {
+    const v = vendas.get(d.vendaId);
+    if (v) for (const i of d.itens) if (i.repor) somar(v.itens[i.indice], -i.qtd);
+  }
+  return (p, modelo) => totais.get(JSON.stringify([p.id, modelo])) || 0;
+}
+function saldosModelos(p, movimentos) {
+  return p.modelosVenda.map((modelo, indice) => {
+    const registro = p.contagensModelo?.find(r => r.modelo === modelo);
+    const saidas = movimentos(p, modelo);
+    const saldo = registro ? registro.quantidade + registro.saidas - saidas : null;
+    return { modelo, indice, saidas, saldo, minimo: registro?.minimo ?? 1 };
+  });
+}
+function painelModelos(movimentos) {
+  const grupos = state.produtos.filter(p => p.ativo && p.modeloNaVenda && p.modelosVenda?.length).map(p => {
+    const linhas = saldosModelos(p, movimentos);
+    const alertas = linhas.filter(l => l.saldo !== null && l.saldo <= l.minimo);
+    const semContagem = linhas.filter(l => l.saldo === null).length;
+    const divergente = sum(linhas, l => Math.max(0, l.saldo)) > p.estoque || linhas.some(l => l.saldo < 0);
+    return `<details class="card mt" ${alertas.length ? 'open' : ''}><summary class="click"><b>${esc(nomeProduto(p))}</b> · ${p.estoque} un. · ${traduzirTextoHtml("Repor")} (${alertas.length}) · ${traduzirTextoHtml("Sem contagem")} (${semContagem})</summary>
+      ${divergente ? `<p class="neg">${traduzirTextoHtml("Confira os saldos por modelo e o estoque geral.")}</p>` : ''}
+      <div class="tbl-wrap"><table class="t"><thead><tr>${['Modelo','Saídas','Saldo estimado','Mínimo','Situação',''].map(t => `<th>${t ? traduzirTextoHtml(t) : ''}</th>`).join('')}</tr></thead><tbody>
+      ${[...alertas,...linhas.filter(l => !alertas.includes(l))].map(l => `<tr><td>${esc(l.modelo)}</td><td>${l.saidas}</td><td>${l.saldo ?? '—'}</td><td>${l.saldo === null ? '—' : l.minimo}</td>
+      <td>${l.saldo === null ? traduzirTextoHtml("Sem contagem") : l.saldo <= l.minimo ? `<span class="pill warn">${traduzirTextoHtml("Repor")}</span>` : 'OK'}</td>
+      <td>${isAdmin() ? `<button class="btn sm" data-act="contarModelo" data-id="${p.id}" data-indice="${l.indice}">${traduzirTextoHtml("Contar")}</button>` : ''}</td></tr>`).join('')}</tbody></table></div></details>`;
+  });
+  return `<p class="muted">${traduzirTextoHtml("Conte um modelo por vez. Vendas e devoluções com reposição atualizam a estimativa. Após entradas ou ajustes, reconte os modelos afetados. A contagem não altera o estoque geral.")}</p>` + (grupos.join('') || traduzirTextoHtml("Nenhum produto com lista de modelos."));
+}
+ACT.contarModelo = el => {
+  const p = prodById(+el.dataset.id);
+  if (!isAdmin() || !p?.modelosVenda) return;
+  const l = saldosModelos(p, movimentosModelos())[+el.dataset.indice];
+  if (!l) return;
+  openModal({ title: traduzirTexto("Contar"), size: 'sm', html: `<form data-form="contagemModelo" data-id="${p.id}" data-indice="${l.indice}" data-modelo="${esc(l.modelo)}"><div class="modal-b">
+    <p>${esc(nomeProduto(p))} · ${esc(l.modelo)}</p>
+    ${fld(traduzirTexto("Quantidade contada"),'quantidade','','c12','required type="number" min="0" step="1"')}
+    ${fld(traduzirTexto("Mínimo"),'minimo',l.minimo,'c12','required type="number" min="0" step="1"')}
+    </div>${foot(traduzirTexto("Salvar"))}</form>` });
+};
+FORMS.contagemModelo = f => {
+  const p = prodById(+f.dataset.id), modelo = f.dataset.modelo;
+  if (!isAdmin() || !modelo || p?.modelosVenda?.[+f.dataset.indice] !== modelo) return;
+  const quantidade = f.elements.quantidade.valueAsNumber, minimo = f.elements.minimo.valueAsNumber;
+  const movimentos = movimentosModelos();
+  const outras = sum(saldosModelos(p, movimentos), l => l.modelo === modelo ? 0 : Math.max(0, l.saldo));
+  if (![quantidade,minimo].every(n => Number.isSafeInteger(n) && n >= 0) || (quantidade && quantidade + outras > p.estoque))
+    return toast(traduzirTexto("Confira os saldos por modelo e o estoque geral."), 'warn');
+  p.contagensModelo = [...(p.contagensModelo || []).filter(r => r.modelo !== modelo), { modelo, quantidade, minimo, saidas: movimentos(p, modelo) }];
+  save({ evento: 'Contagem por modelo' }); closeModal(); render();
+};
 const estUI = { tab: 'mov', busca: '', tipo: 'todos' };
 function movTable(movs, showProd = true) {
   if (!movs.length) return ("<div class=\"empty\">" + traduzirTextoHtml("Nenhuma movimentação.") + "</div>");
@@ -2654,9 +2734,13 @@ function estMovFiltrados() {
 }
 VIEWS.estoque = {
   title: 'Estoque', render() {
-    const tabs = [['mov', 'Movimentações'], ['repor', 'Reposição'], ['valor', 'Valor em estoque']];
+    const movimentos = estUI.tab === 'modelos' || state.produtos.some(p => p.contagensModelo?.length) ? movimentosModelos() : null;
+    const alertas = movimentos ? sum(state.produtos.filter(p => p.ativo && p.modeloNaVenda && p.modelosVenda?.length && p.contagensModelo?.length),
+      p => saldosModelos(p, movimentos).filter(l => l.saldo !== null && l.saldo <= l.minimo).length) : 0;
+    const tabs = [['mov', 'Movimentações'], ['repor', 'Reposição'], ['modelos', traduzirTexto('Por modelo') + (alertas ? ' (' + alertas + ')' : '')], ['valor', 'Valor em estoque']];
     let body = '';
-    if (estUI.tab === 'mov') {
+    if (estUI.tab === 'modelos') body = painelModelos(movimentos);
+    else if (estUI.tab === 'mov') {
       body = `<div class="toolbar"><input class="search" data-in="estBusca" placeholder="${traduzirTextoHtml("Filtrar por produto")}" value="${esc(estUI.busca)}"><select data-ch="estTipo"><option value="todos">${traduzirTextoHtml("Todos os tipos")}</option>${Object.entries(MOV_TIPO).map(([k, v]) => `<option value="${k}" ${estUI.tipo === k ? 'selected' : ''}>${v}</option>`).join('')}</select><div class="sp"></div><button class="btn primary" data-act="entradaModal">${traduzirTextoHtml("Entrada de mercadoria")}</button></div><div class="card" id="est-mov">${movTable(estMovFiltrados())}</div>`;
     } else if (estUI.tab === 'repor') {
       const list = state.produtos.filter(p => p.ativo && p.estoque <= p.estoqueMin).sort((a, b) => a.categoria.localeCompare(b.categoria) || a.nome.localeCompare(b.nome));
@@ -4645,7 +4729,9 @@ VIEWS.relatorios = {
   title: 'Relatórios', admin: true, render() {
     const [de, ate] = periodoRange(relUI.periodo); const r = relatorio(de, ate);
     const P = [['hoje', 'Hoje'], ['ontem', 'Ontem'], ['7d', '7 dias'], ['30d', '30 dias'], ['mes', 'Este mês'], ['mesAnt', 'Mês passado'], ['ano', 'Este ano'], ['custom', 'Personalizado']];
-    const saldos = state.produtos.filter(p => p.ativo && p.estoque > 0).map(p => custoEstoque.saldo(p).total);
+    const emEstoque = state.produtos.filter(p => p.ativo && p.estoque > 0);
+    const vendaPotencial = sum(emEstoque, p => p.estoque * p.preco);
+    const saldos = emEstoque.map(p => custoEstoque.saldo(p).total);
     const custoAtual = sum(saldos, total => total ?? 0);
     const tituloCusto = saldos.includes(null) ? traduzirTexto("Custo parcial do estoque atual") : traduzirTexto("Custo do estoque atual");
     const topQ = Object.values(r.prod).sort((a, b) => b.q - a.q).slice(0, 10);
@@ -4653,8 +4739,14 @@ VIEWS.relatorios = {
     return `<div class="toolbar"><div class="tabs">${P.map(([k, l]) => `<button class="tab ${relUI.periodo === k ? 'on' : ''}" data-act="relPer" data-p="${k}">${l}</button>`).join('')}</div>
       ${relUI.periodo === 'custom' ? `<input type="date" value="${de}" data-ch="relDe"><span class="muted">${traduzirTextoHtml("até")}</span><input type="date" value="${ate}" data-ch="relAte">` : `<span class="muted">${fmtKey(de)}${de !== ate ? ' a ' + fmtKey(ate) : ''}</span>`}
       <div class="sp"></div><button class="btn" data-act="relComparar">${traduzirTextoHtml("Comparar períodos")}</button><button class="btn" data-act="relIdadeEstoque">${traduzirTextoHtml("Idade do estoque")}</button><button class="btn" data-act="auditoriaLoja">${traduzirTextoHtml("Histórico de alterações")}</button><button class="btn" data-act="relCSV">${traduzirTextoHtml("Exportar CSV")}</button><button class="btn" data-act="relPrint">${traduzirTextoHtml("Imprimir relatório")}</button></div>
-    <div class="grid g4">${kpi(traduzirTexto("Faturamento"), brl(r.m.fat), `${r.m.n} vendas · ticket ${brl(r.m.ticket)}`, 'dark')}${kpi(traduzirTexto("Lucro bruto"), valorPrivado(brl(r.m.lucro)), valorPrivado('Margem ' + fmtPct(r.m.margem)))}${kpi(traduzirTexto("Despesas pagas"), brl(r.despTot))}${kpi(r.vendasTaxaPendente || Object.values(r.prod).some(p => p.semCusto) ? 'Resultado parcial' : 'Resultado após despesas e taxas', valorPrivado(brl(r.lucroLiq)), valorPrivado('Taxas das vendas ' + brl(r.taxasRateadas)))}</div>
-    <div class="grid g4 mt">${kpi(tituloCusto, valorPrivado(brl(custoAtual)), traduzirTexto("Custo das vendas no período") + " · " + valorPrivado(brl(r.m.custo)))}${kpi(traduzirTexto("Descontos concedidos"), brl(r.descontos))}${kpi(traduzirTexto("Receita de serviços"), brl(r.servicos), `${r.osAb} OS abertas · ${r.osEnt} entregues`)}${kpi(traduzirTexto("Vendas canceladas"), r.canc.length, brl(sum(r.canc, v => v.total)))}</div>
+    <div class="grid g4 mt">
+      ${kpi(tituloCusto, valorPrivado(brl(custoAtual)), traduzirTexto("Capital investido"))}
+      ${kpi(traduzirTexto("Valor de venda"), brl(vendaPotencial), traduzirTexto("Estoque atual"))}
+      ${kpi(traduzirTexto("Lucro potencial"), valorPrivado(saldos.includes(null) ? traduzirTexto("A confirmar") : brl(vendaPotencial - custoAtual)), traduzirTexto("Antes de taxas e despesas"))}
+      ${kpi(traduzirTexto("Unidades em estoque"), sum(emEstoque, p => p.estoque))}
+    </div>
+    <div class="grid g4 mt">${kpi(traduzirTexto("Faturamento"), brl(r.m.fat), `${r.m.n} vendas · ticket ${brl(r.m.ticket)}`, 'dark')}${kpi(traduzirTexto("Lucro bruto"), valorPrivado(brl(r.m.lucro)), valorPrivado('Margem ' + fmtPct(r.m.margem)))}${kpi(traduzirTexto("Despesas pagas"), brl(r.despTot))}${kpi(r.vendasTaxaPendente || Object.values(r.prod).some(p => p.semCusto) ? 'Resultado parcial' : 'Resultado após despesas e taxas', valorPrivado(brl(r.lucroLiq)), valorPrivado('Taxas das vendas ' + brl(r.taxasRateadas)))}</div>
+    <div class="grid g4 mt">${kpi(traduzirTexto("Custo das vendas no período"), valorPrivado(brl(r.m.custo)))}${kpi(traduzirTexto("Descontos concedidos"), brl(r.descontos))}${kpi(traduzirTexto("Receita de serviços"), brl(r.servicos), `${r.osAb} OS abertas · ${r.osEnt} entregues`)}${kpi(traduzirTexto("Vendas canceladas"), r.canc.length, brl(sum(r.canc, v => v.total)))}</div>
     <section class="card mt"><div class="card-h"><h3>${traduzirTextoHtml("Resultado por produto")}</h3></div>
     ${r.vendasTaxaPendente ? `<p class="muted small">${r.vendasTaxaPendente} venda(s) com conciliação pendente ou divergente no período.</p>` : ''}
     <p class="muted small">${traduzirTextoHtml("As taxas conciliadas são rateadas pelo valor capturado em cada meio de pagamento.")}</p>${relProdutosTabela(r.prod)}</section>
@@ -4710,6 +4802,7 @@ VIEWS.config = {
       <div class="card"><h3>${traduzirTextoHtml("Usuários")}</h3><p class="muted">${traduzirTextoHtml("Cada operador entra com seu PIN.")}</p>
         ${state.users.map(u => `<div class="list-item"><span class="avatar">${esc(initials(u.nome))}</span><div class="grow">${esc(u.nome)} ${u.ativo === false ? badge('inativo') : ''}<small>${nomePerfil(u.papel)}${u.id === user.id ? ' · você' : ''}</small></div><button class="btn sm" data-act="userModal" data-id="${u.id}">${traduzirTextoHtml("Editar")}</button></div>`).join('')}
         <button class="btn sm ghost mt" data-act="userModal">${traduzirTextoHtml("+ Adicionar usuário")}</button>
+        ${srv.on && !controleAtivo() ? `<p class="muted">${traduzirTextoHtml("Permissões desligadas. Troque o PIN inicial e ative o controle por função.")}</p>` : ''}
         ${srv.on ? ("<button class=\"btn sm mt\" data-act=\"permissoesAbrir\">" + traduzirTextoHtml("Permissões por função") + "</button>") : ''}</div>
       ${srv.on && srv.local ? ("<div class=\"card mt\" id=\"cfg-protecao\"><h3>" + traduzirTextoHtml("Segurança dos dados") + "</h3><p class=\"muted\">" + traduzirTextoHtml("Carregando…") + "</p></div>") : ''}
       <form class="card mt" id="cfg-pix" data-form="pix"><h3>Pix</h3><p class="muted">${traduzirTextoHtml("Com a chave cadastrada, a tela de pagamento mostra um QR code com o valor da venda. O dinheiro cai direto na sua conta, sem taxa e sem precisar de internet no PDV.")}</p>
@@ -4890,6 +4983,7 @@ ACT.userModal = el => {
   const id = el.dataset.id ? +el.dataset.id : null; const u = id ? userById(id) : { papel: 'vendedor', ativo: true };
   openModal({ title: id ? 'Editar usuário' : 'Novo usuário', size: 'sm', html: `<form data-form="usuario" data-id="${id || ''}"><div class="modal-b"><div class="form-grid">
     ${fld(traduzirTexto("Nome *"), 'nome', u.nome, 'c12', 'required autofocus')}${fld(id ? 'Novo PIN (deixe vazio para manter)' : 'PIN (4 a 8 números) *', 'pin', '', 'c12', 'type="password" inputmode="numeric" maxlength="8" autocomplete="new-password"')}
+    ${u.papel === 'admin' && u.pin === '1234' ? fld(traduzirTexto("Confirmar novo PIN"), 'confirmarPin', '', 'c12', 'type="password" inputmode="numeric" maxlength="8" autocomplete="new-password"') : ''}
     ${sel(traduzirTexto("Perfil"), 'papel', [['vendedor', 'Vendedor'], ['tecnico', 'Técnico'], ['estoque', 'Estoque'], ['admin', 'Administrador']], u.papel, 'c12')}${chk(traduzirTexto("Ativo"), 'ativo', u.ativo !== false)}
   </div></div>${foot(traduzirTexto("Salvar"), id && id !== user.id ? `<button type="button" class="btn link-danger" data-act="userDel" data-id="${id}">${traduzirTextoHtml("Excluir")}</button>` : '')}</form>` });
 };
@@ -4897,6 +4991,9 @@ FORMS.usuario = async f => {
   const d = formData(f); const id = +f.dataset.id || null;
   if (!d.nome.trim()) return toast(traduzirTexto("Informe o nome"), 'warn');
   if ((!id || d.pin) && !/^\d{4,8}$/.test(d.pin)) return toast(traduzirTexto("O PIN deve ter de 4 a 8 números"), 'warn');
+  if (f.elements.confirmarPin && d.pin !== d.confirmarPin) return toast(traduzirTexto("Os PINs não coincidem."), 'warn');
+  delete d.confirmarPin;
+  if (d.papel === 'admin' && d.pin === '1234') return toast(traduzirTexto("Escolha um PIN diferente do inicial."), 'warn');
   const outrosAdmins = state.users.filter(u => u.id !== id && u.papel === 'admin' && u.ativo !== false).length;
   if (!outrosAdmins && (d.papel !== 'admin' || !d.ativo)) return toast(traduzirTexto("É preciso ter pelo menos um administrador ativo"), 'bad');
   if (controleAtivo()) {
