@@ -2,6 +2,8 @@
 
 **Caixa, estoque e assistência técnica em um só aplicativo.**
 
+[Películas Compatíveis · instalação, consulta, importação e relatórios](docs/peliculas.md)
+
 O Zoom PDV Comunidade é gratuito, em português e de código aberto. Foi feito para pequenas lojas e oficinas que precisam registrar vendas, acompanhar o estoque e organizar reparos. As tarefas do caixa funcionam sem internet, com os dados salvos no computador em SQLite.
 
 [![Baixar para Windows x64](https://img.shields.io/badge/Baixar_para_Windows-x64-0677E8?style=for-the-badge)](https://github.com/dued21/zoom-pdv-comunidade/releases/latest)

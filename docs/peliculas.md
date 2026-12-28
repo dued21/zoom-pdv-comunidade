@@ -1,0 +1,40 @@
+# Películas Compatíveis · Zoom PDV Comunidade 1.3.0
+
+## Instalar
+
+1. Confirme a edição Comunidade. Faça um backup completo pelo PDV e guarde os anexos. Encerre o aplicativo pela bandeja e execute o instalador Windows x64. Não aponte uma instalação de testes para a pasta de produção.
+2. Para executar pelo código em Windows ou Linux, use Node.js 22.13 ou superior com SQLite, rode `npm start` na raiz e abra http://127.0.0.1:5270/. A variável `ZOOM_DADOS` define a pasta de dados.
+3. Entre como administrador. Em **Películas Compatíveis → Importar**, selecione juntos os três arquivos originais. O catálogo é particular e fica fora do código e do instalador.
+
+## Conferir antes de cadastrar
+
+O importador aceita o layout Zoom dos arquivos `Zoom_Peliculas_Modelos.pdf` (ReportLab ASCII85/Flate), `Zoom_Peliculas_PDV.csv` (UTF-8 separado por ponto e vírgula) e `Zoom_Relacoes.zip` (um arquivo relacoes.csv). Não converta o PDF nem altere os títulos das colunas. A prévia cruza os códigos ZP do PDF com o CSV e valida destinos e duplicatas do ZIP. Confira contagens, páginas e referências. Uma nova prévia no mesmo servidor substitui a anterior.
+
+- **Importar somente a base** atualiza as sugestões sem criar mercadorias. Para aproveitar um produto existente, edite-o, abra **Película de tela**, informe o tipo, a referência ZP, a localização e o modelo principal, e salve.
+- **Cadastrar selecionados** atualiza a base e cria apenas as linhas marcadas. Filtre por modelo ou código e informe o tipo do lote quando ele não vier identificado. SKUs, referências, códigos de barras já usados e nomes coincidentes são preservados. As quantidades nunca se somam por reimportação.
+- Os cadastros importados começam inativos, sem saldo e com custo pendente. O importador não lança valores financeiros. Confira nome, marca, código de barras, observações, custo unitário, preço ou preço na venda, estoque mínimo e localização. Registre a entrada física no estoque e ative após a conferência.
+- Use **+ Nova película** para itens avulsos e outras variantes. Cada tipo tem cadastro e código próprios. É possível digitar um tipo personalizado. Uma referência pode orientar tipos diferentes quando a base não restringir o tipo. Nunca crie outro saldo apenas para adicionar um aparelho compatível.
+
+## Balcão e testes
+
+Pesquise o modelo em **Consultar** ou **Vender**. Experimente IP15, IP 13 PM, RN13, RM NOTE 13, G22, A15 ou PC F3. Especifique 4G, 5G, Pro, Plus, Ultra ou Pro Max conforme o aparelho. As siglas são normalizadas e a correspondência de compatibilidade exige a versão exata. A leitura de um código de barras tem prioridade no caixa.
+
+Confira o estoque disponível, o tipo e a gaveta. Verde identifica original ou confirmação, amarelo indica teste pendente ou ressalva, vermelho indica rejeição e cinza indica falta de informação. A lista de referências é apenas para consulta. Use **Adicionar ao carrinho** no produto físico disponível com caixa aberto. Qualquer aparelho que use aquele item reduz o mesmo saldo ao concluir a venda.
+
+Abra **Compatibilidades**, informe o aparelho e registre o resultado. **Adicionar compatibilidade** inclui uma indicação pendente. **Serviu perfeitamente**, **Serviu com ressalvas** e **Não serviu** registram a avaliação. Descreva problemas com sensor ou borda na observação. **Remover compatibilidade** suprime a sugestão inclusive após nova importação. Para reativar, avalie novamente. O histórico reúne cadastros, testes e movimentos.
+
+A última decisão local prevalece para aquele produto, tipo e aparelho, inclusive sobre o modelo principal. Uma relação A → B não cria B → A nem relações com terceiros. Trocar o tipo de um cadastro muda a chave dos testes. Para um novo item físico prefira outro SKU.
+
+## Relatórios
+
+Em **Relatórios**, escolha uma das sete consultas e exporte a tabela atual em PDF, CSV ou Excel (.xlsx). As vendas líquidas descontam devoluções. A procura agrupa consultas por modelo, inclusive sem venda, e ignora repetições imediatas. Sem estoque inclui inativos. A reposição considera ativos no mínimo ou abaixo dele e sugere atingir o dobro do mínimo, com pelo menos uma unidade. Cobertura separa originais e confirmadas de opções a testar. Confirmadas e rejeitadas mostram a decisão vigente.
+
+## Continuidade e reversão
+
+A importação exige o servidor local SQLite disponível. Depois de carregar a base, a consulta usa o índice em memória e tenta guardar uma cópia no IndexedDB do navegador. Sem servidor, aplicam-se os limites do modo offline do caixa. Após trocar de navegador ou restaurar apenas o estado JSON pode ser necessário reimportar a base.
+
+Antes de uma importação que altera o banco, o servidor cria `antes-peliculas-*.db` na pasta de backups. A transação substitui o catálogo e grava os produtos selecionados em conjunto. Preserve uma cópia completa com anexos. Valide a restauração numa pasta separada antes de substituir qualquer banco. Restaurar uma cópia antiga perde os movimentos posteriores se não houver reconciliação.
+
+Para recuar o esquema usando o código do projeto, encerre o PDV e rode `node installer/ReverterPeliculas.cjs origem.db copia-anterior.db`. O destino precisa ser novo. A ferramenta abre a origem somente para leitura, cria uma cópia, remove o catálogo, seus índices, a visão de variantes e a chave de versão nessa cópia e verifica a integridade SQLite. Produtos, históricos, decisões, vendas e movimentações são preservados. Uma versão antiga pode ignorar campos novos. Valide a cópia com a versão de destino antes de usar. Para reconstruir o catálogo na 1.3.0, importe somente a base.
+
+Rode `npm test` para validar o código com dados fictícios. Para conferir o fluxo completo, use uma pasta temporária, importe somente a base, selecione uma referência, confira o produto, lance dez unidades e venda uma por um modelo compatível. Pesquise ambos os modelos e confira nove unidades no mesmo SKU. Reimporte e confira que uma rejeição manual continua valendo.

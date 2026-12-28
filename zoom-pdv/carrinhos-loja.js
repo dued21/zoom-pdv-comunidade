@@ -48,7 +48,7 @@ function normalizarCarrinho(estado, c) {
     const nome = texto(p ? [p.nome, p.variacao?.cor, p.variacao?.tamanho, p.variacao?.capacidade].filter(Boolean).join(' · ') : i.nome, 160);
     if (!nome || (i.prodId != null && !p) || (p?.imei && qtd !== 1)) falha(400, 'Confira o produto ou sua quantidade por número de série.');
     return { prodId: p?.id ?? null, nome, qtd, preco, desc, imei: texto(i.imei, 80),
-      ...(p?.modeloNaVenda && { modeloVendido: texto(i.modeloVendido, 100) }),
+      ...((p?.modeloNaVenda || p?.pelicula) && { modeloVendido: texto(i.modeloVendido, 100) }),
       imeiReq: p?.imei === true, custo: p ? p.custo : inteiro(i.custo, 100000000) ? i.custo : 0,
       ...(i.brinde === true && { brinde: true }),
       custoInformado: p ? p.custoInformado === true : i.custoInformado === true };

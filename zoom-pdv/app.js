@@ -516,7 +516,7 @@ async function operarLoja(rota, dados = {}, atualizar = false) {
   }
   const r = await api('/api/loja/' + rota, { method: 'POST', body: JSON.stringify({
     ...dados, bancoId: srv.bancoId, operadorId: user.id, pinOperador: controleAtivo() ? undefined : String(user.pin),
-  }), signal: AbortSignal.timeout(15000) });
+  }), signal: AbortSignal.timeout(rota.startsWith('peliculas/') ? 90000 : 15000) });
   const resposta = await r.json();
   if (!r.ok) {
     const erro = new Error(resposta.erro || 'Não foi possível concluir a operação.');
@@ -1071,6 +1071,7 @@ if (window.visualViewport) {
 const NAV = [
   { id: 'dashboard', label: 'Início', icon: 'home' },
   { id: 'pdv', label: 'Vender', icon: 'cart' },
+  { id: 'peliculas', label: 'Películas Compatíveis', icon: 'layers' },
   { id: 'caixa', label: 'Caixa', icon: 'wallet' },
   { id: 'os', label: 'Assistência', icon: 'wrench' },
   { id: 'diagnostico', label: 'Diagnóstico', icon: 'pulse' },
@@ -1092,7 +1093,7 @@ let ultimaView = null;
 const NAV_MOVEL = ['dashboard', 'pdv', 'os', 'estoque', 'produtos'];
 function podeVerTela(id) {
   if (VIEWS[id]?.admin && !isAdmin()) return false;
-  return srv.escopo !== 'estoque' || ['estoque', 'produtos'].includes(id);
+  return srv.escopo !== 'estoque' || ['estoque', 'produtos', 'peliculas'].includes(id);
 }
 function navItem(n, nOs, extra = '') {
   const atual = view === n.id;
@@ -1158,6 +1159,7 @@ function render() {
   if (scroll) $('#content').scrollTop = scroll;
   updateSaveInd(); tick();
   if (V.mount) V.mount();
+  if (view==='produtos') pelCarregar();
 }
 VIEWS.microscopio = { title: 'Microscópio', render: microscopio.render, mount: microscopio.montar };
 VIEWS.reparos = { title: 'Central de reparos', render: reparos.render, mount: reparos.montar };
@@ -1437,6 +1439,11 @@ function cartTotals() {
   return { subtotal, descItens, desconto, total: Math.max(0, subtotal - descItens - desconto), qtd: sum(pdv.itens, i => i.qtd) };
 }
 function filtrarProdutosPDV(q = pdvUI.busca) {
+  const comp = pelNoCaixa(q);
+  const outros = filtrarProdutosTexto(q);
+  return comp ? [...comp.filter(r=>r.ok).map(r=>r.p), ...outros.filter(p=>!p.pelicula)] : outros;
+}
+function filtrarProdutosTexto(q) {
   const t = norm(q).split(/\s+/).filter(Boolean);
   return state.produtos.filter(p => p.ativo && (pdvUI.cat === 'Todas' || p.categoria === pdvUI.cat) &&
     t.every(w => norm(`${nomeProduto(p)} ${p.marca} ${p.modelo || ''} ${p.codigo} ${p.barras} ${p.categoria} ${p.variacao?.grupo || ''}`).includes(w)));
@@ -1452,7 +1459,7 @@ VIEWS.pdv = {
       <div class="pdv-grid" id="pdv-grid">${pdvGrid()}</div>
     </div><div class="cart" id="pdv-cart">${pdvCart()}</div></div>`;
   },
-  mount() { if (!emToqueMovel()) $('#pdv-busca')?.focus(); }
+  mount() { if (!emToqueMovel()) $('#pdv-busca')?.focus(); pelCarregar(); }
 };
 function pdvResumoMovel() {
   const t = cartTotals();
@@ -1473,9 +1480,11 @@ ACT.pdvCarrinhoMovel = () => {
   $('[data-act="pdvCarrinhoMovel"]')?.focus({ preventScroll: true });
 };
 function pdvGrid() {
-  const list = filtrarProdutosPDV().slice(0, 90);
-  if (!list.length) return `<div class="empty" style="grid-column:1/-1">${traduzirTextoHtml("Nenhum produto encontrado.")} <button class="btn sm ghost" data-act="novoProduto">${traduzirTextoHtml("Cadastrar produto")}</button></div>`;
-  return list.map(p => `<button class="pcard ${p.estoque <= 0 ? 'zero' : ''}${fotoUrl(p.foto) ? ' com-foto' : ''}" data-act="addProd" data-id="${p.id}">
+  const comp = pelNoCaixa(pdvUI.busca);
+  const destaque = comp ? pelGradeCaixa(comp) : '';
+  const list = filtrarProdutosTexto(pdvUI.busca).filter(p=>!comp || !p.pelicula).slice(0,90);
+  if (!list.length && !comp) return `<div class="empty" style="grid-column:1/-1">${traduzirTextoHtml("Nenhum produto encontrado.")} <button class="btn sm ghost" data-act="novoProduto">${traduzirTextoHtml("Cadastrar produto")}</button></div>`;
+  return destaque + list.map(p => `<button class="pcard ${p.estoque <= 0 ? 'zero' : ''}${fotoUrl(p.foto) ? ' com-foto' : ''}" data-act="addProd" data-id="${p.id}">
     ${fotoUrl(p.foto) ? `<span class="pfoto">${fotoTag(p.foto)}</span>` : ''}
     <span class="tag" style="${catStyle(p.categoria)}">${esc(p.categoria)}</span>
     <span class="pn">${esc(nomeProduto(p))}</span><span class="ps">${esc(p.marca || '')}${p.codigo ? ' · ' + esc(p.codigo) : ''}</span>
@@ -1526,7 +1535,7 @@ const renderCart = () => {
   cartNovo = null;
   salvarRascunhoBalcao();
 };
-IN.pdvBusca = el => { pdvUI.busca = el.value; $('#pdv-grid').innerHTML = pdvGrid(); };
+IN.pdvBusca = el => { pdvUI.busca = el.value; pelAgendar(el.value); $('#pdv-grid').innerHTML = pdvGrid(); };
 ACT.pdvCat = el => { pdvUI.cat = el.dataset.cat; $$('.pdv-left .chip').forEach(c => c.classList.toggle('on', c.dataset.cat === pdvUI.cat)); $('#pdv-grid').innerHTML = pdvGrid(); if (!emToqueMovel()) $('#pdv-busca').focus(); };
 function pdvEnter(raw) {
   let q = raw.trim(), qtd = 1;
@@ -1542,7 +1551,9 @@ function pdvEnter(raw) {
     toast(encontrados.length ? 'Vários produtos encontrados: clique no produto desejado' : 'Produto não encontrado', 'warn');
     return;
   }
-  if (addToCart(encontrados[0], qtd)) { pdvUI.busca = ''; const b = $('#pdv-busca'); if (b) b.value = ''; $('#pdv-grid').innerHTML = pdvGrid(); }
+  const alvo = !codigos.length && encontrados[0].pelicula && pelNoCaixa(q) ? pelNome(q) : '';
+  if (alvo) pelContar(alvo);
+  if (addToCart(encontrados[0], qtd, null, alvo)) { pdvUI.busca = ''; const b = $('#pdv-busca'); if (b) b.value = ''; $('#pdv-grid').innerHTML = pdvGrid(); }
 }
 function custoNoCaixa(p) {
   if (!isAdmin() || !p) return '';
@@ -1575,14 +1586,17 @@ FORMS.precoBalcao = f => {
     campo.focus();
     return toast(traduzirTexto("Informe um preço unitário maior que zero."), 'warn');
   }
-  if (addToCart(p, +f.dataset.qtd, parseMoney(campo.value))) closeModal();
+  if (addToCart(p, +f.dataset.qtd, parseMoney(campo.value), f.dataset.aparelho)) {
+    closeModal();
+    if (p.pelicula && $('#pdv-grid')) $('#pdv-grid').innerHTML = pdvGrid();
+  }
 };
-function addToCart(p, qtd = 1, unitario = null) {
+function addToCart(p, qtd = 1, unitario = null, aparelho = '') {
   if (!p) return false;
   const noCart = sum(pdv.itens.filter(i => i.prodId === p.id), i => i.qtd);
   if (!podeVenderQuantidade(p, noCart + qtd)) { toast(`Estoque insuficiente de ${p.nome} (disponível: ${Math.max(0, estoqueBalcao(p) - noCart)})`, 'bad'); return false; }
   if (p.precoNaVenda && unitario === null) {
-    openModal({ title: traduzirTexto("Preço na venda"), size: 'sm', html: `<form data-form="precoBalcao" data-id="${p.id}" data-qtd="${qtd}">
+    openModal({ title: traduzirTexto("Preço na venda"), size: 'sm', html: `<form data-form="precoBalcao" data-aparelho="${esc(aparelho)}" data-id="${p.id}" data-qtd="${qtd}">
       <div class="modal-b"><p class="b">${esc(nomeProduto(p))} · ${qtd} un.</p>
       ${moneyFld(traduzirTexto("Preço unitário"), 'unitario', 0, 'c12', 'required autofocus')}
       ${custoNoCaixa(p)}
@@ -1601,8 +1615,8 @@ function addToCart(p, qtd = 1, unitario = null) {
     cartNovo = pdv.itens.at(-1).key;
   }
   else {
-    const ex = !p.modeloNaVenda && pdv.itens.find(i => i.prodId === p.id && !i.imeiReq && !i.brinde && !i.modeloVendido && i.preco === preco && i.custo === p.custo && temCustoRegistrado(i) === temCustoRegistrado(p));
-    if (ex) { ex.qtd += qtd; cartNovo = ex.key; } else { const it = { key: uid(), prodId: p.id, nome: nomeProduto(p), qtd, preco, custo: p.custo, custoInformado: p.custoInformado === true, desc: 0, imei: '' }; pdv.itens.push(it); cartNovo = it.key; }
+    const ex = !aparelho && !p.modeloNaVenda && pdv.itens.find(i => i.prodId === p.id && !i.imeiReq && !i.brinde && !i.modeloVendido && i.preco === preco && i.custo === p.custo && temCustoRegistrado(i) === temCustoRegistrado(p));
+    if (ex) { ex.qtd += qtd; cartNovo = ex.key; } else { const it = { key: uid(), prodId: p.id, ...(aparelho && {modeloVendido: aparelho}), nome: nomeProduto(p), qtd, preco, custo: p.custo, custoInformado: p.custoInformado === true, desc: 0, imei: '' }; pdv.itens.push(it); cartNovo = it.key; }
   }
   renderCart(); return true;
 }
@@ -2404,6 +2418,7 @@ function prodModal(id, modelo, seminovo = false) {
         <button type="button" class="btn sm link-danger" data-act="prodFotoTirar" id="prod-foto-del" ${p.foto ? '' : 'hidden'}>${traduzirTextoHtml("Remover")}</button></div></div></div>
     <div class="form-grid">
     ${fld(traduzirTexto("Nome do produto *"), 'nome', p.nome, 'c8', 'required autofocus placeholder="Ex.: Samsung Galaxy A15 128GB Azul"')}${sel(traduzirTexto("Categoria"), 'categoria', state.categorias, p.categoria, 'c4')}
+    ${seminovo ? '' : pelCampos(p)}
     ${['marca', 'modelo'].map(campo => {
       const rotulo = campo === 'marca' ? 'Marca' : 'Modelo';
       const acao = campo === 'marca' ? 'prodSelecionarMarca' : 'prodSelecionarModelo';
@@ -2546,6 +2561,7 @@ FORMS.produto = async f => {
   if (!id && !relatorio && !ficha && estoqueInicial && !await prepararAutorizacao({ tipo: 'estoque', ref: idProposto + '/' + estoqueInicial, valor: estoqueInicial })) return;
   const data = { foto: d.foto || '', nome: d.nome.trim(), categoria: d.categoria, marca: d.marca.trim(), barras, custo, custoInformado: true, preco, estoqueMin: parseInt(d.estoqueMin, 10) || 0, imei: d.imei, ativo: d.ativo, obs: d.obs, garantiaDias: String(d.garantiaDias).trim() === '' ? null : Math.max(0, parseInt(d.garantiaDias, 10) || 0) };
   data.modelo = d.modelo.trim().slice(0, 100);
+  if (!pelDados(data,d,pAtual)) return;
   data.precoNaVenda = d.precoNaVenda === true;
   data.modeloNaVenda = d.modeloNaVenda === true;
   data.modelosVenda = [...new Set((d.modelosVenda || '').split(/\r?\n/).map(m => m.trim()).filter(Boolean))];
@@ -2576,6 +2592,7 @@ FORMS.produto = async f => {
     const ini = parseInt(d.estoque, 10) || 0;
     if (ini) addMov(p, 'entrada', ini, 'Estoque inicial');
   }
+  if (data.pelicula) pelRegistrar(id || state.seq.produtos, id ? 'Cadastro atualizado' : 'Cadastro criado');
   save(); closeModal(); toast(traduzirTexto("Produto salvo"), 'ok'); render();
 };
 CH.seminovoFotos = async el => {

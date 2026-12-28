@@ -91,6 +91,13 @@ function criarSqlite(DatabaseSync, DADOS, BACKUPS) {
   function tabela(nome) {
     if (!stmts.has(nome)) {
       db.exec(`CREATE TABLE IF NOT EXISTS ${q(nome)} (id TEXT PRIMARY KEY, ordem INTEGER NOT NULL, dados TEXT NOT NULL, alterado TEXT NOT NULL)`);
+      if (nome === 'produtos') db.exec(`
+        CREATE INDEX IF NOT EXISTS _zp_produto ON produtos(json_extract(dados,'$.pelicula.sku')) WHERE json_extract(dados,'$.pelicula') IS NOT NULL;
+        CREATE VIEW IF NOT EXISTS _zp_variantes AS SELECT id AS produto_id, json_extract(dados,'$.codigo') AS codigo,
+          json_extract(dados,'$.pelicula.sku') AS referencia, json_extract(dados,'$.pelicula.tipo') AS tipo,
+          json_extract(dados,'$.pelicula.local') AS local FROM produtos WHERE json_extract(dados,'$.pelicula') IS NOT NULL;`);
+      if (nome === 'mov') db.exec("CREATE INDEX IF NOT EXISTS _zp_mov ON mov(json_extract(dados,'$.prodId'))");
+      if (nome === 'pelTestes') db.exec("CREATE INDEX IF NOT EXISTS _zp_testes ON pelTestes(json_extract(dados,'$.variante'),json_extract(dados,'$.modelo'))");
       stmts.set(nome, {
         grava: db.prepare(`INSERT INTO ${q(nome)} (id, ordem, dados, alterado) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET ordem = excluded.ordem, dados = excluded.dados, alterado = excluded.alterado`),
         ordem: db.prepare(`UPDATE ${q(nome)} SET ordem = ? WHERE id = ?`),
@@ -128,7 +135,7 @@ function criarSqlite(DatabaseSync, DADOS, BACKUPS) {
   carregar();
 
   // ---------- salvar (só o que mudou, numa transação) ----------
-  function salvar(novo, operacao) {
+  function salvar(novo, operacao, complemento) {
     const agora = new Date().toISOString();
     const novoCache = new Map(cache), novosValores = new Map(valores);
     const chavesNovas = Object.keys(novo);
@@ -169,8 +176,10 @@ function criarSqlite(DatabaseSync, DADOS, BACKUPS) {
       setMeta.run('rev', String(rev + 1)); setMeta.run('salvoEm', agora);
       setMeta.run('chaves', JSON.stringify(chavesNovas)); setMeta.run('temEstado', '1');
       if (operacao) gravarOperacao.run(operacao.id, operacao.hash, rev + 1);
+      if (complemento) complemento(db);
       db.exec('COMMIT');
     } catch (e) {
+      stmts.clear();
       try { db.exec('ROLLBACK'); } catch (_) { }
       throw e;
     }

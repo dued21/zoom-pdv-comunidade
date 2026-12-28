@@ -23,6 +23,9 @@ const ESTATICOS = {
   '/custo-estoque.js': ['custo-estoque.js', 'text/javascript; charset=utf-8'],
   '/resultado-loja.js': ['resultado-loja.js', 'text/javascript; charset=utf-8'],
   '/gestao-ui.js': ['gestao-ui.js', 'text/javascript; charset=utf-8'],
+  '/peliculas.js': ['peliculas.js','text/javascript; charset=utf-8'],
+  '/peliculas-ui.js': ['peliculas-ui.js','text/javascript; charset=utf-8'],
+  '/peliculas-exportar.js': ['peliculas-exportar.js','text/javascript; charset=utf-8'],
   '/balcao-ui.js': ['balcao-ui.js', 'text/javascript; charset=utf-8'],
   '/crediario-loja.js': ['crediario-loja.js', 'text/javascript; charset=utf-8'],
   '/microscopio.js': ['microscopio.js', 'text/javascript; charset=utf-8'],
@@ -62,10 +65,11 @@ if (!cfg.chave || !cfg.bancoId) {
 const db = require('./banco').criar({ dados: DADOS, backups: BACKUPS });
 const { validarAgendaCartao } = require('./resultado-loja');
 const segredosOS = require('./segredos-os').criar(path.join(DADOS, 'segredos-os.pem'));
-const salvarEstado = (state, operacao, operador) => {
+const salvarEstado = (state, operacao, operador, complemento) => {
   segredosOS.proteger(state, db.state, operador);
-  db.salvar(state, operacao);
+  db.salvar(state, operacao, complemento);
 };
+const peliculas = require('./peliculas-db').criar(db, BACKUPS, salvarEstado);
 function limparSenhasOS() {
   if (!segredosOS.precisaLimpar(db.state)) return;
   try { salvarEstado(structuredClone(db.state)); }
@@ -291,7 +295,7 @@ const PORTAL_URL = (() => {
 async function apiOperacoesLoja(req, res, rota) {
   if (req.method !== 'POST') return enviar(res, 405, { erro: 'Método inválido.' });
   let corpo;
-  const limite = ['/api/loja/despesas/comprovante', '/api/loja/pix/anexar'].includes(rota) ? 6 * 1024 * 1024 : 32768;
+  const limite = rota === '/api/loja/peliculas/prever' ? 10 * 1024 * 1024 : ['/api/loja/despesas/comprovante', '/api/loja/pix/anexar'].includes(rota) ? 6 * 1024 * 1024 : 32768;
   try { corpo = JSON.parse(await lerCorpo(req, limite)); } catch { return enviar(res, 400, { erro: 'Pedido inválido.' }); }
   try {
     if (corpo?.bancoId !== cfg.bancoId) return enviar(res, 412, { erro: 'O banco mudou. Reabra o aplicativo.' });
@@ -301,6 +305,10 @@ async function apiOperacoesLoja(req, res, rota) {
     const gerenciado = permissoes.ativa(db.state);
     const operador = gerenciado ? controle.sessao(db.state, sessao, aparelho) :
       permissoes.encontrarOperador(db.state, corpo.operadorId, corpo.pinOperador ?? corpo.pin);
+    if (rota.startsWith('/api/loja/peliculas/')) {
+      try { return enviar(res,200,peliculas(rota.split('/').at(-1),corpo,operador)); }
+      catch (e) { if (e.status === 422) return enviar(res,422,{erro:e.message}); throw e; }
+    }
     if (gerenciado && operador.papel === 'estoque' &&
         (rota.startsWith('/api/loja/carrinhos/') || rota.startsWith('/api/loja/pix/'))) {
       return enviar(res, 403, { erro: 'Seu perfil não tem acesso ao atendimento do caixa.' });
