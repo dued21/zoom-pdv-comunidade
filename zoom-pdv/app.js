@@ -1479,7 +1479,7 @@ function pdvGrid() {
     ${fotoUrl(p.foto) ? `<span class="pfoto">${fotoTag(p.foto)}</span>` : ''}
     <span class="tag" style="${catStyle(p.categoria)}">${esc(p.categoria)}</span>
     <span class="pn">${esc(nomeProduto(p))}</span><span class="ps">${esc(p.marca || '')}${p.codigo ? ' · ' + esc(p.codigo) : ''}</span>
-    <span class="pp num">${brl(p.preco)}</span><span class="ps ${estoqueBalcao(p) <= p.estoqueMin ? 'low' : ''}">${estoqueBalcao(p) <= 0 ? 'Sem saldo disponível' : 'Disponível: ' + estoqueBalcao(p)}</span></button>`).join('');
+    <span class="pp num">${p.precoNaVenda ? traduzirTextoHtml("Digitar preço") : brl(p.preco)}</span><span class="ps ${estoqueBalcao(p) <= p.estoqueMin ? 'low' : ''}">${estoqueBalcao(p) <= 0 ? 'Sem saldo disponível' : 'Disponível: ' + estoqueBalcao(p)}</span></button>`).join('');
 }
 function pdvCart() {
   const t = cartTotals();
@@ -1544,22 +1544,46 @@ function pdvEnter(raw) {
   }
   if (addToCart(encontrados[0], qtd)) { pdvUI.busca = ''; const b = $('#pdv-busca'); if (b) b.value = ''; $('#pdv-grid').innerHTML = pdvGrid(); }
 }
-function addToCart(p, qtd = 1) {
+function precoBalcaoValido(texto) {
+  const valor = parseMoney(texto);
+  return /^(?:\d+(?:[,.]\d{1,2})?|\d{1,3}(?:\.\d{3})+,\d{1,2})$/.test(texto.trim()) &&
+    Number.isSafeInteger(valor) && valor > 0 && valor <= 100000000;
+}
+FORMS.precoBalcao = f => {
+  const p = prodById(+f.dataset.id);
+  if (!p?.ativo || !p.precoNaVenda) return toast(traduzirTexto("Confira o cadastro do produto."), 'warn');
+  const campo = f.elements.unitario;
+  if (!precoBalcaoValido(campo.value)) {
+    campo.focus();
+    return toast(traduzirTexto("Informe um preço unitário maior que zero."), 'warn');
+  }
+  if (addToCart(p, +f.dataset.qtd, parseMoney(campo.value))) closeModal();
+};
+function addToCart(p, qtd = 1, unitario = null) {
   if (!p) return false;
   const noCart = sum(pdv.itens.filter(i => i.prodId === p.id), i => i.qtd);
   if (!podeVenderQuantidade(p, noCart + qtd)) { toast(`Estoque insuficiente de ${p.nome} (disponível: ${Math.max(0, estoqueBalcao(p) - noCart)})`, 'bad'); return false; }
+  if (p.precoNaVenda && unitario === null) {
+    openModal({ title: traduzirTexto("Preço na venda"), size: 'sm', html: `<form data-form="precoBalcao" data-id="${p.id}" data-qtd="${qtd}">
+      <div class="modal-b"><p class="b">${esc(nomeProduto(p))} · ${qtd} un.</p>
+      ${moneyFld(traduzirTexto("Preço unitário"), 'unitario', 0, 'c12', 'required autofocus')}
+      <p class="hint">${traduzirTextoHtml("Este valor vale só para esta venda.")}</p></div>
+      ${foot(traduzirTexto("Adicionar ao carrinho"))}</form>` });
+    return true;
+  }
+  const preco = p.precoNaVenda ? unitario : p.preco;
   if (p.imei) {
     for (let k = 0; k < qtd; k++) {
       const disponiveis = unidadesDisponiveis(p.id);
       const imei = disponiveis.length === 1 && disponiveis[0].fichaSeminovo ? disponiveis[0].id : '';
-      pdv.itens.push({ key: uid(), prodId: p.id, nome: nomeProduto(p), qtd: 1, preco: p.preco, custo: p.custo,
+      pdv.itens.push({ key: uid(), prodId: p.id, nome: nomeProduto(p), qtd: 1, preco, custo: p.custo,
         custoInformado: p.custoInformado === true, desc: 0, imei, imeiReq: true });
     }
     cartNovo = pdv.itens.at(-1).key;
   }
   else {
-    const ex = !p.modeloNaVenda && pdv.itens.find(i => i.prodId === p.id && !i.imeiReq && !i.brinde && !i.modeloVendido && i.preco === p.preco && i.custo === p.custo && temCustoRegistrado(i) === temCustoRegistrado(p));
-    if (ex) { ex.qtd += qtd; cartNovo = ex.key; } else { const it = { key: uid(), prodId: p.id, nome: nomeProduto(p), qtd, preco: p.preco, custo: p.custo, custoInformado: p.custoInformado === true, desc: 0, imei: '' }; pdv.itens.push(it); cartNovo = it.key; }
+    const ex = !p.modeloNaVenda && pdv.itens.find(i => i.prodId === p.id && !i.imeiReq && !i.brinde && !i.modeloVendido && i.preco === preco && i.custo === p.custo && temCustoRegistrado(i) === temCustoRegistrado(p));
+    if (ex) { ex.qtd += qtd; cartNovo = ex.key; } else { const it = { key: uid(), prodId: p.id, nome: nomeProduto(p), qtd, preco, custo: p.custo, custoInformado: p.custoInformado === true, desc: 0, imei: '' }; pdv.itens.push(it); cartNovo = it.key; }
   }
   renderCart(); return true;
 }
@@ -1641,6 +1665,7 @@ FORMS.cartEdit = f => {
   const d = formData(f);
   const qtd = Math.max(1, parseInt(d.qtd, 10) || 1);
   if (i.prodId && qtd > i.qtd) { const p = prodById(i.prodId); const outros = sum(pdv.itens.filter(x => x.prodId === i.prodId && x !== i), x => x.qtd); if (p && !podeVenderQuantidade(p, outros + qtd)) return toast(traduzirTexto("Estoque insuficiente"), 'bad'); }
+  if (prodById(i.prodId)?.precoNaVenda && !precoBalcaoValido(d.preco)) return toast(traduzirTexto("Informe um preço unitário maior que zero."), 'warn');
   i.qtd = qtd; i.preco = parseMoney(d.preco);
   if (d.nome !== undefined && d.nome.trim()) i.nome = d.nome.trim();
   let desc = d.descPct && d.descPct.trim() ? Math.round(i.preco * i.qtd * (parseFloat(d.descPct.replace(',', '.')) || 0) / 100) : parseMoney(d.desc);
@@ -1828,6 +1853,8 @@ async function autorizarCarrinho() {
   return true;
 }
 function erroCarrinhoIdentificado() {
+  if (pdv.itens.some(i => prodById(i.prodId)?.precoNaVenda && (!Number.isSafeInteger(i.preco) || i.preco <= 0)))
+    return traduzirTexto("Informe um preço unitário maior que zero.");
   if (pdv.itens.some(i => i.brinde) && !pdv.itens.some(i => !i.brinde && lineTotal(i) > 0)) {
     return 'Inclua um item pago para oferecer brindes na venda.';
   }
@@ -2316,7 +2343,7 @@ function prodTable() {
   if (!list.length) return ("<div class=\"empty\">" + traduzirTextoHtml("Nenhum produto encontrado.") + "</div>");
   return `<div class="tbl-wrap"><table class="t lista-movel produtos-movel"><thead><tr><th>${traduzirTextoHtml("Código")}</th><th>${traduzirTextoHtml("Produto")}</th><th>${traduzirTextoHtml("Categoria")}</th><th class="right">${traduzirTextoHtml("Custo")}</th><th class="right">${traduzirTextoHtml("Preço")}</th><th class="right">${traduzirTextoHtml("Margem")}</th><th class="right">${traduzirTextoHtml("Estoque")}</th><th></th></tr></thead><tbody>
   ${list.map(p => `<tr class="click ${p.ativo ? '' : 'off'}" data-act="prodEdit" data-id="${p.id}"><td class="num" data-rotulo="${traduzirTextoHtml('Código')}">${esc(p.codigo)}</td><td><div class="prod-nome">${fotoTag(p.foto, 'mini') || `<span class="foto mini vazia">${icon('camera')}</span>`}<div><b>${esc(nomeProduto(p))}</b><small>${esc([p.marca, p.barras].filter(Boolean).join(' · '))}${p.imei ? ' · controla IMEI' : ''}</small></div></div></td><td><span class="tag" style="${catStyle(p.categoria)}">${esc(p.categoria)}</span></td>
-    <td class="right num" data-rotulo="${traduzirTextoHtml('Custo')}">${valorPrivado(brl(p.custo))}</td><td class="right num b" data-rotulo="${traduzirTextoHtml('Preço')}">${brl(p.preco)}</td><td class="right num" data-rotulo="${traduzirTextoHtml('Margem')}">${valorPrivado(fmtPct(pct(p.preco - p.custo, p.preco)))}</td>
+    <td class="right num" data-rotulo="${traduzirTextoHtml('Custo')}">${valorPrivado(temCustoRegistrado(p) ? brl(p.custo) : traduzirTexto("A confirmar"))}</td><td class="right num b" data-rotulo="${traduzirTextoHtml('Preço')}">${p.precoNaVenda ? traduzirTextoHtml("Preço na venda") : brl(p.preco)}</td><td class="right num" data-rotulo="${traduzirTextoHtml('Margem')}">${valorPrivado(p.precoNaVenda || !temCustoRegistrado(p) ? "—" : fmtPct(pct(p.preco - p.custo, p.preco)))}</td>
     <td class="right" data-rotulo="${traduzirTextoHtml('Estoque')}">${p.estoque <= 0 ? badge(p.estoque, 'red') : p.estoque <= p.estoqueMin ? badge(p.estoque, 'orange') : `<b>${p.estoque}</b>`}</td>
     <td><div class="acts"><button class="btn sm" data-act="estMov" data-id="${p.id}">${traduzirTextoHtml("Estoque")}</button><button class="btn sm" data-act="prodHist" data-id="${p.id}">${traduzirTextoHtml("Histórico")}</button></div></td></tr>`).join('')}
   </tbody><tfoot><tr><td colspan="3">${list.length} produto(s)</td><td colspan="5" class="right muted">Em estoque: ${sum(list, p => Math.max(0, p.estoque))} un. · custo registrado ${valorPrivado(brl(sum(list, p => custoEstoque.saldo(p).total ?? 0)))}</td></tr></tfoot></table></div>`;
@@ -2348,7 +2375,7 @@ ACT.prodVariacao = el => {
 };
 function prodModal(id, modelo, seminovo = false) {
   const p = id ? prodById(id) : modelo || { categoria: seminovo && state.categorias.includes('Smartphones') ? 'Smartphones' : state.categorias[0], ativo: true, estoqueMin: 1, custo: 0, preco: 0 };
-  const mk = p.custo ? ((p.preco / p.custo - 1) * 100).toFixed(0) : '';
+  const mk = p.custo && !p.precoNaVenda ? ((p.preco / p.custo - 1) * 100).toFixed(0) : '';
   openModal({ title: traduzirTextoHtml(id ? 'Editar produto' : seminovo ? 'Cadastrar seminovo' : 'Novo produto'), size: 'lg', html: `<form data-form="produto" data-id="${id || ''}"><div class="modal-b">
     <div class="foto-campo"><div class="foto-prev" id="prod-foto-prev">${fotoTag(p.foto, 'grande') || icon('camera')}</div>
       <div><b>${traduzirTextoHtml("Foto do produto")}</b><p class="muted small">${traduzirTextoHtml("Aparece na tela de venda e na lista de produtos. No celular, dá para tirar a foto na hora.")}</p>
@@ -2391,13 +2418,14 @@ function prodModal(id, modelo, seminovo = false) {
     ${seminovo ? '' : chk(traduzirTexto('Escolher modelo na venda (estoque compartilhado)'), 'modeloNaVenda', p.modeloNaVenda, 'c12') +
       area(traduzirTextoHtml('Modelos para venda (um por linha)'), 'modelosVenda', p.modelosVenda?.join('\n'), 'c12',
         `maxlength="20200" placeholder="${traduzirTextoHtml('Deixe em branco para usar o catálogo geral.')}"`)}
-    ${custosDoOperador() ? `${moneyFld(traduzirTexto("Custo unitário (R$) *"), 'custo', temCustoRegistrado(p) ? String(p.custo) : '', 'c3', 'required data-in="prodCalc"')}${fld('Markup %', 'markup', mk, 'c3', `inputmode="decimal" data-in="prodCalc" placeholder="${traduzirTextoHtml("ex.: 60")}" autocomplete="off" ${entradaPrivada()}`)}` : ''}${moneyFld(traduzirTexto("Preço de venda *"), 'preco', p.preco, 'c3', custosDoOperador() ? 'data-in="prodCalc"' : '')}
+    ${custosDoOperador() ? `${moneyFld(traduzirTexto("Custo unitário (R$) *"), 'custo', temCustoRegistrado(p) ? String(p.custo) : '', 'c3', 'required data-in="prodCalc"')}${fld('Markup %', 'markup', mk, 'c3', `inputmode="decimal" data-in="prodCalc" placeholder="${traduzirTextoHtml("ex.: 60")}" autocomplete="off" ${p.precoNaVenda ? "disabled" : ""} ${entradaPrivada()}`)}` : ''}${moneyFld(traduzirTexto("Preço de venda"), 'preco', p.preco, 'c3', (custosDoOperador() ? 'data-in="prodCalc"' : '') + (p.precoNaVenda ? ' disabled' : ''))}
     ${custosDoOperador() ? `
     <div class="field c3"><label>${traduzirTextoHtml("Margem de lucro")}</label><div id="prod-margem" style="padding:9px 0;font-weight:600">${valorPrivado(p.preco ? fmtPct(pct(p.preco - p.custo, p.preco)) + ' · ' + brl(p.preco - p.custo) : '—')}</div></div>
     <p class="hint c12">${traduzirTextoHtml("Informe quanto você pagou por uma unidade. Digite 0,00 se o produto realmente teve custo zero.")}</p>` : ''}
     ${id ? `<div class="field c3"><label>${traduzirTextoHtml("Estoque atual")}</label><div style="padding:9px 0"><b>${p.estoque}</b> <button type="button" class="btn sm ghost" data-act="estMov" data-id="${id}">${traduzirTextoHtml("ajustar")}</button></div></div>` : fld(traduzirTexto("Estoque inicial"), 'estoque', seminovo ? 1 : 0, 'c3', seminovo ? 'type="number" readonly' : 'type="number" step="1" min="0"')}
     ${fld(traduzirTexto("Estoque mínimo"), 'estoqueMin', p.estoqueMin, 'c3', 'type="number" step="1" min="0"')}
     <div class="c6" style="display:flex;flex-direction:column;justify-content:flex-end">${chk(traduzirTexto("Controlar IMEI / nº de série na venda (celulares)"), 'imei', seminovo || p.imei, '', seminovo ? 'disabled' : '')}${chk(traduzirTexto("Produto ativo (aparece na venda)"), 'ativo', p.ativo !== false, '')}</div>
+    ${seminovo ? '' : chk(traduzirTexto("Digitar preço no caixa a cada venda"), 'precoNaVenda', p.precoNaVenda, 'c12', 'data-ch="precoNaVenda"')}
     ${fld(traduzirTexto("Garantia (dias)"), 'garantiaDias', p.garantiaDias ?? '', 'c3', `type="number" min="0" placeholder="padrão: ${state.config.garantiaVenda}"`)}
     <div class="field c9"><label>&nbsp;</label><div class="hint" style="margin:0;padding-top:9px">${traduzirTextoHtml("Deixe a garantia vazia para usar o padrão da loja, ou coloque 0 para produto sem garantia.")}</div></div>
     ${area(traduzirTexto("Observações"), 'obs', p.obs, 'c12', 'rows="2"')}
@@ -2448,19 +2476,28 @@ ACT.prodFotoTirar = el => {
   const t = $('#prod-foto-txt'); if (t) t.textContent = 'Tirar ou escolher foto';
   el.hidden = true;
 };
+CH.precoNaVenda = el => {
+  const f = el.form;
+  f.elements.preco.disabled = el.checked;
+  if (f.elements.markup) {
+    f.elements.markup.disabled = el.checked;
+    IN.prodCalc(f.elements.preco);
+  }
+  if (!el.checked) f.elements.preco.focus();
+};
 IN.prodCalc = el => {
   const f = el.form; const custo = parseMoney(f.custo.value);
   if (el.name === 'markup') { const m = parseFloat(String(el.value).replace(',', '.')); if (!isNaN(m) && custo) f.preco.value = moneyIn(Math.round(custo * (1 + m / 100))); }
-  const preco = parseMoney(f.preco.value);
-  if (el.name !== 'markup') f.markup.value = custo ? ((preco / custo - 1) * 100).toFixed(0) : '';
+  const preco = f.preco.disabled ? 0 : parseMoney(f.preco.value);
+  if (el.name !== 'markup') f.markup.value = custo && !f.preco.disabled ? ((preco / custo - 1) * 100).toFixed(0) : '';
   $('#prod-margem [data-finance-value]').textContent = preco ? fmtPct(pct(preco - custo, preco)) + ' · ' + brl(preco - custo) : '—';
 };
 FORMS.produto = async f => {
   if (f.dataset.salvando) return;
   const d = formData(f); const id = +f.dataset.id || null;
   if (!d.nome.trim()) return toast(traduzirTexto("Informe o nome"), 'warn');
-  const preco = parseMoney(d.preco);
-  if (preco <= 0) return toast(traduzirTexto("Informe o preço de venda"), 'warn');
+  const preco = d.precoNaVenda ? 0 : parseMoney(d.preco);
+  if (!d.precoNaVenda && preco <= 0) return toast(traduzirTexto("Informe o preço de venda"), 'warn');
   const custoVisivel = custosDoOperador();
   const custo = custoVisivel ? parseMoney(d.custo) : undefined;
   if (custoVisivel && (!/^\d+(?:[,.]\d{1,2})?$|^\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(d.custo.trim()) ||
@@ -2489,6 +2526,7 @@ FORMS.produto = async f => {
   if (!id && !relatorio && !ficha && estoqueInicial && !await prepararAutorizacao({ tipo: 'estoque', ref: idProposto + '/' + estoqueInicial, valor: estoqueInicial })) return;
   const data = { foto: d.foto || '', nome: d.nome.trim(), categoria: d.categoria, marca: d.marca.trim(), barras, custo, custoInformado: true, preco, estoqueMin: parseInt(d.estoqueMin, 10) || 0, imei: d.imei, ativo: d.ativo, obs: d.obs, garantiaDias: String(d.garantiaDias).trim() === '' ? null : Math.max(0, parseInt(d.garantiaDias, 10) || 0) };
   data.modelo = d.modelo.trim().slice(0, 100);
+  data.precoNaVenda = d.precoNaVenda === true;
   data.modeloNaVenda = d.modeloNaVenda === true;
   data.modelosVenda = [...new Set((d.modelosVenda || '').split(/\r?\n/).map(m => m.trim()).filter(Boolean))];
   if (data.modelosVenda.length > 200 || data.modelosVenda.some(m => m.length > 100)) {
@@ -2755,12 +2793,14 @@ VIEWS.estoque = {
         const custo = custoEstoque.saldo(p).total;
         c.q += p.estoque; c.custo += custo ?? 0; c.venda += p.estoque * p.preco;
         c.incompleto ||= custo === null;
+        c.variavel ||= p.precoNaVenda;
       }
       const categorias = Object.values(cats);
       const tc = sum(categorias, c => c.custo), tv = sum(categorias, c => c.venda);
       const incompleto = categorias.some(c => c.incompleto);
-      body = `<div class="grid g4">${kpi(traduzirTexto("Unidades em estoque"), sum(ps, p => p.estoque))}${kpi(traduzirTexto("Valor de custo"), valorPrivado(brl(tc)), incompleto ? 'Custo registrado parcial' : '', 'dark')}${kpi(traduzirTexto("Valor de venda"), brl(tv))}${kpi(traduzirTexto("Lucro potencial"), incompleto ? 'A confirmar' : valorPrivado(brl(tv - tc)), incompleto ? '' : valorPrivado('Margem ' + fmtPct(pct(tv - tc, tv))))}</div>
-      <div class="card mt"><table class="t"><thead><tr><th>${traduzirTextoHtml("Categoria")}</th><th class="right">${traduzirTextoHtml("Unidades")}</th><th class="right">${traduzirTextoHtml("Custo")}</th><th class="right">${traduzirTextoHtml("Venda")}</th><th class="right">${traduzirTextoHtml("Lucro potencial")}</th></tr></thead><tbody>${Object.entries(cats).sort((a, b) => b[1].custo - a[1].custo).map(([k, c]) => `<tr><td>${esc(k)}</td><td class="right">${c.q}</td><td class="right num">${valorPrivado(brl(c.custo))}${c.incompleto ? ' · parcial' : ''}</td><td class="right num">${brl(c.venda)}</td><td class="right num pos">${c.incompleto ? 'A confirmar' : valorPrivado(brl(c.venda - c.custo))}</td></tr>`).join('')}</tbody></table></div>`;
+      const variavel = categorias.some(c => c.variavel);
+      body = `<div class="grid g4">${kpi(traduzirTexto("Unidades em estoque"), sum(ps, p => p.estoque))}${kpi(traduzirTexto("Valor de custo"), valorPrivado(brl(tc)), incompleto ? 'Custo registrado parcial' : '', 'dark')}${kpi(traduzirTexto("Valor de venda"), brl(tv), variavel ? traduzirTexto("Só preços fixos") : "")}${kpi(traduzirTexto("Lucro potencial"), incompleto || variavel ? 'A confirmar' : valorPrivado(brl(tv - tc)), incompleto || variavel ? '' : valorPrivado('Margem ' + fmtPct(pct(tv - tc, tv))))}</div>
+      <div class="card mt"><table class="t"><thead><tr><th>${traduzirTextoHtml("Categoria")}</th><th class="right">${traduzirTextoHtml("Unidades")}</th><th class="right">${traduzirTextoHtml("Custo")}</th><th class="right">${traduzirTextoHtml("Venda")}</th><th class="right">${traduzirTextoHtml("Lucro potencial")}</th></tr></thead><tbody>${Object.entries(cats).sort((a, b) => b[1].custo - a[1].custo).map(([k, c]) => `<tr><td>${esc(k)}</td><td class="right">${c.q}</td><td class="right num">${valorPrivado(brl(c.custo))}${c.incompleto ? ' · parcial' : ''}</td><td class="right num">${c.variavel ? traduzirTextoHtml("A confirmar") : brl(c.venda)}</td><td class="right num pos">${c.incompleto || c.variavel ? 'A confirmar' : valorPrivado(brl(c.venda - c.custo))}</td></tr>`).join('')}</tbody></table></div>`;
     }
     return `<div class="toolbar"><div class="tabs">${tabs.map(([k, l]) => `<button class="tab ${estUI.tab === k ? 'on' : ''}" data-act="estTab" data-t="${k}">${l}</button>`).join('')}</div>
       <div class="sp"></div>${srv.on && isAdmin() ? ("<button class=\"btn\" data-act=\"inventarioAbrir\">" + traduzirTextoHtml("Contagem de inventário") + "</button>") : ''}</div>${body}`;
@@ -4730,6 +4770,7 @@ VIEWS.relatorios = {
     const [de, ate] = periodoRange(relUI.periodo); const r = relatorio(de, ate);
     const P = [['hoje', 'Hoje'], ['ontem', 'Ontem'], ['7d', '7 dias'], ['30d', '30 dias'], ['mes', 'Este mês'], ['mesAnt', 'Mês passado'], ['ano', 'Este ano'], ['custom', 'Personalizado']];
     const emEstoque = state.produtos.filter(p => p.ativo && p.estoque > 0);
+    const variavel = emEstoque.some(p => p.precoNaVenda);
     const vendaPotencial = sum(emEstoque, p => p.estoque * p.preco);
     const saldos = emEstoque.map(p => custoEstoque.saldo(p).total);
     const custoAtual = sum(saldos, total => total ?? 0);
@@ -4741,8 +4782,8 @@ VIEWS.relatorios = {
       <div class="sp"></div><button class="btn" data-act="relComparar">${traduzirTextoHtml("Comparar períodos")}</button><button class="btn" data-act="relIdadeEstoque">${traduzirTextoHtml("Idade do estoque")}</button><button class="btn" data-act="auditoriaLoja">${traduzirTextoHtml("Histórico de alterações")}</button><button class="btn" data-act="relCSV">${traduzirTextoHtml("Exportar CSV")}</button><button class="btn" data-act="relPrint">${traduzirTextoHtml("Imprimir relatório")}</button></div>
     <div class="grid g4 mt">
       ${kpi(tituloCusto, valorPrivado(brl(custoAtual)), traduzirTexto("Capital investido"))}
-      ${kpi(traduzirTexto("Valor de venda"), brl(vendaPotencial), traduzirTexto("Estoque atual"))}
-      ${kpi(traduzirTexto("Lucro potencial"), valorPrivado(saldos.includes(null) ? traduzirTexto("A confirmar") : brl(vendaPotencial - custoAtual)), traduzirTexto("Antes de taxas e despesas"))}
+      ${kpi(traduzirTexto("Valor de venda"), brl(vendaPotencial), traduzirTexto(variavel ? "Só preços fixos" : "Estoque atual"))}
+      ${kpi(traduzirTexto("Lucro potencial"), valorPrivado(variavel || saldos.includes(null) ? traduzirTexto("A confirmar") : brl(vendaPotencial - custoAtual)), traduzirTexto("Antes de taxas e despesas"))}
       ${kpi(traduzirTexto("Unidades em estoque"), sum(emEstoque, p => p.estoque))}
     </div>
     <div class="grid g4 mt">${kpi(traduzirTexto("Faturamento"), brl(r.m.fat), `${r.m.n} vendas · ticket ${brl(r.m.ticket)}`, 'dark')}${kpi(traduzirTexto("Lucro bruto"), valorPrivado(brl(r.m.lucro)), valorPrivado('Margem ' + fmtPct(r.m.margem)))}${kpi(traduzirTexto("Despesas pagas"), brl(r.despTot))}${kpi(r.vendasTaxaPendente || Object.values(r.prod).some(p => p.semCusto) ? 'Resultado parcial' : 'Resultado após despesas e taxas', valorPrivado(brl(r.lucroLiq)), valorPrivado('Taxas das vendas ' + brl(r.taxasRateadas)))}</div>

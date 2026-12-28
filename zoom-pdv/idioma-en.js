@@ -1,6 +1,15 @@
 'use strict';
 // English interface catalog. Business values are kept in the source language.
 const mensagensIngles = Object.freeze({
+  "Preço na venda": "Price at checkout",
+  "Digitar preço": "Enter price",
+  "Este valor vale só para esta venda.": "This price applies only to this sale.",
+  "Adicionar ao carrinho": "Add to cart",
+  "Confira o cadastro do produto.": "Check the product details.",
+  "Informe um preço unitário maior que zero.": "Enter a unit price greater than zero.",
+  "Digitar preço no caixa a cada venda": "Enter the price at checkout for each sale",
+  "Só preços fixos": "Fixed prices only",
+  "Preço de venda": "Sale price",
   "Confirmar novo PIN": "Confirm new PIN",
   "Os PINs não coincidem.": "PINs do not match.",
   "Por modelo": "By model",

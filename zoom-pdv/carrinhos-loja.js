@@ -155,6 +155,8 @@ function aplicarVendas(anterior, novo, contexto) {
     }
     for (const i of v.itens || []) {
       const produto = saldo.produtos.find(p => p.id === i.prodId);
+      if (produto?.precoNaVenda && (!Number.isSafeInteger(i.preco) || i.preco <= 0 || i.preco > 100000000))
+        falha(422, 'Informe um preço unitário maior que zero.');
       if (!produto?.modeloNaVenda) continue;
       const modelo = texto(i.modeloVendido, 100);
       if (!modelo || i.modeloVendido.length > 100) {
