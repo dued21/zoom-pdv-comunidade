@@ -504,6 +504,8 @@ const mensagensIngles = Object.freeze({
   "Custo interno da mão de obra": "Internal labor cost",
   "Custo unit.": "Unit cost.",
   "Custo unit. (opcional)": "Unit cost. (optional)",
+  "Ver custo": "Show cost",
+  "Custo pendente": "Cost pending",
   "Custo unitário": "Unit cost",
   "Custo unitário (R$) *": "Unit cost (R$) *",
   "Custo unitário da nota": "Unit cost of the note",

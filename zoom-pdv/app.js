@@ -1544,6 +1544,24 @@ function pdvEnter(raw) {
   }
   if (addToCart(encontrados[0], qtd)) { pdvUI.busca = ''; const b = $('#pdv-busca'); if (b) b.value = ''; $('#pdv-grid').innerHTML = pdvGrid(); }
 }
+function custoNoCaixa(p) {
+  if (!isAdmin() || !p) return '';
+  const valor = temCustoRegistrado(p) ? brl(p.custo) : traduzirTextoHtml("Custo pendente");
+  return `<div class="c12 muted" style="font-size:12px">
+    <button type="button" data-act="custoNoCaixa" style="padding:6px 0;border:0;background:none;cursor:pointer">
+      ${traduzirTextoHtml("Custo unitário")} · <span data-finance-value ${financeiroOculto()}>${valor}</span><span data-finance-mask ${verFinanceiro() ? 'hidden' : ''} style="text-decoration:underline">${traduzirTextoHtml("Ver custo")}</span>
+    </button></div>`;
+}
+ACT.custoNoCaixa = el => {
+  if (!isAdmin()) return;
+  const valor = $('[data-finance-value]', el), mascara = $('[data-finance-mask]', el);
+  clearTimeout(el.timerCusto);
+  valor.hidden = !valor.hidden;
+  mascara.hidden = !valor.hidden;
+  if (!valor.hidden) el.timerCusto = setTimeout(() => {
+    if (!verFinanceiro()) { valor.hidden = true; mascara.hidden = false; }
+  }, 15000);
+};
 function precoBalcaoValido(texto) {
   const valor = parseMoney(texto);
   return /^(?:\d+(?:[,.]\d{1,2})?|\d{1,3}(?:\.\d{3})+,\d{1,2})$/.test(texto.trim()) &&
@@ -1567,6 +1585,7 @@ function addToCart(p, qtd = 1, unitario = null) {
     openModal({ title: traduzirTexto("Preço na venda"), size: 'sm', html: `<form data-form="precoBalcao" data-id="${p.id}" data-qtd="${qtd}">
       <div class="modal-b"><p class="b">${esc(nomeProduto(p))} · ${qtd} un.</p>
       ${moneyFld(traduzirTexto("Preço unitário"), 'unitario', 0, 'c12', 'required autofocus')}
+      ${custoNoCaixa(p)}
       <p class="hint">${traduzirTextoHtml("Este valor vale só para esta venda.")}</p></div>
       ${foot(traduzirTexto("Adicionar ao carrinho"))}</form>` });
     return true;
@@ -1654,6 +1673,7 @@ ACT.cartEdit = el => {
     ${i.prodId ? '' : fld(traduzirTexto("Descrição"), 'nome', i.nome, 'c12')}
     ${fld(traduzirTexto("Quantidade"), 'qtd', i.qtd, 'c6', `type="number" min="1" step="1" ${i.imeiReq ? 'readonly' : ''}`)}
     ${moneyFld(traduzirTexto("Preço unitário"), 'preco', i.preco, 'c6')}
+    ${custoNoCaixa(prodById(i.prodId))}
     ${moneyFld(traduzirTexto("Desconto (R$)"), 'desc', i.brinde ? 0 : i.desc, 'c6')}
     ${fld(traduzirTexto("ou desconto (%)"), 'descPct', '', 'c6', 'inputmode="decimal" placeholder="ex.: 10"')}
     ${i.prodId ? chk(traduzirTexto("Dar como brinde (R$ 0,00)"), 'brinde', i.brinde, 'c12') : ''}
