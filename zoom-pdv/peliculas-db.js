@@ -11,6 +11,7 @@ const subir = `
   CREATE INDEX IF NOT EXISTS _zp_principal ON _zp_referencia(principal);
 `;
 const descer = `
+  DROP TABLE IF EXISTS _zp_grupo_a3;
   DROP TABLE IF EXISTS _zp_meta;
   DROP VIEW IF EXISTS _zp_variantes;
   DROP INDEX IF EXISTS _zp_produto;
@@ -53,7 +54,10 @@ function compactar(sql, hash) {
     if (!codigos.has(k)) codigos.set(k, notas.push([l.origem, l.situacao]) - 1);
     pares.push(skus.get(l.sku), l.alvo - 1, codigos.get(k));
   }
-  return { hash, modelos, refs, notas, pares };
+  const grupos = sql.prepare("SELECT 1 FROM sqlite_master WHERE name='_zp_grupo_a3'").get()
+    ? sql.prepare('SELECT modelo,bloco,pagina FROM _zp_grupo_a3 WHERE hash=?').all(hash)
+    : [];
+  return { hash, modelos, refs, notas, pares, grupos };
 }
 function criar(db, backups, salvarEstado) {
   let previa, cache;

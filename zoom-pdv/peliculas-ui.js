@@ -95,9 +95,10 @@ async function pelCarregar() {
   pelUI.base = Peliculas.indexar({ refs: [], modelos: [], pares: [] });
   pelUI.hash = '';
   pelUI.carregando = hash;
-  const key = 'pel-' + srv.bancoId + '-' + hash;
+  const key = 'pel-a3-1-' + srv.bancoId + '-' + hash;
   try {
     let b = await idbGet(key).catch(() => null);
+    if (!b && !navigator.onLine) b = await idbGet('pel-' + srv.bancoId + '-' + hash).catch(() => null);
     if (!b || b.hash !== hash) {
       b = await operarLoja('peliculas/base');
       if (b.hash !== hash) throw Error('Base indisponível. Reimporte os arquivos no servidor.');
@@ -222,20 +223,18 @@ ACT.pelModelo = (el) => {
 };
 function pelCatalogo(q, produtos) {
   const k = Peliculas.chave(q),
-    b = pelUI.base,
-    links = b.rel.get(k);
+    b = pelUI.base;
   const vinculados = new Set(produtos.map((p) => p.pelicula.sku).filter(Boolean));
-  const grupos = [[], [], []];
+  const niveis = ['original', 'sim', 'grupo', 'alternativa', 'base'];
+  const grupos = niveis.map(() => []);
   for (const ref of b.refs.values()) {
-    const link = links?.get(ref.sku);
-    const original = Peliculas.chave(ref.modelo) === k;
-    if (!original && !link) continue;
     if (vinculados.has(ref.sku)) continue;
-    grupos[original ? 0 : link?.[1] === 'Confirmada pela loja' ? 1 : 2].push(ref);
+    const i = niveis.indexOf(Peliculas.classificar(ref, k, b));
+    if (i >= 0) grupos[i].push(ref);
   }
   const total = grupos.reduce((a, g) => a + g.length, 0);
   if (!total) return '';
-  const nomes = ['Original', 'Confirmada', 'A testar'];
+  const nomes = ['Original', 'Loja', 'Mesmo grupo', 'Alternativas', 'Verificar'];
   const filtro = grupos[pelUI.filtroRef]?.length ? pelUI.filtroRef : -1;
   const busca = Peliculas.chave(pelUI.refBusca);
   const linhas = grupos
@@ -254,16 +253,17 @@ function pelCatalogo(q, produtos) {
     );
   return `<section id="zp-catalogo">
  <div class="zp-bar"><h3>Guia de encaixe</h3><span class="muted">Referências sem cadastro no estoque</span></div>
+ ${b.grupos.has(k) ? '<p class="zp-orientacao">Verde indica o mesmo bloco da tabela. Azul vale só para o aparelho pesquisado. Teste o encaixe antes de colar.</p>' : ''}
  <div class="zp-bar"><div class="zp-actions zp-controls">${tab(-1, total)}${grupos.map((g, i) => (g.length ? tab(i, g.length) : '')).join('')}</div>
  <input type="search" id="zp-refBusca" aria-label="Filtrar películas do guia" placeholder="Filtrar por modelo ou SKU" data-in="pelRefBusca" value="${esc(pelUI.refBusca || '')}"></div>
  <div id="zp-refLista"><div class="zp-refs">${linhas
    .slice(0, limite)
    .map(
      ({ ref, i }) => `<details class="zp-ref" data-tom="${i}">
- <summary><span class="zp-ref-head"><small>${['✓ Original', '✓ Confirmada', '? A testar'][i]}</small><small>${esc(ref.sku)}</small></span>
+ <summary><span class="zp-ref-head"><small>${['✓ Original', '★ Loja', 'Mesmo grupo', 'Alternativa', '⚠ Verificar'][i]}</small><small>${esc(ref.sku)}</small></span>
  <strong>${esc(ref.modelo)}</strong><span>${esc(ref.tipo || 'Película de tela')} <b aria-hidden="true">＋</b></span></summary>
  <div class="zp-body">${esc(ref.nome)}<p>PDF · página ${ref.pagina}</p>
- ${i === 2 ? 'Confira a borda, os sensores e a câmera antes de aplicar.' : i === 1 ? 'Use a versão indicada na embalagem.' : 'Modelo principal da referência.'}
+ ${i >= 2 ? (i === 4 ? esc(b.rel.get(k).get(ref.sku)[1]) + ' · ' : '') + 'Teste a borda, os sensores e a câmera antes de colar.' : i === 1 ? 'Use a versão indicada na embalagem.' : 'Modelo principal da referência.'}
  ${isAdmin() ? pelBotao('pelNovaRef', 'Cadastrar película', `data-sku="${esc(ref.sku)}"`) : ''}</div></details>`
    )
    .join('')}</div>
@@ -334,6 +334,10 @@ function pelResultados() {
   }
   const nomes = pelNomes(),
     k = Peliculas.chave(q);
+  const bloco = pelUI.base.grupos.get(k);
+  const colegas = bloco
+    ? [...pelUI.base.grupos.values()].filter((g) => g.bloco === bloco.bloco && Peliculas.chave(g.modelo) !== k)
+    : [];
   const versoes = k ? nomes.filter((n) => Peliculas.chave(n) !== k && Peliculas.chave(n).startsWith(k)) : [];
   const exato = nomes.some((n) => Peliculas.chave(n) === k) || encontrados.length > 0;
   const disponiveis = encontrados.filter((r) => r.ok).length;
@@ -346,12 +350,13 @@ function pelResultados() {
  ${!guiar && nomes.length ? pelAtalhos(nomes, q) : ''}
  ${
    guiar
-     ? `<div class="zp-target"><div><small>Aparelho do cliente</small><h2>${esc(alvo)}</h2></div>
+     ? `<div class="zp-target"><div><small>Aparelho do cliente${bloco ? ' · Grupo ' + bloco.bloco + ' · A3 pág. ' + bloco.pagina : ''}</small><h2>${esc(alvo)}</h2></div>
  <div><strong>${disponiveis ? disponiveis + (disponiveis === 1 ? ' opção disponível' : ' opções disponíveis') : !produtos.length ? 'Estoque sem cadastro' : pelUI.tipo ? 'Sem saldo para este tipo' : 'Sem opções disponíveis'}</strong>
  ${produtos.length ? pelBotao('pelVincular', 'Adicionar compatibilidade') : ''}</div></div>`
      : ''
  }
  ${!nomes.length && !state.pelHash ? '<p>Importe a base ou cadastre uma película para começar.</p>' : ''}
+ ${colegas.length ? `<details class="zp-grupo-a3"><summary>Ver outros aparelhos do grupo · ${colegas.length}</summary><p class="muted">Toque no aparelho para consultar as opções dele.</p><div class="zp-actions">${colegas.map((g) => pelBotao('pelModelo', esc(g.modelo), `data-modelo="${esc(g.modelo)}"`)).join('')}</div></details>` : ''}
  ${guiar && versoes.length ? `<details class="zp-versions"><summary>Outras versões · ${versoes.length}</summary><div class="zp-actions">${versoes.map((n) => pelBotao('pelModelo', esc(n), `data-modelo="${esc(n)}"`)).join('')}</div></details>` : ''}
  ${
    vitrine.length

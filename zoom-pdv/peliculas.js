@@ -14,7 +14,9 @@ const Peliculas = (() => {
     original: 'Modelo original',
     sim: 'Confirmada pela loja',
     talvez: 'Com ressalvas',
-    base: 'Pendente de teste',
+    grupo: 'Mesmo grupo',
+    alternativa: 'Alternativa indicada',
+    base: 'Verificar encaixe',
     nao: 'Não serviu',
     sem: 'Sem informação',
   };
@@ -52,7 +54,9 @@ const Peliculas = (() => {
       if (!rel.has(alvo)) rel.set(alvo, new Map());
       rel.get(alvo).set(b.refs[b.pares[i]].sku, b.notas[b.pares[i + 2]]);
     }
-    return { refs, nomes, rel };
+    const grupos = new Map();
+    for (const g of b.grupos || []) grupos.set(chave(g.modelo), g);
+    return { refs, nomes, rel, grupos };
   }
   function id(p) {
     return p.id + '|' + p.pelicula.tipo.trim().toLowerCase();
@@ -62,6 +66,18 @@ const Peliculas = (() => {
     for (const e of s.pelTestes || []) mapa.set(e.variante + '|' + chave(e.modelo), e);
     return mapa;
   }
+  // O grupo classifica um vínculo já existente. Nunca cria um vínculo inverso.
+  function classificar(ref, k, base) {
+    const modelo = chave(ref.modelo);
+    if (modelo === k) return 'original';
+    const link = base.rel.get(k)?.get(ref.sku);
+    if (!link) return 'sem';
+    if (link[1] === 'Confirmada pela loja') return 'sim';
+    const alvo = base.grupos.get(k),
+      fonte = base.grupos.get(modelo);
+    if (!alvo || !fonte || link[1] !== 'Contagem confere') return 'base';
+    return alvo.bloco === fonte.bloco ? 'grupo' : 'alternativa';
+  }
   function avaliar(p, alvo, base, manual) {
     const k = chave(alvo);
     const teste = manual.get(id(p) + '|' + k);
@@ -70,11 +86,19 @@ const Peliculas = (() => {
     const ref = base.refs.get(p.pelicula.sku);
     const link = base.rel.get(k)?.get(p.pelicula.sku);
     if (!link || !ref || (ref.tipo && ref.tipo !== p.pelicula.tipo)) return { nivel: 'sem' };
-    return { nivel: link[1] === 'Confirmada pela loja' ? 'sim' : 'base', nota: link.join(' · ') };
+    const nivel = classificar(ref, k, base);
+    const g = base.grupos.get(k);
+    return {
+      nivel,
+      nota:
+        g && nivel !== 'sim'
+          ? 'Grupo ' + g.bloco + ' · A3 pág. ' + g.pagina + (nivel === 'base' ? ' · ' + link[1] : '')
+          : link.join(' · '),
+    };
   }
   function buscar(s, alvo, base, disponivel = (p) => p.estoque) {
     const manual = decisoes(s),
-      ordem = ['original', 'sim', 'talvez', 'base', 'nao', 'sem'];
+      ordem = ['original', 'sim', 'grupo', 'alternativa', 'talvez', 'base', 'nao', 'sem'];
     return s.produtos
       .filter((p) => p.pelicula)
       .map((p) => {
@@ -112,7 +136,7 @@ const Peliculas = (() => {
       for (const modelo of modelos.values()) {
         const r = avaliar(p, modelo, base, testes);
         if (['original', 'sim'].includes(r.nivel)) certos++;
-        if (['base', 'talvez'].includes(r.nivel)) pendentes++;
+        if (['base', 'grupo', 'alternativa', 'talvez'].includes(r.nivel)) pendentes++;
         const linha = [p.codigo, p.pelicula.tipo, modelo, r.nota || ''];
         if (r.nivel === 'sim') confirmadas.push(linha);
         if (r.nivel === 'nao') rejeitadas.push(linha);
@@ -154,6 +178,6 @@ const Peliculas = (() => {
       ],
     ];
   }
-  return { tipos, rotulos, chave, indexar, id, decisoes, avaliar, buscar, relatorios };
+  return { tipos, rotulos, chave, indexar, id, decisoes, classificar, avaliar, buscar, relatorios };
 })();
 if (typeof module !== 'undefined') module.exports = Peliculas;

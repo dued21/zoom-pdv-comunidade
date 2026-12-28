@@ -136,3 +136,26 @@ test('Falha de gravação reverte catálogo e saldo juntos. Reversão mantém pr
   B.substituir(sql, { hash: 'tres', refs });
   assert.equal(sql.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
 });
+
+test('A3 exige relação direcionada e preserva alertas e testes da loja', () => {
+  const b = base();
+  const k = P.chave('PC F3');
+  const link = b.rel.get(k).get(p.pelicula.sku);
+  link[1] = 'Contagem confere';
+  const nivel = () => P.avaliar(p, 'PC F3', b, new Map()).nivel;
+  assert.equal(nivel(), 'base');
+  b.grupos.set(P.chave('G22'), { bloco: 1, pagina: 1 });
+  b.grupos.set(k, { bloco: 1, pagina: 1 });
+  assert.equal(nivel(), 'grupo');
+  assert.equal(P.classificar(b.refs.get('ZP0001'), P.chave('G22'), b), 'sem');
+  b.grupos.set(k, { bloco: 2, pagina: 2 });
+  assert.equal(nivel(), 'alternativa');
+  for (const status of ['Busca ambígua', 'Lista parcial']) {
+    link[1] = status;
+    assert.equal(nivel(), 'base');
+  }
+  link[1] = 'Confirmada pela loja';
+  assert.equal(nivel(), 'sim');
+  const manual = P.decisoes({ pelTestes: [{ variante: P.id(p), modelo: 'Poco F3', nivel: 'nao' }] });
+  assert.equal(P.avaliar(p, 'PC F3', b, manual).nivel, 'nao');
+});
