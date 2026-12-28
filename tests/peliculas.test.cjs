@@ -159,3 +159,24 @@ test('A3 exige relação direcionada e preserva alertas e testes da loja', () =>
   const manual = P.decisoes({ pelTestes: [{ variante: P.id(p), modelo: 'Poco F3', nivel: 'nao' }] });
   assert.equal(P.avaliar(p, 'PC F3', b, manual).nivel, 'nao');
 });
+
+test('Lista parcial mantém o XR no grupo do iPhone 11 e respeita rejeições', () => {
+  const b = P.indexar({
+    modelos: ['iPhone 11', 'iPhone XR', 'iPhone 12'],
+    refs: [{ sku: 'A', principal: 1 }, { sku: 'B', principal: 2 }, { sku: 'C', principal: 3 }],
+    pares: [1, 0, 0, 0, 1, 0, 2, 0, 0],
+    notas: [['Ficha', 'Lista parcial']],
+    grupos: ['iPhone 11', 'iPhone XR', 'iPhone 12'].map((modelo, i) => ({ modelo, bloco: i < 2 ? 1 : 2, pagina: 1 })),
+  });
+  assert.equal(P.classificar(b.refs.get('A'), P.chave('IP XR'), b), 'grupo');
+  assert.equal(P.classificar(b.refs.get('C'), P.chave('IP11'), b), 'base');
+  assert.equal(P.classificar(b.refs.get('B'), P.chave('IP11 Pro'), b), 'sem');
+  const xr = { ...p, modelo: 'iPhone XR', pelicula: { sku: 'B', tipo: 'Vidro comum' } };
+  const s = { produtos: [xr] };
+  const [item] = P.buscar(s, 'IP11', b);
+  assert.equal(item.nivel, 'grupo');
+  assert.match(item.nota, /Lista parcial/);
+  assert.equal(item.ok, true);
+  s.pelTestes = [{ variante: P.id(xr), modelo: 'iPhone 11', nivel: 'nao' }];
+  assert.equal(P.buscar(s, 'IP11', b)[0].ok, false);
+});

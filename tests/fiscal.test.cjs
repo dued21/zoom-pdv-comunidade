@@ -67,7 +67,7 @@ test('rota fiscal entrega XML como anexo somente ao administrador', { timeout: 2
     "  return Response.json({ status: 'autorizado', ref: url.pathname.split('/').pop(), caminho_xml_nota_fiscal: '/arquivos/teste.xml' });",
     "};",
   ].join('\n'));
-  const porta = '57379';
+  const porta = '58179';
   const proc = spawn(process.execPath, ['--require', mock, process.env.ZOOM_TEST_ENTRY || 'zoom-pdv/server.js'], {
     env: { ...process.env, ZOOM_DADOS: dados, ZOOM_PORTA: porta, ZOOM_MICRO_LAN: '0', ZOOM_PORTAL_PORTA: '0',
       ZOOM_WHATSAPP_IA: '0', ZOOM_FOCUS_NFE_TOKEN_HOMOLOG: 'token-ficticio' },

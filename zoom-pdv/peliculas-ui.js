@@ -335,6 +335,7 @@ function pelResultados() {
   const nomes = pelNomes(),
     k = Peliculas.chave(q);
   const bloco = pelUI.base.grupos.get(k);
+  const parcial = bloco && [...(pelUI.base.rel.get(k)?.values() || [])].some(([, status]) => status === 'Lista parcial');
   const colegas = bloco
     ? [...pelUI.base.grupos.values()].filter((g) => g.bloco === bloco.bloco && Peliculas.chave(g.modelo) !== k)
     : [];
@@ -350,7 +351,7 @@ function pelResultados() {
  ${!guiar && nomes.length ? pelAtalhos(nomes, q) : ''}
  ${
    guiar
-     ? `<div class="zp-target"><div><small>Aparelho do cliente${bloco ? ' · Grupo ' + bloco.bloco + ' · A3 pág. ' + bloco.pagina : ''}</small><h2>${esc(alvo)}</h2></div>
+     ? `<div class="zp-target"><div><small>Aparelho do cliente${bloco ? ' · Grupo ' + bloco.bloco + ' · A3 pág. ' + bloco.pagina + (parcial ? ' · Lista parcial' : '') : ''}</small><h2>${esc(alvo)}</h2></div>
  <div><strong>${disponiveis ? disponiveis + (disponiveis === 1 ? ' opção disponível' : ' opções disponíveis') : !produtos.length ? 'Estoque sem cadastro' : pelUI.tipo ? 'Sem saldo para este tipo' : 'Sem opções disponíveis'}</strong>
  ${produtos.length ? pelBotao('pelVincular', 'Adicionar compatibilidade') : ''}</div></div>`
      : ''

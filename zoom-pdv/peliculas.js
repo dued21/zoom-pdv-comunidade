@@ -75,8 +75,10 @@ const Peliculas = (() => {
     if (link[1] === 'Confirmada pela loja') return 'sim';
     const alvo = base.grupos.get(k),
       fonte = base.grupos.get(modelo);
-    if (!alvo || !fonte || link[1] !== 'Contagem confere') return 'base';
-    return alvo.bloco === fonte.bloco ? 'grupo' : 'alternativa';
+    if (!alvo || !fonte) return 'base';
+    // O asterisco do A3 indica uma lista incompleta, sem invalidar os pares explícitos do bloco.
+    if (alvo.bloco === fonte.bloco && ['Contagem confere', 'Lista parcial'].includes(link[1])) return 'grupo';
+    return link[1] === 'Contagem confere' ? 'alternativa' : 'base';
   }
   function avaliar(p, alvo, base, manual) {
     const k = chave(alvo);
@@ -92,7 +94,7 @@ const Peliculas = (() => {
       nivel,
       nota:
         g && nivel !== 'sim'
-          ? 'Grupo ' + g.bloco + ' · A3 pág. ' + g.pagina + (nivel === 'base' ? ' · ' + link[1] : '')
+          ? 'Grupo ' + g.bloco + ' · A3 pág. ' + g.pagina + (link[1] !== 'Contagem confere' ? ' · ' + link[1] : '')
           : link.join(' · '),
     };
   }

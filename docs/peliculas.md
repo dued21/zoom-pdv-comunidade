@@ -1,4 +1,4 @@
-# Películas Compatíveis · Zoom PDV Comunidade 1.3.2
+# Películas Compatíveis · Zoom PDV Comunidade 1.3.3
 
 ## Instalar
 
@@ -23,7 +23,7 @@ O **Guia de encaixe** exibe referências que ainda não foram vinculadas ao esto
 
 Pesquise o modelo em **Consultar** ou **Vender**. Experimente IP15, IP 13 PM, RN13, RM NOTE 13, G22, A15 ou PC F3. Especifique 4G, 5G, Pro, Plus, Ultra ou Pro Max conforme o aparelho. As siglas são normalizadas e a correspondência de compatibilidade exige a versão exata. A leitura de um código de barras tem prioridade no caixa.
 
-Confira o estoque disponível, o tipo e a gaveta. Verde identifica o modelo original ou o mesmo bloco da tabela A3. Azul indica uma alternativa para o aparelho pesquisado. Dourado marca a confirmação da loja. Amarelo sinaliza listas parciais, ambiguidade, ressalvas ou teste pendente. Vermelho mostra rejeição. Cinza indica falta de informação. A lista de referências é apenas para consulta. Use **Adicionar ao carrinho** no produto físico disponível com caixa aberto. Qualquer aparelho que use aquele item reduz o mesmo saldo ao concluir a venda.
+Confira o estoque disponível, o tipo e a gaveta. Verde identifica o modelo original ou o mesmo bloco da tabela A3. Azul indica uma alternativa para o aparelho pesquisado. Dourado marca a confirmação da loja. O asterisco de lista parcial aparece no cabeçalho. Um par explícito no mesmo bloco continua verde mesmo em uma lista parcial. Amarelo sinaliza indicações parciais de outros blocos, ambiguidade, ressalvas ou teste pendente. Vermelho mostra rejeição. Cinza indica falta de informação. A lista de referências é apenas para consulta. Use **Adicionar ao carrinho** no produto físico disponível com caixa aberto. Qualquer aparelho que use aquele item reduz o mesmo saldo ao concluir a venda.
 
 Abra **Compatibilidades**, informe o aparelho e registre o resultado. **Adicionar compatibilidade** inclui uma indicação pendente. **Serviu perfeitamente**, **Serviu com ressalvas** e **Não serviu** registram a avaliação. Descreva problemas com sensor ou borda na observação. **Remover compatibilidade** suprime a sugestão inclusive após nova importação. Para reativar, avalie novamente. O histórico reúne cadastros, testes e movimentos.
 
@@ -52,6 +52,6 @@ A importação exige o servidor local SQLite disponível. Depois de carregar a b
 
 Antes de uma importação que altera o banco, o servidor cria `antes-peliculas-*.db` na pasta de backups. A transação substitui o catálogo e grava os produtos selecionados em conjunto. Preserve uma cópia completa com anexos. Valide a restauração numa pasta separada antes de substituir qualquer banco. Restaurar uma cópia antiga perde os movimentos posteriores se não houver reconciliação.
 
-Para recuar o esquema usando o código do projeto, encerre o PDV e rode `node installer/ReverterPeliculas.cjs origem.db copia-anterior.db`. O destino precisa ser novo. A ferramenta abre a origem somente para leitura, cria uma cópia, remove o catálogo, seus índices, a visão de variantes e a chave de versão nessa cópia e verifica a integridade SQLite. Produtos, históricos, decisões, vendas e movimentações são preservados. Uma versão antiga pode ignorar campos novos. Valide a cópia com a versão de destino antes de usar. Para reconstruir o catálogo na 1.3.2, importe somente a base.
+Para recuar o esquema usando o código do projeto, encerre o PDV e rode `node installer/ReverterPeliculas.cjs origem.db copia-anterior.db`. O destino precisa ser novo. A ferramenta abre a origem somente para leitura, cria uma cópia, remove o catálogo, seus índices, a visão de variantes e a chave de versão nessa cópia e verifica a integridade SQLite. Produtos, históricos, decisões, vendas e movimentações são preservados. Uma versão antiga pode ignorar campos novos. Valide a cópia com a versão de destino antes de usar. Para reconstruir o catálogo na 1.3.3, importe somente a base.
 
 Rode `npm test` para validar o código com dados fictícios. Para conferir o fluxo completo, use uma pasta temporária, importe somente a base, selecione uma referência, confira o produto, lance dez unidades e venda uma por um modelo compatível. Pesquise ambos os modelos e confira nove unidades no mesmo SKU. Reimporte e confira que uma rejeição manual continua valendo.
