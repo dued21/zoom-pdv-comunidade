@@ -948,3 +948,9 @@ img.foto.cart { width: 40px; height: 40px; border-radius: 9px; flex: none; }
 .zp #zp-catalogo .zp-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
 .zp #zp-catalogo .zp-controls .btn{min-height:36px}
 }
+.zp-extra{margin-top:14px;overflow-wrap:anywhere;border-left:4px solid var(--accent)}
+.zp-extra h3{font-size:17px;line-height:1.5;margin:12px 0 8px}
+.zp-extra p{margin:7px 0;line-height:1.5}
+.zp-extra .zp-bar:last-child{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.zp-extra a{color:var(--accent-txt);text-decoration:underline}
+.zp-extra .zp-actions,.zp-extra details{margin-top:12px}

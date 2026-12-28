@@ -95,9 +95,10 @@ async function pelCarregar() {
   pelUI.base = Peliculas.indexar({ refs: [], modelos: [], pares: [] });
   pelUI.hash = '';
   pelUI.carregando = hash;
-  const key = 'pel-a3-1-' + srv.bancoId + '-' + hash;
+  const key = 'pel-complemento-1-' + srv.bancoId + '-' + hash;
   try {
     let b = await idbGet(key).catch(() => null);
+    if (!b && !navigator.onLine) b = await idbGet('pel-a3-1-' + srv.bancoId + '-' + hash).catch(() => null);
     if (!b && !navigator.onLine) b = await idbGet('pel-' + srv.bancoId + '-' + hash).catch(() => null);
     if (!b || b.hash !== hash) {
       b = await operarLoja('peliculas/base');
@@ -125,7 +126,9 @@ function pelNoCaixa(q) {
   )
     return null;
   const resultados = Peliculas.buscar(state, q, pelUI.base, pelSaldo).filter((r) => r.nivel !== 'sem');
-  return resultados.length || (pelUI.base.nomes.has(k) && pelProdutos().length) ? resultados : null;
+  return resultados.length || pelUI.base.complemento.has(k) || (pelUI.base.nomes.has(k) && pelProdutos().length)
+    ? resultados
+    : null;
 }
 function pelGradeCaixa(lista) {
   const alvo = pelNome(pdvUI.busca);
@@ -164,9 +167,26 @@ function pelContar(q) {
   (state.pelBuscas ||= []).push({ id: idOperacao(), data: nowISO(), modelo });
   save({ evento: 'Consulta de película' });
 }
-const pelFamilias = ['Todas', 'iPhone', 'Galaxy', 'Moto', 'Redmi', 'Poco', 'Realme', 'Outros'];
+const pelFamilias = [
+  'Todas',
+  'iPhone',
+  'Galaxy',
+  'Moto',
+  'Redmi',
+  'Poco',
+  'Realme',
+  'Infinix',
+  'Honor',
+  'Oppo',
+  'Asus',
+  'LG',
+  'Lenovo',
+  'Huawei',
+  'Outros',
+];
 function pelFamilia(n) {
   const k = Peliculas.chave(n);
+  if (/^note20[45]g$/.test(k)) return 'Galaxy';
   return (
     pelFamilias.slice(1, -1).find((f) => k.startsWith(f.toLowerCase())) ||
     (/^(edge|razr)/.test(k) ? 'Moto' : 'Outros')
@@ -220,6 +240,43 @@ ACT.pelModelo = (el) => {
   IN.pelBusca(campo);
   if (!campo.value) campo.focus();
   else campo.scrollIntoView({ block: 'nearest' });
+};
+function pelFichaExtra(k) {
+  const b = pelUI.base,
+    ficha = b.complemento.get(k);
+  if (!ficha) return '';
+  const status = { FABRICANTE: 'Fabricante', CATÁLOGO: 'Catálogo', TESTAR: 'Testar', PENDENTE: 'Pendente' };
+  const aviso =
+    ficha.nivel === 'PENDENTE'
+      ? 'Sem equivalência verificada.'
+      : 'Teste a seco antes de colar. A indicação vale apenas para a marca e o tipo descritos.';
+  const opcoes = [...new Set(ficha.opcoes.map(Peliculas.chave))].filter(
+    (c) => c !== k && b.nomes.has(c) && b.candidatos.get(c)?.has(k)
+  );
+  const link = /^https:\/\//i.test(ficha.url)
+    ? `<a href="${esc(ficha.url)}" target="_blank" rel="noopener noreferrer">${esc(ficha.origem)} ↗</a>`
+    : esc(ficha.origem);
+  return `<section class="card zp-extra" aria-label="Ficha complementar">
+ <div class="zp-bar"><strong>Películas indicadas</strong><span class="zp-tag ${['FABRICANTE', 'CATÁLOGO'].includes(ficha.nivel) ? 'zp-alternativa' : ficha.nivel === 'TESTAR' ? 'zp-base' : 'zp-sem'}">${esc(status[ficha.nivel] || 'Verificar')}</span></div>
+ <h3>${esc(ficha.indicacao)}</h3><p>${esc(ficha.nota)}</p>
+ ${ficha.aviso ? `<p>${esc(ficha.aviso)}</p>` : ''}
+ <p class="muted">${aviso}</p>
+ ${opcoes.length ? `<details><summary>Consultar esses modelos · ${opcoes.length}</summary><div class="zp-actions">${opcoes.map((c) => pelBotao('pelModelo', esc(b.nomes.get(c)), `data-modelo="${esc(b.nomes.get(c))}"`)).join('')}</div></details>` : ''}
+ <div class="zp-bar"><span class="muted">Complemento · pág. ${esc(String(ficha.pagina))}</span>${link}
+ ${isAdmin() ? pelBotao('pelNovaExtra', 'Cadastrar película própria', `data-modelo="${esc(ficha.modelo)}"`) : ''}</div></section>`;
+}
+ACT.pelNovaExtra = (el) => {
+  if (!isAdmin()) return;
+  const modelo = el.dataset.modelo;
+  prodModal(null, {
+    nome: 'Película de tela - ' + modelo,
+    modelo,
+    categoria: 'Películas',
+    ativo: false,
+    estoqueMin: 0,
+    precoNaVenda: true,
+    pelicula: { tipo: '' },
+  });
 };
 function pelCatalogo(q, produtos) {
   const k = Peliculas.chave(q),
@@ -325,7 +382,7 @@ function pelResultados() {
         ${r.nota ? `<small class="muted">${esc(r.nota)}</small>` : ''}
         <div class="zp-bar"><b>${v.pendente ? 'Cadastro pendente' : p.precoNaVenda ? 'Preço na venda' : brl(p.preco)}</b>
         ${q && r.ok && srv.escopo !== 'estoque' ? pelBotao('pelAdd', 'Adicionar ao carrinho', extra, 'primary') : ''}</div>
-        <div class="zp-actions">${pelBotao('pelDetalhe', 'Compatibilidades', extra)}
+        <div class="zp-actions">${pelBotao('pelDetalhe', r.conferir ? 'Registrar teste de encaixe' : 'Compatibilidades', extra)}
         ${isAdmin() ? pelBotao('prodEdit', 'Editar', extra) : ''}</div></article>`;
             })
             .join('')}</div>`
@@ -335,7 +392,8 @@ function pelResultados() {
   const nomes = pelNomes(),
     k = Peliculas.chave(q);
   const bloco = pelUI.base.grupos.get(k);
-  const parcial = bloco && [...(pelUI.base.rel.get(k)?.values() || [])].some(([, status]) => status === 'Lista parcial');
+  const parcial =
+    bloco && [...(pelUI.base.rel.get(k)?.values() || [])].some(([, status]) => status === 'Lista parcial');
   const colegas = bloco
     ? [...pelUI.base.grupos.values()].filter((g) => g.bloco === bloco.bloco && Peliculas.chave(g.modelo) !== k)
     : [];
@@ -346,7 +404,7 @@ function pelResultados() {
   const vitrine = !q ? itens : encontrados;
   const visiveis = pelUI.soSaldo ? vitrine.filter((r) => (q ? r.ok : r.p.ativo && r.q > 0)) : vitrine;
   return `<div class="zp-bar zp-info">
- <span class="muted">${state.pelHash && pelUI.hash !== state.pelHash ? 'Carregando referências…' : pelUI.base.refs.size.toLocaleString('pt-BR') + ' referências'} · ${produtos.length} variantes na loja</span>
+ <span class="muted">${state.pelHash && pelUI.hash !== state.pelHash ? 'Carregando referências…' : pelUI.base.nomes.size.toLocaleString('pt-BR') + ' modelos'} · ${produtos.length} variantes na loja</span>
  ${q ? pelBotao('pelModelo', 'Trocar aparelho') : ''}</div>
  ${!guiar && nomes.length ? pelAtalhos(nomes, q) : ''}
  ${
@@ -356,6 +414,7 @@ function pelResultados() {
  ${produtos.length ? pelBotao('pelVincular', 'Adicionar compatibilidade') : ''}</div></div>`
      : ''
  }
+ ${guiar ? pelFichaExtra(k) : ''}
  ${!nomes.length && !state.pelHash ? '<p>Importe a base ou cadastre uma película para começar.</p>' : ''}
  ${colegas.length ? `<details class="zp-grupo-a3"><summary>Ver outros aparelhos do grupo · ${colegas.length}</summary><p class="muted">Toque no aparelho para consultar as opções dele.</p><div class="zp-actions">${colegas.map((g) => pelBotao('pelModelo', esc(g.modelo), `data-modelo="${esc(g.modelo)}"`)).join('')}</div></details>` : ''}
  ${guiar && versoes.length ? `<details class="zp-versions"><summary>Outras versões · ${versoes.length}</summary><div class="zp-actions">${versoes.map((n) => pelBotao('pelModelo', esc(n), `data-modelo="${esc(n)}"`)).join('')}</div></details>` : ''}

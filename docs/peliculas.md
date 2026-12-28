@@ -1,4 +1,4 @@
-# Películas Compatíveis · Zoom PDV Comunidade 1.3.3
+# Películas Compatíveis · Zoom PDV Comunidade 1.3.4
 
 ## Instalar
 
@@ -42,6 +42,12 @@ python installer/GruposA3.py tabela-a3.pdf zoom-pdv.db --gravar
 
 O primeiro comando confere nomes e relações sem gravar. O segundo guarda uma cópia SQLite verificada e atualiza somente os grupos do catálogo correspondente. Reabra o servidor e recarregue as telas. Ao mudar o catálogo, use a tabela correspondente. Se o navegador já tiver carregado essa versão sem os grupos, limpe somente a chave de cache do catálogo ou use um navegador novo para consultar, preservando os dados offline.
 
+## Fichas complementares
+
+Em servidores com complemento, a busca também mostra o modelo, as indicações específicas do fornecedor e as ressalvas do documento. Abra a fonte para conferir a variante. A ficha diferencia fabricante, catálogo, teste e pendência. Um modelo pendente pode ser pesquisado sem receber uma equivalência automática. As indicações têm direção e não recebem a marca de aprovação da loja.
+
+Se houver estoque de um modelo candidato, use **Registrar teste de encaixe** para avaliar a variante antes de usar a sugestão na venda. **Cadastrar película própria** abre o cadastro do modelo pesquisado. Os dados complementares ficam na tabela local `_zp_complemento` e acompanham a cópia completa do SQLite. O instalador não inclui os documentos internos.
+
 ## Relatórios
 
 Em **Relatórios**, escolha uma das sete consultas e exporte a tabela atual em PDF, CSV ou Excel (.xlsx). As vendas líquidas descontam devoluções. A procura agrupa consultas por modelo, inclusive sem venda, e ignora repetições imediatas. Sem estoque inclui inativos. A reposição considera ativos no mínimo ou abaixo dele e sugere atingir o dobro do mínimo, com pelo menos uma unidade. Cobertura separa originais e confirmadas de opções a testar. Confirmadas e rejeitadas mostram a decisão vigente.
@@ -52,6 +58,6 @@ A importação exige o servidor local SQLite disponível. Depois de carregar a b
 
 Antes de uma importação que altera o banco, o servidor cria `antes-peliculas-*.db` na pasta de backups. A transação substitui o catálogo e grava os produtos selecionados em conjunto. Preserve uma cópia completa com anexos. Valide a restauração numa pasta separada antes de substituir qualquer banco. Restaurar uma cópia antiga perde os movimentos posteriores se não houver reconciliação.
 
-Para recuar o esquema usando o código do projeto, encerre o PDV e rode `node installer/ReverterPeliculas.cjs origem.db copia-anterior.db`. O destino precisa ser novo. A ferramenta abre a origem somente para leitura, cria uma cópia, remove o catálogo, seus índices, a visão de variantes e a chave de versão nessa cópia e verifica a integridade SQLite. Produtos, históricos, decisões, vendas e movimentações são preservados. Uma versão antiga pode ignorar campos novos. Valide a cópia com a versão de destino antes de usar. Para reconstruir o catálogo na 1.3.3, importe somente a base.
+Para recuar o esquema usando o código do projeto, encerre o PDV e rode `node installer/ReverterPeliculas.cjs origem.db copia-anterior.db`. O destino precisa ser novo. A ferramenta abre a origem somente para leitura, cria uma cópia, remove o catálogo, seus índices, a visão de variantes e a chave de versão nessa cópia e verifica a integridade SQLite. Produtos, históricos, decisões, vendas e movimentações são preservados. Uma versão antiga pode ignorar campos novos. Valide a cópia com a versão de destino antes de usar. Para reconstruir o catálogo na 1.3.4, importe somente a base.
 
 Rode `npm test` para validar o código com dados fictícios. Para conferir o fluxo completo, use uma pasta temporária, importe somente a base, selecione uma referência, confira o produto, lance dez unidades e venda uma por um modelo compatível. Pesquise ambos os modelos e confira nove unidades no mesmo SKU. Reimporte e confira que uma rejeição manual continua valendo.

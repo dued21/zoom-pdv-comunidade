@@ -180,3 +180,24 @@ test('Lista parcial mantém o XR no grupo do iPhone 11 e respeita rejeições', 
   s.pelTestes = [{ variante: P.id(xr), modelo: 'iPhone 11', nivel: 'nao' }];
   assert.equal(P.buscar(s, 'IP11', b)[0].ok, false);
 });
+
+test('Complemento exige teste por variante e não inverte a indicação', () => {
+  const b = P.indexar({
+    modelos: ['Moto G22'], refs: [], pares: [],
+    complemento: [
+      { modelo: 'Moto G23', nivel: 'CATÁLOGO', opcoes: ['Moto G22'], origem: 'Teste', nota: 'Somente cerâmica' },
+      { modelo: 'Galaxy A55', nivel: 'PENDENTE', opcoes: ['Moto G22'] },
+    ],
+  });
+  assert.equal(b.nomes.size, 3);
+  const s = { produtos: [p] };
+  const [item] = P.buscar(s, 'G23', b);
+  assert.equal(item.conferir, true);
+  assert.equal(item.ok, false);
+  assert.equal(P.buscar(s, 'A55', b)[0].nivel, 'sem');
+  assert.equal(P.avaliar({ ...p, modelo: 'Moto G23' }, 'G22', b, new Map()).nivel, 'sem');
+  s.pelTestes = [{ variante: P.id(p), modelo: 'Moto G23', nivel: 'sim' }];
+  assert.equal(P.buscar(s, 'G23', b)[0].ok, true);
+  s.pelTestes.push({ variante: P.id(p), modelo: 'Moto G23', nivel: 'nao' });
+  assert.equal(P.buscar(s, 'G23', b)[0].ok, false);
+});

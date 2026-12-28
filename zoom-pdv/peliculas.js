@@ -37,6 +37,7 @@ const Peliculas = (() => {
       .replace(/^pc(?=[a-z]\d)/, 'poco')
       .replace(/^motorola(?=moto|edge|razr)/, '')
       .replace(/^(motorola)?([ge]\d)/, 'moto$2')
+      .replace(/^(?:samsung)?(?:galaxy)?note20(?=[45]g$)/, 'note20')
       .replace(/^samsung(?=galaxy)/, '')
       .replace(/^(samsung)?([asjm]\d)/, 'galaxy$2');
   }
@@ -56,7 +57,22 @@ const Peliculas = (() => {
     }
     const grupos = new Map();
     for (const g of b.grupos || []) grupos.set(chave(g.modelo), g);
-    return { refs, nomes, rel, grupos };
+    const complemento = new Map(),
+      candidatos = new Map();
+    for (const ficha of b.complemento || []) {
+      const k = chave(ficha.modelo);
+      if (!k || complemento.has(k)) continue;
+      if (!nomes.has(k)) nomes.set(k, ficha.modelo);
+      complemento.set(k, ficha);
+      if (ficha.nivel === 'PENDENTE') continue;
+      for (const modelo of ficha.opcoes) {
+        const c = chave(modelo);
+        if (!c || c === k) continue;
+        if (!candidatos.has(c)) candidatos.set(c, new Set());
+        candidatos.get(c).add(k);
+      }
+    }
+    return { refs, nomes, rel, grupos, complemento, candidatos };
   }
   function id(p) {
     return p.id + '|' + p.pelicula.tipo.trim().toLowerCase();
@@ -85,6 +101,11 @@ const Peliculas = (() => {
     const teste = manual.get(id(p) + '|' + k);
     if (teste) return { nivel: teste.nivel, nota: teste.nota || '', manual: true };
     if (k && k === chave(p.modelo)) return { nivel: 'original' };
+    // Uma indicação pode depender de uma marca ou material específico. Requer teste da variante.
+    if (base.candidatos.get(chave(p.modelo))?.has(k)) {
+      const ficha = base.complemento.get(k);
+      return { nivel: 'base', conferir: true, nota: ficha.origem + ' · ' + ficha.nota };
+    }
     const ref = base.refs.get(p.pelicula.sku);
     const link = base.rel.get(k)?.get(p.pelicula.sku);
     if (!link || !ref || (ref.tipo && ref.tipo !== p.pelicula.tipo)) return { nivel: 'sem' };
@@ -109,7 +130,7 @@ const Peliculas = (() => {
           ...item,
           p,
           q: disponivel(p),
-          ok: p.ativo && disponivel(p) > 0 && !['nao', 'sem'].includes(item.nivel),
+          ok: !item.conferir && p.ativo && disponivel(p) > 0 && !['nao', 'sem'].includes(item.nivel),
         };
       })
       .sort((a, b) => Number(b.ok) - Number(a.ok) || ordem.indexOf(a.nivel) - ordem.indexOf(b.nivel) || b.q - a.q);
@@ -131,6 +152,7 @@ const Peliculas = (() => {
     for (const p of ps) {
       const modelos = new Map();
       for (const alvo of base.refs.get(p.pelicula.sku)?.alvos || []) modelos.set(chave(alvo), alvo);
+      for (const alvo of base.candidatos.get(chave(p.modelo)) || []) modelos.set(alvo, base.nomes.get(alvo));
       modelos.set(chave(p.modelo), p.modelo);
       for (const t of testes.values()) if (t.variante === id(p)) modelos.set(chave(t.modelo), t.modelo);
       let certos = 0,
