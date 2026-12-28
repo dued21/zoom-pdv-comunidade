@@ -71,6 +71,8 @@ function pelDados(data, d, antes) {
 }
 function pelRegistrar(prodId, acao) {
   const p = prodById(prodId);
+  state.categorias ||= [];
+  if (p.categoria && !state.categorias.includes(p.categoria)) state.categorias.push(p.categoria);
   (state.pelHistorico ||= []).push({
     id: idOperacao(),
     data: nowISO(),
@@ -161,6 +163,144 @@ function pelContar(q) {
   (state.pelBuscas ||= []).push({ id: idOperacao(), data: nowISO(), modelo });
   save({ evento: 'Consulta de película' });
 }
+const pelFamilias = ['Todas', 'iPhone', 'Galaxy', 'Moto', 'Redmi', 'Poco', 'Realme', 'Outros'];
+function pelFamilia(n) {
+  const k = Peliculas.chave(n);
+  return (
+    pelFamilias.slice(1, -1).find((f) => k.startsWith(f.toLowerCase())) ||
+    (/^(edge|razr)/.test(k) ? 'Moto' : 'Outros')
+  );
+}
+function pelAtalhos(nomes, q) {
+  const chave = Peliculas.chave(q);
+  const lista = nomes.filter((n) =>
+    chave ? Peliculas.chave(n).includes(chave) : !pelUI.familia || pelFamilia(n) === pelUI.familia
+  );
+  const limite = pelUI.maxModelos || 18;
+  const botao = (n) =>
+    `<button type="button" class="zp-phone" data-act="pelModelo" data-modelo="${esc(n)}"><i aria-hidden="true"></i>${esc(n)}</button>`;
+  const recentes = [
+    ...new Set(
+      [...(state.pelBuscas || [])]
+        .reverse()
+        .map((b) => pelUI.base.nomes.get(Peliculas.chave(b.modelo)))
+        .filter(Boolean)
+    ),
+  ].slice(0, 5);
+  const grupos = pelFamilias.slice(1).filter((f) => nomes.some((n) => pelFamilia(n) === f));
+  const ordenada = [...lista].sort((a, b) => a.localeCompare(b, 'pt-BR', { numeric: true }));
+  if (!q && !pelUI.familia) {
+    const porFamilia = grupos.map((f) => ordenada.filter((n) => pelFamilia(n) === f));
+    ordenada.length = 0;
+    for (let i = 0; i < lista.length && ordenada.length < Math.min(limite, lista.length); i++) {
+      for (const g of porFamilia) if (g[i]) ordenada.push(g[i]);
+    }
+  }
+  return `<div class="zp-picker">
+ ${!q && recentes.length ? `<div class="zp-actions"><strong>Recentes</strong>${recentes.map(botao).join('')}</div>` : ''}
+ <div class="zp-bar"><h3>${q ? 'Selecione a versão exata' : 'Escolha o aparelho'}</h3><span class="muted">${lista.length.toLocaleString('pt-BR')} modelos</span></div>
+ ${q ? '' : `<div class="zp-actions zp-controls">${['Todas', ...grupos].map((f) => pelBotao('pelFamilia', f, `data-familia="${f}" aria-pressed="${(pelUI.familia || 'Todas') === f}"`)).join('')}</div>`}
+ <div class="zp-phones">${ordenada.slice(0, limite).map(botao).join('')}</div>
+ ${lista.length > limite ? pelBotao('pelOutros', 'Ver mais modelos') : ''}
+ ${!lista.length ? '<p class="muted">Modelo não encontrado. Confira a sigla ou tente outra versão.</p>' : ''}</div>`;
+}
+ACT.pelFamilia = (el) => {
+  pelUI.familia = el.dataset.familia === 'Todas' ? '' : el.dataset.familia;
+  pelUI.maxModelos = 18;
+  pelAtualizar();
+};
+ACT.pelOutros = () => {
+  pelUI.maxModelos = (pelUI.maxModelos || 18) + 36;
+  pelAtualizar();
+};
+ACT.pelModelo = (el) => {
+  const campo = $('#zp-busca');
+  campo.value = el.dataset.modelo || '';
+  IN.pelBusca(campo);
+  if (!campo.value) campo.focus();
+  else campo.scrollIntoView({ block: 'nearest' });
+};
+function pelCatalogo(q, produtos) {
+  const k = Peliculas.chave(q),
+    b = pelUI.base,
+    links = b.rel.get(k);
+  const vinculados = new Set(produtos.map((p) => p.pelicula.sku).filter(Boolean));
+  const grupos = [[], [], []];
+  for (const ref of b.refs.values()) {
+    const link = links?.get(ref.sku);
+    const original = Peliculas.chave(ref.modelo) === k;
+    if (!original && !link) continue;
+    if (vinculados.has(ref.sku)) continue;
+    grupos[original ? 0 : link?.[1] === 'Confirmada pela loja' ? 1 : 2].push(ref);
+  }
+  const total = grupos.reduce((a, g) => a + g.length, 0);
+  if (!total) return '';
+  const nomes = ['Original', 'Confirmada', 'A testar'];
+  const filtro = grupos[pelUI.filtroRef]?.length ? pelUI.filtroRef : -1;
+  const busca = Peliculas.chave(pelUI.refBusca);
+  const linhas = grupos
+    .flatMap((g, i) => g.map((ref) => ({ ref, i })))
+    .filter(
+      ({ ref, i }) =>
+        (filtro === -1 || i === filtro) &&
+        (!busca || Peliculas.chave(ref.modelo).includes(busca) || Peliculas.chave(ref.sku).includes(busca))
+    );
+  const limite = pelUI.maxRefs || 12;
+  const tab = (i, n) =>
+    pelBotao(
+      'pelRefFiltro',
+      (i < 0 ? 'Todas' : nomes[i]) + ' · ' + n,
+      `data-ref="${i}" aria-pressed="${filtro === i}"`
+    );
+  return `<section id="zp-catalogo">
+ <div class="zp-bar"><h3>Guia de encaixe</h3><span class="muted">Referências sem cadastro no estoque</span></div>
+ <div class="zp-bar"><div class="zp-actions zp-controls">${tab(-1, total)}${grupos.map((g, i) => (g.length ? tab(i, g.length) : '')).join('')}</div>
+ <input type="search" id="zp-refBusca" aria-label="Filtrar películas do guia" placeholder="Filtrar por modelo ou SKU" data-in="pelRefBusca" value="${esc(pelUI.refBusca || '')}"></div>
+ <div id="zp-refLista"><div class="zp-refs">${linhas
+   .slice(0, limite)
+   .map(
+     ({ ref, i }) => `<details class="zp-ref" data-tom="${i}">
+ <summary><span class="zp-ref-head"><small>${['✓ Original', '✓ Confirmada', '? A testar'][i]}</small><small>${esc(ref.sku)}</small></span>
+ <strong>${esc(ref.modelo)}</strong><span>${esc(ref.tipo || 'Película de tela')} <b aria-hidden="true">＋</b></span></summary>
+ <div class="zp-body">${esc(ref.nome)}<p>PDF · página ${ref.pagina}</p>
+ ${i === 2 ? 'Confira a borda, os sensores e a câmera antes de aplicar.' : i === 1 ? 'Use a versão indicada na embalagem.' : 'Modelo principal da referência.'}
+ ${isAdmin() ? pelBotao('pelNovaRef', 'Cadastrar película', `data-sku="${esc(ref.sku)}"`) : ''}</div></details>`
+   )
+   .join('')}</div>
+ ${!linhas.length ? '<p>Nenhuma referência com esse filtro.</p>' : ''}
+ ${linhas.length > limite ? pelBotao('pelRefMais', 'Mostrar mais · ' + (linhas.length - limite) + ' restantes') : ''}</div></section>`;
+}
+ACT.pelNovaRef = (el) => {
+  const r = pelUI.base.refs.get(el.dataset.sku);
+  if (!r || !isAdmin()) return;
+
+  prodModal(null, {
+    nome: r.nome,
+    modelo: r.modelo,
+    codigo: r.sku,
+    categoria: 'Películas',
+    ativo: false,
+    estoqueMin: 0,
+    precoNaVenda: true,
+    pelicula: { sku: r.sku, tipo: r.tipo },
+  });
+};
+ACT.pelRefFiltro = (el) => {
+  pelUI.filtroRef = +el.dataset.ref;
+  pelUI.maxRefs = 12;
+  pelAtualizar();
+};
+ACT.pelRefMais = () => {
+  pelUI.maxRefs = (pelUI.maxRefs || 12) + 24;
+  pelAtualizar();
+};
+IN.pelRefBusca = (el) => {
+  pelUI.refBusca = el.value;
+  pelUI.maxRefs = 12;
+  const t = document.createElement('template');
+  t.innerHTML = pelCatalogo(pelUI.q, pelProdutos());
+  $('#zp-refLista').replaceWith(t.content.querySelector('#zp-refLista'));
+};
 function pelResultados() {
   const q = pelUI.q.trim(),
     alvo = pelNome(q);
@@ -169,19 +309,6 @@ function pelResultados() {
     (r) => !pelUI.tipo || r.p.pelicula.tipo === pelUI.tipo
   );
   const encontrados = q ? itens.filter((r) => r.nivel !== 'sem') : itens;
-  const sugestoes = q
-    ? [...pelUI.base.refs.values()].filter(
-        (r) =>
-          Peliculas.chave(r.modelo) === Peliculas.chave(q) || pelUI.base.rel.get(Peliculas.chave(q))?.has(r.sku)
-      )
-    : [];
-  const opcoes = pelNomes()
-    .filter((n) => Peliculas.chave(n).startsWith(Peliculas.chave(q)))
-    .slice(0, 30);
-  const alternativas = encontrados.filter((r) => r.nivel !== 'original');
-  const listaVazia = !produtos.length && !q;
-  const semOriginal = !encontrados.some((r) => r.nivel === 'original' && r.ok);
-  const originais = encontrados.filter((r) => r.nivel === 'original');
   function secao(titulo, lista) {
     return (
       `<h3 class="zp-section">${titulo} · ${lista.length}</h3>` +
@@ -192,9 +319,9 @@ function pelResultados() {
               const p = r.p,
                 v = p.pelicula,
                 extra = `data-id="${p.id}" data-alvo="${esc(alvo)}"`;
-              return `<article class="card zp-item"><div class="zp-bar">${pelBadge(r)}<span class="muted">${esc(p.codigo)}</span></div>
+              return `<article class="card zp-item" data-nivel="${r.nivel}"><div class="zp-bar">${pelBadge(r)}<span class="muted">${esc(p.codigo)}</span></div>
         <h3>${esc(p.nome)}</h3><div>${esc(v.tipo)} · ${esc(p.modelo)}</div>
-        <div class="muted">${esc(v.local || 'Local não informado')} · ${p.ativo ? r.q + ' disponíveis' : 'Inativo · ' + p.estoque + ' un.'}</div>
+        <div class="zp-gaveta">${esc(v.local || 'Local não informado')} · ${p.ativo ? r.q + ' disponíveis' : 'Inativo · ' + p.estoque + ' un.'}</div>
         ${r.nota ? `<small class="muted">${esc(r.nota)}</small>` : ''}
         <div class="zp-bar"><b>${v.pendente ? 'Cadastro pendente' : p.precoNaVenda ? 'Preço na venda' : brl(p.preco)}</b>
         ${q && r.ok && srv.escopo !== 'estoque' ? pelBotao('pelAdd', 'Adicionar ao carrinho', extra, 'primary') : ''}</div>
@@ -205,26 +332,40 @@ function pelResultados() {
         : '<p class="muted">Nenhum produto nesta seção.</p>')
     );
   }
-  return `<datalist id="zp-modelos">${pelOpcoes(opcoes)}</datalist>
-    <div class="zp-bar"><span class="muted">${produtos.length} ${produtos.length === 1 ? 'variante' : 'variantes'} · ${pelUI.base.refs.size.toLocaleString('pt-BR')} referências · ${state.pelHash && pelUI.hash !== state.pelHash ? 'Base ainda não carregada' : 'Estoque compartilhado por SKU'}</span>
-    ${q ? pelBotao('pelVincular', 'Adicionar compatibilidade') : ''}</div>
-    ${
-      listaVazia
-        ? `<div class="card mt"><h3>Consulte um aparelho ou cadastre uma película</h3><p class="muted">Cada tipo tem seu próprio saldo. A pesquisa por um modelo compatível usa o mesmo SKU.</p></div>`
-        : q
-          ? `<h2>${esc(alvo)}</h2>
-    ${semOriginal && alternativas.some((r) => r.ok) ? secao('Alternativas e testes', alternativas) + secao('Película original', originais) : secao('Película original', originais) + secao('Alternativas e testes', alternativas)}`
-          : secao('Produtos cadastrados', itens)
-    }
-    ${Math.max(originais.length, alternativas.length) > (pelUI.limite || 40) ? pelBotao('pelMais', 'Mostrar mais') : ''}
-    ${
-      q && sugestoes.length
-        ? `<details class="card mt"><summary>Referências da base · ${sugestoes.length} (não representam estoque)</summary>
-      <p class="hint">Sugestões direcionais para teste. A decisão da loja aparece na ficha da variante.</p>
-      ${sugestoes.map((r) => `<p>${esc(r.sku)} · ${esc(r.nome)} · PDF p. ${r.pagina}</p>`).join('')}</details>`
-        : ''
-    }`;
+  const nomes = pelNomes(),
+    k = Peliculas.chave(q);
+  const versoes = k ? nomes.filter((n) => Peliculas.chave(n) !== k && Peliculas.chave(n).startsWith(k)) : [];
+  const exato = nomes.some((n) => Peliculas.chave(n) === k) || encontrados.length > 0;
+  const disponiveis = encontrados.filter((r) => r.ok).length;
+  const guiar = q && exato;
+  const vitrine = !q ? itens : encontrados;
+  const visiveis = pelUI.soSaldo ? vitrine.filter((r) => (q ? r.ok : r.p.ativo && r.q > 0)) : vitrine;
+  return `<div class="zp-bar zp-info">
+ <span class="muted">${state.pelHash && pelUI.hash !== state.pelHash ? 'Carregando referências…' : pelUI.base.refs.size.toLocaleString('pt-BR') + ' referências'} · ${produtos.length} variantes na loja</span>
+ ${q ? pelBotao('pelModelo', 'Trocar aparelho') : ''}</div>
+ ${!guiar && nomes.length ? pelAtalhos(nomes, q) : ''}
+ ${
+   guiar
+     ? `<div class="zp-target"><div><small>Aparelho do cliente</small><h2>${esc(alvo)}</h2></div>
+ <div><strong>${disponiveis ? disponiveis + (disponiveis === 1 ? ' opção disponível' : ' opções disponíveis') : !produtos.length ? 'Estoque sem cadastro' : pelUI.tipo ? 'Sem saldo para este tipo' : 'Sem opções disponíveis'}</strong>
+ ${produtos.length ? pelBotao('pelVincular', 'Adicionar compatibilidade') : ''}</div></div>`
+     : ''
+ }
+ ${!nomes.length && !state.pelHash ? '<p>Importe a base ou cadastre uma película para começar.</p>' : ''}
+ ${guiar && versoes.length ? `<details class="zp-versions"><summary>Outras versões · ${versoes.length}</summary><div class="zp-actions">${versoes.map((n) => pelBotao('pelModelo', esc(n), `data-modelo="${esc(n)}"`)).join('')}</div></details>` : ''}
+ ${
+   vitrine.length
+     ? `<div class="zp-bar zp-stock"><strong>Estoque da loja</strong>${pelBotao('pelSaldoFiltro', 'Somente disponíveis', `aria-pressed="${!!pelUI.soSaldo}"`)}</div>
+ ${visiveis.length ? secao(q ? 'Películas para o aparelho' : 'Produtos cadastrados', visiveis) : '<p>Nenhuma opção disponível com esse filtro.</p>'}
+ ${visiveis.length > (pelUI.limite || 40) ? pelBotao('pelMais', 'Mostrar mais') : ''}`
+     : ''
+ }
+ ${guiar ? pelCatalogo(q, produtos) : ''}`;
 }
+ACT.pelSaldoFiltro = () => {
+  pelUI.soSaldo = !pelUI.soSaldo;
+  pelAtualizar();
+};
 function pelAtualizar() {
   const el = $('#zp-results');
   if (el) el.innerHTML = pelResultados();
@@ -253,8 +394,8 @@ VIEWS.peliculas = {
         : aba === 'rel' && isAdmin()
           ? pelRelatorio()
           : `<div class="zp-search card">
-    <input class="search" type="search" list="zp-modelos" maxlength="100" id="zp-busca" aria-label="Modelo do aparelho" data-in="pelBusca" placeholder="Modelo ou sigla · IP 13 PM, G22, RN13…" value="${esc(pelUI.q)}">
-    <select data-ch="pelFiltro" aria-label="Tipo de película"><option value="">Todos os tipos</option>${pelTipos()
+    <input class="search" type="search" maxlength="100" id="zp-busca" aria-label="Modelo do aparelho" data-in="pelBusca" placeholder="Modelo ou sigla · IP 13 PM, G22, RN13…" value="${esc(pelUI.q)}">
+    <select ${pelProdutos().length ? '' : 'hidden'} data-ch="pelFiltro"  aria-label="Tipo de película"><option value="">Todos os tipos</option>${pelTipos()
       .map((t) => `<option ${t === pelUI.tipo ? 'selected' : ''}>${esc(t)}</option>`)
       .join('')}</select></div>
     <div id="zp-results">${pelResultados()}</div>`
@@ -280,12 +421,14 @@ ACT.pelAba = (el) => {
   render();
 };
 ACT.pelAbrir = () => {
+  Object.assign(pelUI, { refBusca: '', maxRefs: 12, filtroRef: -1, tipo: '', soSaldo: false });
   pelUI.q = pdvUI.busca;
   pelUI.aba = 'buscar';
   view = 'peliculas';
   render();
 };
 IN.pelBusca = (el) => {
+  Object.assign(pelUI, { refBusca: '', maxRefs: 12, filtroRef: -1, maxModelos: 18, soSaldo: false });
   pelUI.q = el.value;
   pelUI.limite = 40;
   pelAtualizar();
@@ -393,6 +536,8 @@ ACT.pelDecidir = (el) => {
   save({ evento: 'Teste de película' });
   closeAllModals();
   pelUI.q = modelo;
+  if ($('#zp-busca')) $('#zp-busca').value = modelo;
+  Object.assign(pelUI, { refBusca: '', filtroRef: -1, soSaldo: false });
   pelAtualizar();
   toast('Teste salvo para esta variante.', 'ok');
 };

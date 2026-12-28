@@ -2417,7 +2417,7 @@ function prodModal(id, modelo, seminovo = false) {
         <div class="row-flex"><button type="button" class="btn sm" data-act="prodFotoEscolher">${icon('camera')}<span id="prod-foto-txt">${p.foto ? 'Trocar foto' : 'Tirar ou escolher foto'}</span></button>
         <button type="button" class="btn sm link-danger" data-act="prodFotoTirar" id="prod-foto-del" ${p.foto ? '' : 'hidden'}>${traduzirTextoHtml("Remover")}</button></div></div></div>
     <div class="form-grid">
-    ${fld(traduzirTexto("Nome do produto *"), 'nome', p.nome, 'c8', 'required autofocus placeholder="Ex.: Samsung Galaxy A15 128GB Azul"')}${sel(traduzirTexto("Categoria"), 'categoria', state.categorias, p.categoria, 'c4')}
+    ${fld(traduzirTexto("Nome do produto *"), 'nome', p.nome, 'c8', 'required autofocus placeholder="Ex.: Samsung Galaxy A15 128GB Azul"')}${sel(traduzirTexto("Categoria"), 'categoria', p.pelicula ? [...new Set([...(state.categorias || []), 'Películas'])] : state.categorias, p.categoria, 'c4')}
     ${seminovo ? '' : pelCampos(p)}
     ${['marca', 'modelo'].map(campo => {
       const rotulo = campo === 'marca' ? 'Marca' : 'Modelo';

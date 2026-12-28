@@ -870,3 +870,65 @@ img.foto.cart { width: 40px; height: 40px; border-radius: 9px; flex: none; }
 #zp-previa input{width:auto}
 .zp-actions .btn{white-space:normal;height:auto;min-height:34px}
 @media(max-width:650px){.zp-search>*{width:100%!important}.zp-bar .btn,.zp-actions .btn{min-height:42px}.zp .card{padding:13px}.zp .toolbar{flex-wrap:wrap}.zp .tabs{overflow-x:auto;max-width:100%}}
+.zp-picker,.zp-stock,#zp-catalogo{margin:18px 0}
+.zp-picker h3,#zp-catalogo h3{margin:12px 0;font-size:18px;letter-spacing:-.35px}
+.zp-phones,.zp-refs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(188px,100%),1fr));gap:10px;margin:14px 0;align-items:start}
+.zp-phones{grid-template-columns:repeat(auto-fill,minmax(min(172px,100%),1fr));align-items:stretch}
+.zp-phone{display:flex;align-items:center;text-align:left;gap:11px;border:1px solid var(--line);background:var(--card);color:var(--text);font-weight:600;padding:13px;border-radius:12px;cursor:pointer;overflow-wrap:anywhere}
+.zp-phone i{flex:none;width:15px;height:25px;border:1.7px solid currentColor;border-radius:4px;color:var(--accent-txt);position:relative;background:var(--accent-soft)}
+.zp-phone i:after{content:"";position:absolute;inset:2px 3px auto;border-top:2px solid;border-radius:6px}
+.zp-phone:hover,.zp-ref:hover,.zp-ref[open]{border-color:var(--accent)}
+.zp-phone:hover,.zp .btn[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-txt);border-color:var(--accent)}
+.zp-target{display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:space-between;border-left:4px solid var(--accent);background:var(--accent-soft);border-radius:12px;padding:16px 20px}
+.zp-target small{color:var(--accent-txt);font-size:13px;font-weight:600}
+.zp .zp-target h2{margin:4px 0 0;font-size:26px;overflow-wrap:anywhere}
+.zp-target>div:last-child{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.zp-ref{background:var(--card);border:1px solid var(--line);border-radius:13px;overflow-wrap:anywhere}
+.zp-ref summary{list-style:none;padding:14px;display:grid;gap:9px}
+.zp-ref summary::-webkit-details-marker{display:none}
+.zp-ref span{display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:13px;font-weight:500}
+.zp-ref strong{font-size:17px;letter-spacing:-.3px}
+.zp-ref small{font-size:11px;font-weight:650}
+.zp-ref small:first-child{background:#fff0bf;color:#774000;padding:4px 7px;border-radius:6px}
+.zp-ref:not([data-tom="2"]) small:first-child{background:#d7f6e8;color:#116040}
+.zp-ref b{font-size:17px;color:var(--accent-txt)}
+.zp-ref[open] b{transform:rotate(45deg)}
+.zp-body{font-size:13px;line-height:1.45;padding:12px 14px;border-top:1px solid var(--line)}
+.zp-body .btn{display:block;margin-top:10px}
+#zp-refBusca{max-width:100%;width:236px}
+.zp-gaveta{font-weight:650;border-radius:8px;padding:9px;background:var(--soft)}
+.zp-item[data-nivel=sim],.zp-item[data-nivel=original]{border-top:3px solid #29ad72}
+.zp-item[data-nivel=nao]{border-top:3px solid #df5151}
+.zp-item[data-nivel=base],.zp-item[data-nivel=talvez]{border-top:3px solid #e6aa31}
+.zp .zp-stock{margin-bottom:8px;font-size:17px}
+.zp-stock+.zp-section{display:none}
+.zp .zp-search input#zp-busca{font-size:16px;min-height:46px}
+@media(max-width:650px){
+.zp-phones,.zp-refs{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.zp-phone,.zp-ref summary,.zp-body{padding:10px;font-size:13px}
+.zp-ref span{flex-wrap:wrap;gap:5px;font-size:12px}
+.zp-ref strong{font-size:15px}
+.zp-ref small{font-size:10px}
+.zp-controls{gap:6px}
+.zp .zp-controls .btn{padding:7px 10px}
+.zp-target{padding:13px;gap:6px}
+#zp-refBusca{width:100%}
+.zp .zp-info{font-size:12px}
+.zp-body .btn{white-space:normal;min-height:42px}
+}
+
+.zp-versions{margin:12px 0;color:var(--accent-txt)}
+.zp-versions .zp-actions{margin-top:9px}
+.zp-search [hidden]{display:none!important}
+@media(max-width:650px){
+.zp #zp-results>.zp-info{margin:8px 0}
+.zp .zp-search.card{padding:8px}
+.zp .zp-info span{max-width:55%}
+.zp .zp-target h2{font-size:21px}
+.zp .zp-target strong{font-size:12px}
+.zp #zp-catalogo{margin:8px 0}
+.zp #zp-catalogo>.zp-bar:first-child{gap:4px;font-size:12px}
+.zp #zp-catalogo h3{margin:7px 0}
+.zp #zp-catalogo .zp-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+.zp #zp-catalogo .zp-controls .btn{min-height:36px}
+}

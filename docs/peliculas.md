@@ -1,4 +1,4 @@
-# Películas Compatíveis · Zoom PDV Comunidade 1.3.0
+# Películas Compatíveis · Zoom PDV Comunidade 1.3.1
 
 ## Instalar
 
@@ -16,6 +16,10 @@ O importador aceita o layout Zoom dos arquivos `Zoom_Peliculas_Modelos.pdf` (Rep
 - Use **+ Nova película** para itens avulsos e outras variantes. Cada tipo tem cadastro e código próprios. É possível digitar um tipo personalizado. Uma referência pode orientar tipos diferentes quando a base não restringir o tipo. Nunca crie outro saldo apenas para adicionar um aparelho compatível.
 
 ## Balcão e testes
+
+Em **Consultar**, escolha uma família e toque no modelo ou use os atalhos das últimas consultas. Confira **Outras versões** antes de aplicar. Para voltar, use **Trocar aparelho**.
+
+O **Guia de encaixe** exibe referências que ainda não foram vinculadas ao estoque. Filtre por original, confirmada ou a testar. A busca dentro do guia aceita o modelo da película e o SKU. Abra um cartão para conferir tipo e página no PDF. O administrador pode abrir **Cadastrar película** com os dados da referência preenchidos. Confira o tipo, o custo e o preço antes de salvar. Produtos já vinculados ficam na seção de estoque, onde **Somente disponíveis** filtra pelo saldo do balcão.
 
 Pesquise o modelo em **Consultar** ou **Vender**. Experimente IP15, IP 13 PM, RN13, RM NOTE 13, G22, A15 ou PC F3. Especifique 4G, 5G, Pro, Plus, Ultra ou Pro Max conforme o aparelho. As siglas são normalizadas e a correspondência de compatibilidade exige a versão exata. A leitura de um código de barras tem prioridade no caixa.
 
@@ -35,6 +39,6 @@ A importação exige o servidor local SQLite disponível. Depois de carregar a b
 
 Antes de uma importação que altera o banco, o servidor cria `antes-peliculas-*.db` na pasta de backups. A transação substitui o catálogo e grava os produtos selecionados em conjunto. Preserve uma cópia completa com anexos. Valide a restauração numa pasta separada antes de substituir qualquer banco. Restaurar uma cópia antiga perde os movimentos posteriores se não houver reconciliação.
 
-Para recuar o esquema usando o código do projeto, encerre o PDV e rode `node installer/ReverterPeliculas.cjs origem.db copia-anterior.db`. O destino precisa ser novo. A ferramenta abre a origem somente para leitura, cria uma cópia, remove o catálogo, seus índices, a visão de variantes e a chave de versão nessa cópia e verifica a integridade SQLite. Produtos, históricos, decisões, vendas e movimentações são preservados. Uma versão antiga pode ignorar campos novos. Valide a cópia com a versão de destino antes de usar. Para reconstruir o catálogo na 1.3.0, importe somente a base.
+Para recuar o esquema usando o código do projeto, encerre o PDV e rode `node installer/ReverterPeliculas.cjs origem.db copia-anterior.db`. O destino precisa ser novo. A ferramenta abre a origem somente para leitura, cria uma cópia, remove o catálogo, seus índices, a visão de variantes e a chave de versão nessa cópia e verifica a integridade SQLite. Produtos, históricos, decisões, vendas e movimentações são preservados. Uma versão antiga pode ignorar campos novos. Valide a cópia com a versão de destino antes de usar. Para reconstruir o catálogo na 1.3.1, importe somente a base.
 
 Rode `npm test` para validar o código com dados fictícios. Para conferir o fluxo completo, use uma pasta temporária, importe somente a base, selecione uma referência, confira o produto, lance dez unidades e venda uma por um modelo compatível. Pesquise ambos os modelos e confira nove unidades no mesmo SKU. Reimporte e confira que uma rejeição manual continua valendo.
