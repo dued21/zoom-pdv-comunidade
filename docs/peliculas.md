@@ -1,4 +1,4 @@
-# Películas Compatíveis · Zoom PDV Comunidade 1.3.4
+# Películas Compatíveis · Zoom PDV Comunidade 1.3.5
 
 ## Instalar
 
@@ -47,6 +47,12 @@ O primeiro comando confere nomes e relações sem gravar. O segundo guarda uma c
 Em servidores com complemento, a busca também mostra o modelo, as indicações específicas do fornecedor e as ressalvas do documento. Abra a fonte para conferir a variante. A ficha diferencia fabricante, catálogo, teste e pendência. Um modelo pendente pode ser pesquisado sem receber uma equivalência automática. As indicações têm direção e não recebem a marca de aprovação da loja.
 
 Se houver estoque de um modelo candidato, use **Registrar teste de encaixe** para avaliar a variante antes de usar a sugestão na venda. **Cadastrar película própria** abre o cadastro do modelo pesquisado. Os dados complementares ficam na tabela local `_zp_complemento` e acompanham a cópia completa do SQLite. O instalador não inclui os documentos internos.
+
+## Venda por unidade
+
+Nos produtos com a marcação interna de película unitária, use **Modelo (opcional)** no carrinho para identificar o aparelho. É possível fechar a venda sem escolher. Para aparelhos diferentes, adicione uma linha por modelo. O saldo continua compartilhado pelo tipo de película. A seleção não confirma a compatibilidade.
+
+O aviso **Saldo provisório** identifica quantidades ainda sem contagem física. Após ajustar o saldo no estoque, desmarque o aviso na edição do produto. O custo precisa ser informado para calcular a margem corretamente.
 
 ## Relatórios
 

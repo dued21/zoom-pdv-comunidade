@@ -1488,7 +1488,7 @@ function pdvGrid() {
     ${fotoUrl(p.foto) ? `<span class="pfoto">${fotoTag(p.foto)}</span>` : ''}
     <span class="tag" style="${catStyle(p.categoria)}">${esc(p.categoria)}</span>
     <span class="pn">${esc(nomeProduto(p))}</span><span class="ps">${esc(p.marca || '')}${p.codigo ? ' · ' + esc(p.codigo) : ''}</span>
-    <span class="pp num">${p.precoNaVenda ? traduzirTextoHtml("Digitar preço") : brl(p.preco)}</span><span class="ps ${estoqueBalcao(p) <= p.estoqueMin ? 'low' : ''}">${estoqueBalcao(p) <= 0 ? 'Sem saldo disponível' : 'Disponível: ' + estoqueBalcao(p)}</span></button>`).join('');
+    <span class="pp num">${p.precoNaVenda ? traduzirTextoHtml("Digitar preço") : brl(p.preco)}</span><span class="ps ${estoqueBalcao(p) <= p.estoqueMin ? 'low' : ''}">${estoqueBalcao(p) <= 0 ? 'Sem saldo disponível' : (p.saldoProvisorio ? 'Saldo provisório: ' : 'Disponível: ') + estoqueBalcao(p)}</span></button>`).join('');
 }
 function pdvCart() {
   const t = cartTotals();
@@ -1499,7 +1499,7 @@ function pdvCart() {
   ${pdv.trocaId ? `<div class="alert">Venda de substituição da troca nº ${pad(state.devolucoes.find(d => d.id === pdv.trocaId)?.vendaNum || 0, 6)}</div>` : ''}
   <div class="cart-lines">${pdv.itens.length ? pdv.itens.map(i => `<div class="cart-line${i.key === cartNovo ? ' novo' : ''}">
       <div class="cl-info">${i.prodId && prodById(i.prodId) ? fotoTag(prodById(i.prodId).foto, 'cart') : ''}<div><div class="cl-name" data-act="cartEdit" data-key="${i.key}" title="${traduzirTextoHtml("Editar item, desconto ou brinde")}">${esc(nomeItemVenda(i))}</div>
-      ${produtoExigeModelo(i) ? `<button type="button" class="btn sm" data-act="cartModelo" data-key="${i.key}">${traduzirTextoHtml(i.modeloVendido ? 'Alterar modelo' : 'Escolher modelo para venda')}</button>` : ''}
+      ${permiteModelo(i) ? `<button type="button" class="btn sm" data-act="cartModelo" data-key="${i.key}">${traduzirTextoHtml(i.modeloVendido ? 'Alterar modelo' : modeloOpcional(i) ? 'Modelo (opcional)' : 'Escolher modelo para venda')}</button>` : ''}
       <div class="cl-sub">${brl(i.preco)}${i.qtd > 1 ? ' × ' + i.qtd : ''}${i.desc ? ` · <span class="pos">−${brl(i.desc)}</span>` : ''}</div>
       ${i.imeiReq ? `<input class="imei ${i.imei ? '' : 'need'}" data-in="cartImei" data-key="${i.key}" placeholder="${traduzirTextoHtml("IMEI / nº de série")}" value="${esc(i.imei)}">
         ${unidadesDisponiveis(i.prodId, i).length ? `<button class="btn sm" data-act="cartEscolherSerie" data-key="${i.key}">Selecionar aparelho</button>` : ''}` : ''}</div></div>
@@ -1615,7 +1615,7 @@ function addToCart(p, qtd = 1, unitario = null, aparelho = '') {
     cartNovo = pdv.itens.at(-1).key;
   }
   else {
-    const ex = !aparelho && !p.modeloNaVenda && pdv.itens.find(i => i.prodId === p.id && !i.imeiReq && !i.brinde && !i.modeloVendido && i.preco === preco && i.custo === p.custo && temCustoRegistrado(i) === temCustoRegistrado(p));
+    const ex = !aparelho && !p.modeloNaVenda && !p.pelicula?.unitaria && pdv.itens.find(i => i.prodId === p.id && !i.imeiReq && !i.brinde && !i.modeloVendido && i.preco === preco && i.custo === p.custo && temCustoRegistrado(i) === temCustoRegistrado(p));
     if (ex) { ex.qtd += qtd; cartNovo = ex.key; } else { const it = { key: uid(), prodId: p.id, ...(aparelho && {modeloVendido: aparelho}), nome: nomeProduto(p), qtd, preco, custo: p.custo, custoInformado: p.custoInformado === true, desc: 0, imei: '' }; pdv.itens.push(it); cartNovo = it.key; }
   }
   renderCart(); return true;
@@ -1623,19 +1623,25 @@ function addToCart(p, qtd = 1, unitario = null, aparelho = '') {
 ACT.addProd = el => { addToCart(prodById(+el.dataset.id)); };
 const cartItem = key => pdv.itens.find(i => i.key === key);
 const produtoExigeModelo = item => !!(item.prodId && prodById(item.prodId)?.modeloNaVenda);
+const modeloOpcional = i => !!(i.prodId && prodById(i.prodId)?.pelicula?.unitaria && !produtoExigeModelo(i));
+const permiteModelo = i => produtoExigeModelo(i) || modeloOpcional(i);
 const linhaSemModelo = () => pdv.itens.find(i => {
   if (!produtoExigeModelo(i)) return false;
   const modelos = prodById(i.prodId).modelosVenda;
   return !i.modeloVendido?.trim() || (modelos?.length && !modelos.includes(i.modeloVendido));
 });
 function escolherModeloVenda(item, continuar) {
-  const ativo = () => cartItem(item.key) === item && produtoExigeModelo(item);
+  const ativo = () => cartItem(item.key) === item && permiteModelo(item);
   const produto = prodById(item.prodId);
   const aplicar = modelo => {
     item.modeloVendido = modelo;
     renderCart();
     continuar?.();
   };
+  if (modeloOpcional(item) && pelUI.base.nomes.size) {
+    const modelos = [...pelUI.base.nomes.values()];
+    return abrirSeletorAparelho('modelo', { marca: '' }, ativo, aplicar, undefined, modelos);
+  }
   if (produto.modelosVenda?.length) {
     return abrirSeletorAparelho('modelo', { marca: '' }, ativo, aplicar, undefined, produto.modelosVenda);
   }
@@ -1647,7 +1653,7 @@ function escolherModeloVenda(item, continuar) {
 }
 ACT.cartModelo = el => {
   const item = cartItem(el.dataset.key);
-  if (item && produtoExigeModelo(item)) escolherModeloVenda(item);
+  if (item && permiteModelo(item)) escolherModeloVenda(item);
 };
 function unidadesDisponiveis(prodId, linha) {
   const usados = new Set(pdv.itens.filter(i => i !== linha).map(i => (i.imei || '').trim().toUpperCase()));
@@ -2564,6 +2570,7 @@ FORMS.produto = async f => {
   if (!pelDados(data,d,pAtual)) return;
   data.precoNaVenda = d.precoNaVenda === true;
   data.modeloNaVenda = d.modeloNaVenda === true;
+  if (pAtual?.pelicula?.unitaria) data.saldoProvisorio = d.saldoProvisorio === true;
   data.modelosVenda = [...new Set((d.modelosVenda || '').split(/\r?\n/).map(m => m.trim()).filter(Boolean))];
   if (data.modelosVenda.length > 200 || data.modelosVenda.some(m => m.length > 100)) {
     return toast(traduzirTexto('Use até 200 modelos de até 100 caracteres cada.'), 'warn');

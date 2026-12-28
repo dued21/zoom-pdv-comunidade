@@ -1,5 +1,5 @@
 #define ProductName "Zoom PDV Comunidade"
-#define ProductVersion "1.3.4"
+#define ProductVersion "1.3.5"
 
 [Setup]
 AppId={{02534751-0C24-49D1-A09F-11E4AA4E2B20}

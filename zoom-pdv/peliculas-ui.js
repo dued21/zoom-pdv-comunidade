@@ -18,7 +18,7 @@ const pelTipos = () => [...new Set([...Peliculas.tipos, ...pelProdutos().map((p)
 const pelNomes = () => [
   ...new Set([
     ...pelUI.base.nomes.values(),
-    ...pelProdutos().map((p) => p.modelo),
+    ...pelProdutos().map((p) => p.modelo).filter(Boolean),
     ...(state.pelTestes || []).map((e) => e.modelo),
   ]),
 ];
@@ -37,6 +37,7 @@ function pelCampos(p) {
     ${fld('Referência da base', 'pelSku', v.sku, 'c4', 'maxlength="16" list="zp-skus" placeholder="ZP…"')}
     <datalist id="zp-tipos">${pelOpcoes(pelTipos())}</datalist>
     <datalist id="zp-skus">${[...pelUI.base.refs.values()].map((r) => `<option value="${esc(r.sku)}">${esc(r.modelo)}</option>`).join('')}</datalist></div>
+    ${v.unitaria ? chk('Saldo provisório até a contagem física', 'saldoProvisorio', p.saldoProvisorio, 'c12') : ''}
     <p class="hint">Preencha Modelo abaixo com o aparelho principal. Cada tipo usa um SKU e saldo próprios. O código ZP vincula as sugestões da base.</p></details>`;
 }
 function pelDados(data, d, antes) {
@@ -51,7 +52,8 @@ function pelDados(data, d, antes) {
   const tipo = d.pelTipo?.trim(),
     sku = (d.pelSku || '').trim().toUpperCase(),
     ref = pelUI.base.refs.get(sku);
-  if (!tipo || !data.modelo || !Peliculas.chave(data.modelo) || (sku && !/^ZP\d{4}$/.test(sku))) {
+  const unitaria = antes?.pelicula?.unitaria && !sku && !data.modelo;
+  if (!tipo || (!unitaria && !Peliculas.chave(data.modelo)) || (sku && !/^ZP\d{4}$/.test(sku))) {
     toast('Confira tipo, referência e modelo principal da película.', 'warn');
     return false;
   }
@@ -66,7 +68,7 @@ function pelDados(data, d, antes) {
     toast('Já existe uma película desse tipo vinculada à referência.', 'warn');
     return false;
   }
-  data.pelicula = { tipo, sku, local: d.pelLocal.trim() };
+  data.pelicula = { tipo, sku, local: d.pelLocal.trim(), ...(unitaria && { unitaria: true }) };
   return true;
 }
 function pelRegistrar(prodId, acao) {
@@ -377,8 +379,8 @@ function pelResultados() {
                 v = p.pelicula,
                 extra = `data-id="${p.id}" data-alvo="${esc(alvo)}"`;
               return `<article class="card zp-item" data-nivel="${r.nivel}"><div class="zp-bar">${pelBadge(r)}<span class="muted">${esc(p.codigo)}</span></div>
-        <h3>${esc(p.nome)}</h3><div>${esc(v.tipo)} · ${esc(p.modelo)}</div>
-        <div class="zp-gaveta">${esc(v.local || 'Local não informado')} · ${p.ativo ? r.q + ' disponíveis' : 'Inativo · ' + p.estoque + ' un.'}</div>
+        <h3>${esc(p.nome)}</h3><div>${esc(v.tipo)} · ${v.unitaria ? 'Por unidade' : esc(p.modelo)}</div>
+        <div class="zp-gaveta">${esc(v.local || 'Local não informado')} · ${p.ativo ? r.q + (p.saldoProvisorio ? ' (provisório)' : ' disponíveis') : 'Inativo · ' + p.estoque + ' un.'}</div>
         ${r.nota ? `<small class="muted">${esc(r.nota)}</small>` : ''}
         <div class="zp-bar"><b>${v.pendente ? 'Cadastro pendente' : p.precoNaVenda ? 'Preço na venda' : brl(p.preco)}</b>
         ${q && r.ok && srv.escopo !== 'estoque' ? pelBotao('pelAdd', 'Adicionar ao carrinho', extra, 'primary') : ''}</div>
@@ -532,7 +534,7 @@ function pelDetalhe(id, alvo) {
     v = p.pelicula,
     testes = Peliculas.decisoes(state),
     nomes = new Map(pelUI.base.nomes);
-  nomes.set(Peliculas.chave(p.modelo), p.modelo);
+  if (p.modelo) nomes.set(Peliculas.chave(p.modelo), p.modelo);
   for (const t of testes.values())
     if (t.variante === Peliculas.id(p)) nomes.set(Peliculas.chave(t.modelo), t.modelo);
   const comp = [...nomes.values()]
