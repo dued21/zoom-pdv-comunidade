@@ -997,3 +997,15 @@ img.foto.cart { width: 40px; height: 40px; border-radius: 9px; flex: none; }
 #versao-pdv-atual { background:var(--soft); padding:14px; border-radius:12px; margin-bottom:18px }
 @media(max-width:1350px){.top .versoes-pdv span {display:none}}
 @media print {#zu-barra,.top .versoes-pdv.btn{display:none}}
+
+.top .sino-pdv.icon-btn { position:relative; display:inline-flex; align-items:center; justify-content:center; flex:none }
+.sino-pdv b:not([hidden]) { position:absolute; top:-5px; right:-5px; border-radius:20px; min-width:17px; padding:1px 4px; font-size:11px; line-height:15px; background:#d93743; color:white; box-shadow:0 0 0 2px var(--top) }
+#pdv-lembrete { position:fixed; top:72px; right:16px; z-index:40; width:min(355px,calc(100vw - 32px)); background:var(--card); color:var(--text); border:1px solid var(--line); box-shadow:0 8px 32px #00163530; padding:18px; border-radius:16px }
+#pdv-lembrete .x { position:absolute; top:10px; right:10px; font-size:18px; color:var(--muted); background:var(--soft); border:0; border-radius:50%; width:28px; height:28px; cursor:pointer }
+#pdv-lembrete strong { display:block; padding-right:25px }
+.aviso-pdv { overflow-wrap:anywhere; font-size:14px }
+.aviso-pdv p,.aviso-pdv small { color:var(--muted); margin:7px 0; line-height:1.45 }
+.aviso-pdv div { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px }
+.aviso-pdv + .aviso-pdv { border-top:1px solid var(--line); margin-top:16px; padding-top:16px }
+@media print {#pdv-lembrete,.top .sino-pdv.icon-btn { display:none!important }}
+body:has(.cart-line,.modal-bg,.zoom-update:not([hidden]) section,#zu-barra:not([hidden])) #pdv-lembrete { display:none }

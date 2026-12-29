@@ -1129,7 +1129,7 @@ function render() {
   const app = $('#app');
   const scroll = telaMovel.matches && view === ultimaView ? $('#content')?.scrollTop : 0;
   if ((!user || view !== 'microscopio') && ultimaView === 'microscopio') microscopio.parar();
-  if (!user) { ultimaView = null; app.innerHTML = loginView(); if (!emToqueMovel()) setTimeout(() => $('#login-pin')?.focus(), 30); return; }
+  if (!user) { ultimaView = null; app.innerHTML = loginView(); window.atualizarAvisosPDV?.(); if (!emToqueMovel()) setTimeout(() => $('#login-pin')?.focus(), 30); return; }
   let V = VIEWS[view];
   if (!V || !podeVerTela(view)) { view = srv.escopo === 'estoque' ? 'estoque' : 'dashboard'; V = VIEWS[view]; }
   const cx = caixaAberto();
@@ -1143,6 +1143,8 @@ function render() {
   </aside>
   <main class="main"><header class="top"><h1>${traduzirTextoHtml(V.title)}</h1><div class="sp"></div>
     ${typeof botaoVersaoPDV === 'function' ? botaoVersaoPDV() : ''}
+    <button class="icon-btn sino-pdv" type="button" data-act="avisosLoja" title="${idiomaPdv==='en'?'Notifications':'Notificações'}" aria-label="${idiomaPdv==='en'?'Notifications':'Notificações'}">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 5 2 6 2 8H4c0-2 2-3 2-8M10 21h4"/></svg><b hidden></b></button>
     ${srv.on ? `<button class="sync-movel" data-act="syncPainel"><i></i><span></span></button>` : ''}
     <span id="save-ind"></span>${srv.on ? ("<button class=\"btn sm\" data-act=\"syncPainel\">" + traduzirTextoHtml("Sincronização") + "</button>") : ''}
     <button class="pill ${cx ? 'ok' : ''}" data-act="nav" data-v="caixa"><i class="dot"></i>${traduzirTextoHtml(cx ? 'Caixa aberto' : 'Caixa fechado')}</button>
@@ -1159,7 +1161,7 @@ function render() {
   </nav>`;
   ultimaView = view; // a animação de entrada só roda ao trocar de tela, não quando os dados chegam de outro aparelho
   if (scroll) $('#content').scrollTop = scroll;
-  updateSaveInd(); tick();
+  updateSaveInd(); tick(); window.atualizarAvisosPDV?.();
   if (V.mount) V.mount();
   if (view==='produtos') pelCarregar();
 }

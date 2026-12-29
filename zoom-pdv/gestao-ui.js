@@ -934,3 +934,138 @@ if (['127.0.0.1','localhost'].includes(location.hostname)) {
     finally { consultando = false; }
   },500);
 }
+
+// Lembretes derivados dos dados atuais. Só o adiamento e a leitura ficam neste navegador.
+(() => {
+  const hora = 3600000, t = textoVersao;
+  const memoria = new Map();
+  const chave = () => 'zoom-avisos-v1-' + (srv.bancoId || 'local') + '-' + user.id;
+  function ler() {
+    try { return JSON.parse(localStorage.getItem(chave()) || '{}') || {}; }
+    catch { return memoria.get(chave()) || {}; }
+  }
+  function guardar(dados) {
+    memoria.set(chave(),dados);
+    try { localStorage.setItem(chave(),JSON.stringify(dados)); } catch {}
+  }
+  function pendencias() {
+    const lista = [], agora = Date.now(), hoje = dayKey(), prefs = ler();
+    function add(tipo, ref, tela, titulo, detalhe, acao) {
+      const pref = prefs[tipo]?.ref === ref ? prefs[tipo] : {};
+      lista.push({tipo,ref,tela,titulo,detalhe,acao,ate:pref.ate>agora ? pref.ate : 0,visto:pref.visto===hoje});
+    }
+    const caixa = caixaAberto();
+    if (caixa && podeVerTela('caixa')) {
+      const tempo = agora - Date.parse(caixa.abertura);
+      if (tempo>=0 && (tempo>=10*hora || dayKey(caixa.abertura)!==hoje)) {
+        const h = Math.floor(tempo/hora), m = Math.floor(tempo/60000%60);
+        const duracao = h ? h+'h'+(m ? ' '+m+'min' : '') : m+'min';
+        add('caixa',caixa.id+'-'+caixa.abertura,'caixa',t('Caixa aberto há ','Register open for ')+duracao,
+          t('Aberto em ','Opened on ')+fmtDT(caixa.abertura)+t('. Já terminou o expediente?','. Finished for the day?'),t('Conferir caixa','Review register'));
+      }
+    }
+    if (podeVerTela('compras')) {
+      const faltas = pendentesCompra().filter(f=>agora-Date.parse(f.atualizado || f.criado)>=24*hora);
+      if (faltas.length) {
+        const itens = faltas.slice(0,3).map(f=>f.qtd+' × '+f.nome).join(' · ');
+        add('faltas',faltas.map(f=>f.id+'-'+f.versao).sort().join(','),'compras',
+          t('Já comprou o que faltava?','Did you buy the missing items?'),
+          itens+(faltas.length>3?' +'+(faltas.length-3):''),t('Ver lista de faltas','Open shopping list'));
+      }
+      const pedidos = (state.pedidosCompra || []).filter(p=>['Aberto','Parcial'].includes(p.status) && p.previsao && p.previsao<hoje);
+      if (pedidos.length) add('entregas',pedidos.map(p=>p.id).sort().join(','),'compras',
+        t('Entregas de fornecedores atrasadas','Overdue supplier deliveries'),
+        pedidos.slice(0,4).map(p=>'#'+p.numero+' · '+p.fornecedorNome).join(' / '),t('Ver pedidos','View orders'));
+    }
+    if (podeVerTela('os')) {
+      const ordens = state.os.filter(o=>osAtiva(o) && o.previsao && o.previsao<hoje);
+      if (ordens.length) add('os',ordens.map(o=>o.id).sort().join(','),'os',
+        t('Prazo de entrega vencido','Repair deadline passed'),
+        t('Ordens de serviço em atraso: ','Overdue repairs: ')+ordens.length,t('Ver atrasadas','Review repairs'));
+    }
+    return lista;
+  }
+  const aviso = document.createElement('aside');
+  aviso.id='pdv-lembrete';
+  aviso.hidden=true;
+  aviso.setAttribute('aria-live','polite');
+  document.body.append(aviso);
+  let timer, inicio=Date.now(), operador='', exibido='';
+  function ocultar() { clearTimeout(timer); aviso.hidden=true; aviso.textContent=''; exibido=''; }
+  const botao = (a,txt,classe='') => '<button class="btn sm '+classe+'" data-act="avisoAcao" data-tipo="'+a.tipo+'" data-ref="'+esc(a.ref)+'" data-modo="'+txt[0]+'">'+txt[1]+'</button>';
+  function item(a) {
+    return '<article class="aviso-pdv"><strong>'+esc(a.titulo)+'</strong><p>'+esc(a.detalhe)+'</p>'+
+      (a.ate ? '<small>'+t('Adiado até ','Snoozed until ')+fmtDT(new Date(a.ate).toISOString())+'</small>' : '')+
+      '<div>'+botao(a,['abrir',a.acao],'primary')+(a.ate ? botao(a,['retomar',t('Reativar','Resume')]) :
+      botao(a,['hora',t('Adiar 1 h','Snooze 1 h')])+botao(a,['amanha',t('Amanhã','Tomorrow')]))+'</div></article>';
+  }
+  function painel(lista) {
+    const ordenada = [...lista].sort((a,b)=>a.ate-b.ate);
+    return ordenada.map(item).join('') || '<div class="empty">'+t('Tudo em dia. Nenhum lembrete pendente.','All caught up.')+'</div>';
+  }
+  function atualizar(permitir=false) {
+    const sino = document.querySelector('[data-act="avisosLoja"]');
+    if (!user || !sino) { ocultar(); operador=''; return; }
+    if (operador!==chave()) { ocultar(); operador=chave(); inicio=Date.now(); }
+    const lista=pendencias(), ativos=lista.filter(i=>!i.ate);
+    const badge=sino.querySelector('b');
+    badge.textContent=String(ativos.length);
+    badge.hidden=!ativos.length;
+    sino.setAttribute('aria-label',t('Notificações','Notifications')+' ('+ativos.length+')');
+    const corpo=document.getElementById('avisos-loja');
+    if (corpo) {
+      const html=painel(lista);
+      if (corpo.dataset.conteudo!==html) { corpo.innerHTML=html; corpo.dataset.conteudo=html; }
+    }
+    if (document.hidden || modals.length || pdv.itens.length || view==='microscopio' ||
+        document.querySelector('.zoom-update:not([hidden]) section, #zu-barra:not([hidden])')) {
+      ocultar(); return;
+    }
+    if (exibido && !ativos.some(a=>a.tipo+a.ref===exibido)) ocultar();
+    if (document.activeElement?.matches('textarea,[contenteditable=true]')) return;
+    if (!permitir || exibido || Date.now()-inicio<5000) return;
+    const a=ativos.find(i=>!i.visto);
+    if (!a) return;
+    const dados=ler();
+    dados[a.tipo]={ref:a.ref,visto:dayKey()};
+    guardar(dados);
+    exibido=a.tipo+a.ref;
+    aviso.innerHTML='<button class="x" data-act="avisoFechar" aria-label="'+t('Fechar','Close')+'">×</button>'+item(a);
+    aviso.hidden=false;
+    inicio=Date.now()+55000;
+    timer=setTimeout(ocultar,12000);
+  }
+  ACT.avisoFechar=ocultar;
+  ACT.avisosLoja=()=>{
+    if (!user) return;
+    ocultar();
+    const dados=ler();
+    for (const a of pendencias()) if (!a.ate) dados[a.tipo]={ref:a.ref,visto:dayKey()};
+    guardar(dados);
+    openModal({title:t('Notificações','Notifications'),size:'sm',html:'<div class="modal-b" id="avisos-loja"></div>'});
+    atualizar();
+  };
+  ACT.avisoAcao=el=>{
+    if (!user) return;
+    const {tipo,modo,ref}=el.dataset;
+    const a=pendencias().find(i=>i.tipo===tipo && i.ref===ref);
+    ocultar();
+    if (!a) { atualizar(); return; }
+    if (modo==='abrir') {
+      if (document.getElementById('avisos-loja')) closeModal();
+      if (a.tela==='compras') abaFaltas=tipo==='faltas'?'pendente':'';
+      if (a.tela==='os') { osUI.tab='atrasadas'; osUI.busca=''; }
+      ACT.nav({dataset:{v:a.tela}});
+      return;
+    }
+    const dados=ler(), amanha=new Date();
+    amanha.setHours(24,0,0,0);
+    dados[tipo]={ref,ate:modo==='hora'?Date.now()+hora:modo==='amanha'?+amanha:0};
+    guardar(dados);
+    atualizar();
+  };
+  window.atualizarAvisosPDV=()=>atualizar();
+  document.addEventListener('visibilitychange',()=>atualizar());
+  window.addEventListener('storage',e=>{ if (user && e.key===chave()) atualizar(); });
+  setInterval(()=>atualizar(true),5000);
+})();
