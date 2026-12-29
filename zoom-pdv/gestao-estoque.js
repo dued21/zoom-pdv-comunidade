@@ -22,12 +22,16 @@ function gravarMovimento(estado, p, tipo, delta, contexto, obs, ref, custo, cust
     tipo, qtd: delta, saldo: p.estoque, obs, ref, userId: contexto.operador.id,
     custoUnitarioEntrada: custo ?? null, custoTotalEntrada });
 }
-const chaveCompra = l => l.prodId + ':' + (l.brinde === true);
+const chaveCompra = l => (l.avulsoId || l.prodId) + ':' + (l.brinde === true);
+const referenciaCompra = l => l.avulsoId ? { avulsoId: l.avulsoId } : { prodId: l.prodId };
 function validarLinhas(linhas, validar, maximo = 300, chave = l => l.prodId) {
   if (!Array.isArray(linhas) || !linhas.length || linhas.length > maximo) falha(400, 'Confira os produtos selecionados.');
   const usados = new Set();
   return linhas.map(linha => {
-    if (!linha || !inteiro(linha.prodId, 1) || usados.has(chave(linha))) falha(400, 'Há um produto inválido ou repetido.');
+    const avulso = chave === chaveCompra && linha?.avulsoId !== undefined;
+    const valido = avulso ? linha.prodId == null && typeof linha.avulsoId === 'string' && operacao.test(linha.avulsoId)
+      : inteiro(linha?.prodId, 1);
+    if (!valido || usados.has(chave(linha))) falha(400, 'Há um produto inválido ou repetido.');
     usados.add(chave(linha));
     return validar(linha);
   });
@@ -126,11 +130,12 @@ function criarPedido(estado, corpo, contexto) {
     falha(400, 'Informe uma data prevista válida.');
   }
   const linhas = validarLinhas(corpo.linhas, l => {
-    const p = produtoPorId(estado, l.prodId);
+    const p = l.avulsoId ? null : produtoPorId(estado, l.prodId);
+    if (!p && (!texto(l.nome) || l.nome.trim().length > 160)) falha(400, 'Informe o nome do item avulso com até 160 caracteres.');
     if (l.brinde === true && l.custo !== 0) falha(400, 'O brinde deve ter custo unitário zero.');
     if (!inteiro(l.qtd, 1) || !dinheiro(l.custo)) falha(400, 'Confira a quantidade e o custo unitário do pedido.');
-    const nome = [p.nome, p.variacao?.cor, p.variacao?.tamanho, p.variacao?.capacidade].filter(Boolean).join(' · ');
-    return { prodId: p.id, nome, qtd: l.qtd, custo: l.custo, recebido: 0, ...(l.brinde === true && { brinde: true }) };
+    const nome = !p ? texto(l.nome) : [p.nome, p.variacao?.cor, p.variacao?.tamanho, p.variacao?.capacidade].filter(Boolean).join(' · ');
+    return { ...referenciaCompra(l), nome, qtd: l.qtd, custo: l.custo, recebido: 0, ...(l.brinde === true && { brinde: true }) };
   }, 300, chaveCompra);
   if (linhas.every(l => l.brinde)) falha(400, 'Inclua um produto de compra no pedido com brindes.');
   const numero = pedidos.reduce((max, p) => Math.max(max, p.numero), 0) + 1;
@@ -159,8 +164,8 @@ function receberPedido(estado, corpo, contexto) {
     if (!original || !inteiro(linha.qtd, 1) || !dinheiro(linha.custo)) falha(400, 'Confira os itens e custos da entrega.');
     if (original.brinde && linha.custo !== 0) falha(400, 'O brinde deve ser recebido com custo unitário zero.');
     if (linha.qtd > original.qtd - original.recebido) falha(409, `A entrega de ${original.nome} excede o saldo do pedido.`);
-    produtoPorId(estado, original.prodId);
-    return { prodId: original.prodId, nome: original.nome, qtd: linha.qtd, custo: linha.custo,
+    if (!original.avulsoId) produtoPorId(estado, original.prodId);
+    return { ...referenciaCompra(original), nome: original.nome, qtd: linha.qtd, custo: linha.custo,
       precoPedido: original.custo, diferenca: (linha.custo - original.custo) * linha.qtd, ...(original.brinde && { brinde: true }) };
   }, 300, chaveCompra);
   const totalMercadorias = linhas.reduce((s, l) => s + l.qtd * l.custo, 0);
@@ -173,11 +178,16 @@ function receberPedido(estado, corpo, contexto) {
     linha.rateio = acumulado - rateado;
     rateado = acumulado;
     linha.custoTotal = linha.qtd * linha.custo + linha.rateio;
+    pedido.linhas.find(l => chaveCompra(l) === chaveCompra(linha)).recebido += linha.qtd;
+    if (linha.avulsoId) {
+      registrarAuditoria(estado, 'Recebimento avulso', linha.nome, contexto.operador, contexto.data,
+        null, { pedido: pedido.numero, qtd: linha.qtd, custoTotal: linha.custoTotal });
+      continue;
+    }
     const p = produtoPorId(estado, linha.prodId);
     const antes = { estoque: p.estoque, custo: p.custo };
     gravarMovimento(estado, p, 'entrada', linha.qtd, contexto, nota ? 'Nota ' + nota : 'Recebimento de pedido',
       'Pedido de compra nº ' + pedido.numero + (linha.brinde ? ' · Brinde' : ''), linha.custo, linha.custoTotal);
-    pedido.linhas.find(l => chaveCompra(l) === chaveCompra(linha)).recebido += linha.qtd;
     registrarAuditoria(estado, 'Recebimento de compra', p.nome, contexto.operador, contexto.data,
       antes, { estoque: p.estoque, custo: p.custo });
   }
@@ -207,12 +217,14 @@ function devolverFornecedor(estado, corpo, contexto) {
     return { registro: p, mudou: false };
   }
   const linhas = validarLinhas(corpo.linhas, l => {
-    const produto = produtoPorId(estado, l.prodId);
+    const produto = l.avulsoId ? null : produtoPorId(estado, l.prodId);
     const entregues = p.entregas.flatMap(e => e.linhas).filter(i => chaveCompra(i) === chaveCompra(l));
     const anteriores = lista.flatMap(d => d.linhas).filter(i => chaveCompra(i) === chaveCompra(l)).reduce((s, i) => s + i.qtd, 0);
     const recebido = entregues.reduce((s, i) => s + i.qtd, 0);
-    if (!inteiro(l.qtd, 1) || l.qtd > recebido - anteriores || l.qtd > produto.estoque) {
-      falha(409, `A devolução de ${produto.nome} excede o saldo recebido ou o estoque.`);
+    if (!entregues.length) falha(409, 'Item não recebido neste pedido.');
+    const nome = produto ? produto.nome : entregues[0].nome;
+    if (!inteiro(l.qtd, 1) || l.qtd > recebido - anteriores || (produto && l.qtd > produto.estoque)) {
+      falha(409, `A devolução de ${nome} excede o saldo recebido ou o estoque.`);
     }
     let pular = anteriores, faltam = l.qtd, creditoMercadoria = 0;
     for (const i of entregues) {
@@ -222,10 +234,11 @@ function devolverFornecedor(estado, corpo, contexto) {
       faltam -= usadas;
       creditoMercadoria += usadas * i.custo;
     }
-    return { prodId: produto.id, nome: produto.nome, qtd: l.qtd, creditoMercadoria, ...(l.brinde === true && { brinde: true }) };
+    return { ...referenciaCompra(l), nome, qtd: l.qtd, creditoMercadoria, ...(l.brinde === true && { brinde: true }) };
   }, 300, chaveCompra);
   const porProduto = new Map();
   for (const l of linhas) {
+    if (l.avulsoId) continue;
     const qtd = l.qtd + (porProduto.get(l.prodId) || 0);
     if (qtd > produtoPorId(estado, l.prodId).estoque) falha(409, 'A quantidade total devolvida excede o estoque.');
     porProduto.set(l.prodId, qtd);
@@ -235,6 +248,11 @@ function devolverFornecedor(estado, corpo, contexto) {
   if (!dinheiro(credito)) falha(400, 'Informe o valor combinado de crédito com o fornecedor.');
   if (credito && linhas.every(l => l.brinde)) falha(400, 'Uma devolução só de brindes não gera crédito.');
   for (const l of linhas) {
+    if (l.avulsoId) {
+      registrarAuditoria(estado, 'Devolução avulsa ao fornecedor', l.nome, contexto.operador, contexto.data,
+        null, { pedido: p.numero, qtd: l.qtd, motivo });
+      continue;
+    }
     const produto = produtoPorId(estado, l.prodId);
     const antes = produto.estoque;
     gravarMovimento(estado, produto, 'devFornecedor', -l.qtd, contexto, motivo, 'Pedido de compra nº ' + p.numero, null);

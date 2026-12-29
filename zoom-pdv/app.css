@@ -972,3 +972,17 @@ img.foto.cart { width: 40px; height: 40px; border-radius: 9px; flex: none; }
 .cp-pares{margin:14px 0}.cp-pares .btn{white-space:normal;height:auto;min-height:36px}
 .cp-fonte{font-size:13px;line-height:1.55;margin:8px 0}.cp-fonte a{color:var(--accent-txt);margin-left:6px}.cp-info summary{cursor:pointer}
 @media(max-width:950px){#cp-grid{display:flex;flex-direction:column}#cp-grid>*{width:100%;min-width:0}.cp-bar #cp-q{flex-basis:100%}.cp-lista{max-height:none}}
+
+@media (max-width: 760px) {
+  .modal-bg:has([data-form^="compra"]) { grid-template-columns: minmax(0, 1fr); }
+  [data-form="compraNova"] .chk { min-width: 0; white-space: normal; }
+  [data-form="compraNova"] table.t, #compra-linhas { display: block; min-width: 0; }
+  [data-form="compraNova"] thead { display: none; }
+  #compra-linhas tr { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px;
+    border-top: 1px solid var(--line); padding: 12px 0; margin-top: 8px; }
+  #compra-linhas td { padding: 0; border: none; white-space: normal; overflow-wrap: anywhere; }
+  #compra-linhas td:first-child { grid-column: 1 / -1; }
+  #compra-linhas td:nth-child(4) { grid-column: 2; justify-self: end; }
+  #compra-linhas input { min-width: 0 !important; width: 100%; }
+  #compra-linhas td[data-label]::before { content: attr(data-label); display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+}

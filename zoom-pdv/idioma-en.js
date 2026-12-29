@@ -1,6 +1,10 @@
 'use strict';
 // English interface catalog. Business values are kept in the source language.
 const mensagensIngles = Object.freeze({
+  " (avulso)": " (one-off)",
+  "Ex. Tela do iPhone 11": "E.g. iPhone 11 screen",
+  "Avulso · sem entrada no estoque": "One-off · no stock entry",
+  "Recebimento registrado.": "Receipt recorded.",
   "Capinhas Compatíveis": "Compatible Cases",
   "Preço na venda": "Price at checkout",
   "Digitar preço": "Enter price",

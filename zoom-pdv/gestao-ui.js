@@ -192,7 +192,9 @@ ACT.fornecedorHistorico = el => {
     <div class="modal-f"><button class="btn" data-act="closeModal">${traduzirTextoHtml("Fechar")}</button></div>` });
 };
 
-const nomeLinhaCompra = l => l.nome + (l.brinde ? ' (brinde)' : '');
+const referenciaLinhaCompra = l => l.avulsoId ? 'data-compra-avulso="' + esc(l.avulsoId) + '"' : 'data-compra-produto="' + l.prodId + '"';
+const lerReferenciaCompra = row => row.dataset.compraAvulso ? { avulsoId: row.dataset.compraAvulso } : { prodId: +row.dataset.compraProduto };
+const nomeLinhaCompra = l => l.nome + (l.avulsoId ? traduzirTexto(' (avulso)') : '') + (l.brinde ? ' (brinde)' : '');
 const marcaBrindeCompra = l => l.brinde ? ' data-compra-brinde="1"' : '';
 function precoSugeridoCompra(produto, fornecedorId) {
   const tabela = state.fornecedores.find(f => f.id === fornecedorId)?.precos;
@@ -200,10 +202,12 @@ function precoSugeridoCompra(produto, fornecedorId) {
   return preco ? moneyIn(preco.custo) : temCustoRegistrado(produto) ? moneyIn(produto.custo) : '';
 }
 function compraLinha(p, qtd, custo, brinde = false) {
-  const nome = esc(nomeLinhaCompra({ nome: nomeProduto(p), brinde }));
-  return `<tr data-compra-produto="${p.id}"${marcaBrindeCompra({ brinde })}><td>${nome}</td>
-    <td><input name="qtd" aria-label="Quantidade de ${nome}" required type="number" min="1" max="1000000" step="1" value="${qtd}"></td>
-    <td>${brinde ? 'R$ 0,00' : `<input name="custo" aria-label="Custo de ${nome}" ${entradaPrivada()} inputmode="decimal" autocomplete="off" required value="${esc(custo)}" data-sugerido="${esc(custo)}">`}</td>
+  const nome = p ? esc(nomeLinhaCompra({ nome: nomeProduto(p), brinde })) : traduzirTextoHtml('Item avulso');
+  const campo = p ? nome : `<input name="avulso" style="width:100%;min-width:180px" aria-label="${nome}" placeholder="${traduzirTextoHtml('Ex. Tela do iPhone 11')}" required maxlength="160" autocomplete="off">
+    <small class="muted">${traduzirTextoHtml('Avulso · sem entrada no estoque')}${brinde ? ' · ' + traduzirTextoHtml('Brinde') : ''}</small>`;
+  return `<tr ${referenciaLinhaCompra(p ? { prodId: p.id } : { avulsoId: idOperacao() })}${marcaBrindeCompra({ brinde })}><td>${campo}</td>
+    <td data-label="${traduzirTextoHtml("Quantidade")}"><input name="qtd"  aria-label="Quantidade de ${nome}" required type="number" min="1" max="1000000" step="1" value="${qtd}"></td>
+    <td data-label="${traduzirTextoHtml("Custo unitário")}">${brinde ? 'R$ 0,00' : `<input name="custo" aria-label="Custo de ${nome}" ${entradaPrivada()} inputmode="decimal" autocomplete="off" required value="${esc(custo)}" data-sugerido="${esc(custo)}">`}</td>
     <td><button class="btn sm" type="button" data-act="compraRemover">${traduzirTextoHtml("Remover")}</button></td></tr>`;
 }
 ACT.compraNova = el => {
@@ -213,12 +217,20 @@ ACT.compraNova = el => {
   openModal({ title: traduzirTexto("Novo pedido de compra"), size: 'lg', html: `<form data-form="compraNova" data-id="${idOperacao()}"><div class="modal-b">
     <div class="form-grid">${sel(traduzirTexto("Fornecedor"), 'fornecedor', state.fornecedores.map(f => [f.id, f.nome]), '', 'c6', 'data-ch="compraFornecedor"')}
     ${sel(traduzirTexto("Adicionar produto"), 'produto', [['', 'Selecione…'], ...produtos.map(p => [p.id, nomeProduto(p)])], '', 'c6', 'data-ch="compraAdicionar"')}
-    <label class="chk c12"><input type="checkbox" name="brinde">${traduzirTextoHtml("Adicionar o próximo produto como brinde")}</label></div>
+    <div class="c12" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+    <button type="button" class="btn" data-act="compraAvulso">${traduzirTextoHtml('+ Item avulso')}</button>
+    <label class="chk"><input type="checkbox" name="brinde">${traduzirTextoHtml("Adicionar o próximo produto como brinde")}</label></div></div>
     <div class="tbl-wrap"><table class="t"><thead><tr><th>${traduzirTextoHtml("Produto")}</th><th>${traduzirTextoHtml("Quantidade")}</th><th>${traduzirTextoHtml("Custo unitário")}</th><th></th></tr></thead>
       <tbody id="compra-linhas">${sugestoes.map(p => compraLinha(p, Math.max(1, p.estoqueMin * 2 - p.estoque),
         precoSugeridoCompra(p, state.fornecedores[0].id))).join('')}</tbody></table></div>
     <div class="form-grid">${fld(traduzirTexto("Previsão de entrega"), 'previsao', '', 'c4', 'type="date"')}
     ${fld(traduzirTexto("Observação"), 'obs', '', 'c8', 'maxlength="160"')}</div></div>${foot(traduzirTexto("Registrar pedido"))}</form>` });
+};
+ACT.compraAvulso = el => {
+  const linhas = $('#compra-linhas', el.form);
+  linhas.insertAdjacentHTML('beforeend', compraLinha(null, 1, '', el.form.brinde.checked));
+  el.form.brinde.checked = false;
+  linhas.lastElementChild.querySelector('[name=avulso]').focus();
 };
 CH.compraAdicionar = el => {
   const p = state.produtos.find(p => p.id === +el.value);
@@ -242,7 +254,9 @@ const custoDigitado = valor => {
   const txt = valor.trim();
   return /^\d+(?:[,.]\d{1,2})?$|^\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(txt) ? parseMoney(txt) : null;
 };
-const lerCompra = f => $$('tr[data-compra-produto]', f).map(row => ({ prodId: +row.dataset.compraProduto,
+const linhasCompra = f => $$('tr[data-compra-produto], tr[data-compra-avulso]', f);
+const lerCompra = f => linhasCompra(f).map(row => ({ ...lerReferenciaCompra(row),
+  ...(row.querySelector('[name=avulso]') && { nome: row.querySelector('[name=avulso]').value.trim() }),
   qtd: Number($('[name="qtd"]', row).value),
   ...(row.dataset.compraBrinde ? { brinde: true, custo: 0 } : { custo: custoDigitado($('[name="custo"]', row).value) }) })).filter(l => l.qtd > 0);
 FORMS.compraNova = async f => {
@@ -315,7 +329,7 @@ ACT.compraReceber = el => {
       ${fld(traduzirTexto("Frete (R$)"), 'frete', '', 'c3', `inputmode="decimal" ${entradaPrivada()}`)}
       ${fld(traduzirTexto("Outras despesas (R$)"), 'despesas', '', 'c3', `inputmode="decimal" ${entradaPrivada()}`)}</div>
     <div class="tbl-wrap"><table class="t"><thead><tr><th>${traduzirTextoHtml("Produto")}</th><th>${traduzirTextoHtml("Faltam")}</th><th>${traduzirTextoHtml("Recebido agora")}</th><th>${traduzirTextoHtml("Custo unitário da nota")}</th></tr></thead>
-    <tbody>${p.linhas.filter(l => l.recebido < l.qtd).map(l => `<tr data-compra-produto="${l.prodId}"${marcaBrindeCompra(l)}><td>${esc(nomeLinhaCompra(l))}</td><td>${l.qtd - l.recebido}</td>
+    <tbody>${p.linhas.filter(l => l.recebido < l.qtd).map(l => `<tr ${referenciaLinhaCompra(l)}${marcaBrindeCompra(l)}><td>${esc(nomeLinhaCompra(l))}</td><td>${l.qtd - l.recebido}</td>
       <td><input aria-label="Receber ${esc(nomeLinhaCompra(l))}" name="qtd" type="number" min="0" max="${l.qtd - l.recebido}" step="1" value="0"></td>
       <td>${l.brinde ? 'R$ 0,00' : `<input aria-label="Custo da entrada de ${esc(l.nome)}" name="custo" ${entradaPrivada()} inputmode="decimal" autocomplete="off" value="${moneyIn(l.custo)}">
       <small>Pedido ${valorPrivado(brl(l.custo))}</small>`}</td></tr>`).join('')}
@@ -326,19 +340,19 @@ FORMS.compraReceber = async f => {
     const frete = custoDigitado(f.frete.value || '0'), despesas = custoDigitado(f.despesas.value || '0');
     if (frete === null || despesas === null) return toast(traduzirTexto("Confira os valores de frete e despesas."), 'warn');
     await operarLoja('compras/receber', { id: f.dataset.id, pedidoId: f.dataset.pedido, nota: f.nota.value, frete, despesas, linhas: lerCompra(f) }, true);
-    closeAllModals(); render(); toast(traduzirTexto("Recebimento registrado no estoque."), 'ok');
+    closeAllModals(); render(); toast(traduzirTexto("Recebimento registrado."), 'ok');
   } catch (e) { toast(e.message, 'warn'); }
 };
 ACT.compraDevolver = el => {
   const p = state.pedidosCompra.find(p => p.id === el.dataset.id);
   if (!p) return;
   const linhas = p.linhas.map(l => ({ ...l, disponivel: Math.min(
-    l.recebido - (p.devolucoesFornecedor || []).flatMap(d => d.linhas).filter(i => i.prodId === l.prodId && Boolean(i.brinde) === Boolean(l.brinde)).reduce((s, i) => s + i.qtd, 0),
-    state.produtos.find(produto => produto.id === l.prodId)?.estoque || 0) })).filter(l => l.disponivel > 0);
+    l.recebido - (p.devolucoesFornecedor || []).flatMap(d => d.linhas).filter(i => i.avulsoId === l.avulsoId && i.prodId === l.prodId && Boolean(i.brinde) === Boolean(l.brinde)).reduce((s, i) => s + i.qtd, 0),
+    l.avulsoId ? l.recebido : state.produtos.find(produto => produto.id === l.prodId)?.estoque || 0) })).filter(l => l.disponivel > 0);
   if (!linhas.length) return toast(traduzirTexto("Nenhum item recebido está disponível para devolução."), 'warn');
   openModal({ title: traduzirTexto("Devolver ao fornecedor"), size: 'md', html: `<form data-form="compraDevolver" data-id="${idOperacao()}" data-pedido="${p.id}">
     <div class="modal-b"><table class="t"><thead><tr><th>${traduzirTextoHtml("Produto")}</th><th>${traduzirTextoHtml("Disponível")}</th><th>${traduzirTextoHtml("Devolver")}</th></tr></thead><tbody>
-    ${linhas.map(l => `<tr data-compra-produto="${l.prodId}"${marcaBrindeCompra(l)}><td>${esc(nomeLinhaCompra(l))}</td><td>${l.disponivel}</td>
+    ${linhas.map(l => `<tr ${referenciaLinhaCompra(l)}${marcaBrindeCompra(l)}><td>${esc(nomeLinhaCompra(l))}</td><td>${l.disponivel}</td>
       <td><input name="qtd" type="number" min="0" max="${l.disponivel}" step="1" value="0" aria-label="Devolver ${esc(nomeLinhaCompra(l))}"></td></tr>`).join('')}
     </tbody></table><div class="form-grid">${fld(traduzirTexto("Motivo *"), 'motivo', '', 'c12', 'required maxlength="160"')}
     ${fld(traduzirTexto("Referência da devolução"), 'ref', '', 'c6', 'maxlength="80"')}
@@ -347,7 +361,7 @@ ACT.compraDevolver = el => {
     </div>${foot(traduzirTexto("Registrar devolução"))}</form>` });
 };
 FORMS.compraDevolver = async f => {
-  const linhas = $$('tr[data-compra-produto]', f).map(tr => ({ prodId: +tr.dataset.compraProduto, qtd: Number($('[name="qtd"]', tr).value), ...(tr.dataset.compraBrinde && { brinde: true }) })).filter(l => l.qtd > 0);
+  const linhas = linhasCompra(f).map(tr => ({ ...lerReferenciaCompra(tr), qtd: Number($('[name="qtd"]', tr).value), ...(tr.dataset.compraBrinde && { brinde: true }) })).filter(l => l.qtd > 0);
   const credito = custoDigitado(f.credito.value);
   if (f.credito.value.trim() && credito === null) return toast(traduzirTexto("Confira o crédito informado."), 'warn');
   try {
