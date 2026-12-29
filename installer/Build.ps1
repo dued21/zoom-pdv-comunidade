@@ -16,7 +16,7 @@ $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $files = @('app.css','app.js','banco.js','offline-pdv.js','drive-backup.js','peliculas.js','peliculas-ui.js','peliculas-importar.js','peliculas-exportar.js','peliculas-db.js','diagnostico.js','icone.ico','icone.svg','index.html','idioma-en.js','idioma.js',
   'iphone-modelos.json','iphone.js','manifest.webmanifest','microscopio-ao-vivo.html',
   'microscopio-ao-vivo.js','microscopio.js','protecao.js','reparos-busca.js','reparos-dados.json',
-  'reparos-iphone.js','reparos-iphone.json','reparos.js','restauro.js','server.js','operacoes-loja.js','portal-os.js',
+  'reparos-iphone.js','reparos-iphone.json','reparos.js','restauro.js','estado-atualizador.js','server.js','operacoes-loja.js','portal-os.js',
   'custo-estoque.js','gestao-estoque.js','gestao-ui.js','pix-integrado.js','permissoes-loja.js','carrinhos-loja.js','balcao-ui.js',
   'series-loja.js','crediario-loja.js','fiscal-loja.js','segredos-os.js','resultado-loja.js','teste.html','whatsapp-ia.js')
 

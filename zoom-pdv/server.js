@@ -585,20 +585,7 @@ async function api(req, res, rota) {
   if (rota.startsWith('/api/loja/')) return apiOperacoesLoja(req, res, rota);
   if (rota === '/api/os-chave' && req.method === 'GET') return enviar(res, 200, { chave: segredosOS.chavePublica() });
   if (rota === '/api/sistema-atualizacao' && req.method === 'GET') {
-    const formato = /^\d+\.\d+\.\d+$/;
-    const versao = process.env.ZOOM_VERSAO_APP || '';
-    let situacao = 'indisponivel', data = null, pronta = null;
-    if (process.env.ZOOM_ATUALIZADOR_ESTADO) {
-      try {
-        const [registrada, status, consultado, nova] = fs.readFileSync(process.env.ZOOM_ATUALIZADOR_ESTADO, 'utf8').split('\n');
-        if (registrada === versao && ['agendado', 'desativado', 'verificando', 'falha', 'disponivel', 'atual'].includes(status)) {
-          situacao = status;
-          data = Number.isFinite(Date.parse(consultado)) ? new Date(consultado).toISOString() : null;
-          pronta = formato.test(nova) ? nova : null;
-        }
-      } catch { }
-    }
-    return enviar(res, 200, { versao: formato.test(versao) ? versao : null, situacao, data, pronta });
+    return enviar(res, 200, require('./estado-atualizador')(local, req.headers['x-zoom-historico'] === '1'));
   }
 
   if (rota === '/api/pix-config' && req.method === 'GET') {

@@ -1142,6 +1142,7 @@ function render() {
     <button class="nav" data-act="logout">${icon('logout')}<span>${traduzirTextoHtml("Trocar operador")}</span></button></div>
   </aside>
   <main class="main"><header class="top"><h1>${traduzirTextoHtml(V.title)}</h1><div class="sp"></div>
+    ${typeof botaoVersaoPDV === 'function' ? botaoVersaoPDV() : ''}
     ${srv.on ? `<button class="sync-movel" data-act="syncPainel"><i></i><span></span></button>` : ''}
     <span id="save-ind"></span>${srv.on ? ("<button class=\"btn sm\" data-act=\"syncPainel\">" + traduzirTextoHtml("Sincronização") + "</button>") : ''}
     <button class="pill ${cx ? 'ok' : ''}" data-act="nav" data-v="caixa"><i class="dot"></i>${traduzirTextoHtml(cx ? 'Caixa aberto' : 'Caixa fechado')}</button>

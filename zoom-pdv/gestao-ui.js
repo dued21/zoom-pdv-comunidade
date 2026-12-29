@@ -721,7 +721,7 @@ ACT.diagnosticoSistema = async () => {
   api('/api/sistema-atualizacao', { signal: AbortSignal.timeout(5000) }).then(async r => {
     if (!r.ok) throw new Error('Falha na leitura.');
     const { versao, situacao, data, pronta } = await r.json();
-    const texto = { agendado: 'Verificação agendada', desativado: 'Canal desativado', verificando: 'Verificação em andamento',
+    const texto = { agendado: 'Verificação agendada', desativado: 'Canal desativado', verificando: 'Verificação em andamento', baixando: 'Baixando atualização', validando: 'Verificando arquivo',
       falha: 'Falha na última verificação', disponivel: 'Atualização disponível', atual: 'Versão atualizada', indisponivel: 'Estado do atualizador indisponível' };
     atualizador.textContent = [versao && 'Versão ' + versao, texto[situacao], pronta, data && fmtDT(data)].filter(Boolean).join(' · ');
   }).catch(() => { atualizador.textContent = 'Não foi possível consultar o atualizador.'; });
@@ -839,3 +839,98 @@ ACT.relCSV = () => {
   const conteudo = lista.map(l => l.map(v => '"' + String(v).replaceAll('"', '""') + '"').join(';')).join('\r\n');
   download(`relatorio-${inicio}-${fim}.csv`, '\uFEFF' + conteudo);
 };
+
+// O cabeçalho acompanha o atualizador deste computador.
+let estadoVersaoPDV = null;
+const textoVersao = (pt,en) => idiomaPdv === 'en' ? en : pt;
+function botaoVersaoPDV() {
+  if (!estadoVersaoPDV?.versao) return '';
+  const label = textoVersao('Histórico de atualizações','Update history');
+  return '<button type="button" data-act="historicoVersoes" class="btn sm versoes-pdv" title="'+label+'" aria-label="'+label+'">'+
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5v5h5M3 10a9 9 0 1 1 2 8M12 7v5l3 2"/></svg>'+
+    '<span>'+textoVersao('Histórico','History')+'</span></button>';
+}
+function resumoVersaoPDV(info) {
+  const t = textoVersao;
+  const nomes = {baixando:t('Baixando','Downloading'), validando:t('Verificando arquivo','Verifying file'),
+    verificando:t('Buscando atualização…','Checking for updates…'), atual:t('Sistema atualizado','Up to date'),
+    falha:t('Falha na última verificação','Last check failed'), disponivel:t('Pronta para instalar','Ready to install'),
+    agendado:t('Verificação agendada','Scheduled check'),desativado:t('Atualizações desativadas','Updates disabled')};
+  return (nomes[info.situacao] || t('Atualizador indisponível','Updater unavailable'))+
+    (info.pronta ? ' · '+esc(info.pronta) : '');
+}
+function progressoVersaoPDV(info) {
+  const p = info.progresso;
+  if (!p) return '';
+  const escala = p.total >= 1048576 ? 1048576 : p.total >= 1024 ? 1024 : 1;
+  const unidade = escala === 1048576 ? 'MiB' : escala === 1024 ? 'KiB' : 'B';
+  const volume = n => (n/escala).toLocaleString(idiomaPdv,{maximumFractionDigits:1});
+  return '<div class="zu-download"><div><b>'+resumoVersaoPDV(info)+'</b><strong>'+p.percentual+'%</strong></div>'+
+    '<progress max="100" value="'+p.percentual+'" aria-label="Download"></progress><small>'+volume(p.bytes)+' / '+volume(p.total)+' '+unidade+'</small></div>';
+}
+function exibirVersaoPDV(info) {
+  estadoVersaoPDV = info;
+  const historico = document.querySelector('#versao-pdv-atual');
+  const barra = document.querySelector('#zu-barra');
+  const html = info ? progressoVersaoPDV(info) : '';
+  if (barra) {
+    barra.hidden = !html || !!historico || !user;
+    if (barra.innerHTML !== html) barra.innerHTML = html;
+  }
+  if (historico && info) {
+    const resumo = html || escStatus(info);
+    if (historico.innerHTML !== resumo) historico.innerHTML = resumo;
+  }
+  function escStatus(i) {
+    return '<b>'+resumoVersaoPDV(i)+'</b>'+(i.data ? '<p class="muted small">'+fmtDT(i.data)+'</p>' : '');
+  }
+}
+ACT.historicoVersoes = async () => {
+  const t = textoVersao;
+  openModal({title:t('Histórico de atualizações','Update history'),size:'sm',
+    html:'<div class="modal-b"><div id="versao-pdv-atual"></div><div id="versoes-lista">'+t('Carregando…','Loading…')+'</div></div>',
+    onClose:()=>setTimeout(()=>exibirVersaoPDV(estadoVersaoPDV),220)});
+  const lista = document.getElementById('versoes-lista');
+  try {
+    const r = await api('/api/sistema-atualizacao',{headers:{'x-zoom-historico':'1'},signal:AbortSignal.timeout(5000)});
+    if (!r.ok) throw Error();
+    const info = await r.json();
+    if (!lista.isConnected) return;
+    exibirVersaoPDV(info);
+    const linhas = info.historico || [];
+    lista.innerHTML = '<h3>Zoom PDV '+esc(info.versao || '')+'</h3><p class="muted small">'+
+      t('Registros deste computador','Records on this computer')+'</p>'+
+      (linhas.map(i=>'<div class="zu-registro"><b>'+esc(i.versao)+'</b><span>'+
+        (i.tipo==='instalada'?t('Instalada','Installed'):t('Iniciada','Started'))+
+        '</span><small>'+fmtDT(i.data)+'</small></div>').join('') ||
+        '<p>'+t('Nenhuma versão registrada ainda.','No recorded versions yet.')+'</p>');
+  } catch { lista.textContent = t('Não foi possível consultar o histórico.','Could not load history.'); }
+};
+
+
+if (['127.0.0.1','localhost'].includes(location.hostname)) {
+  const barra = document.createElement('div');
+  barra.id = 'zu-barra';
+  barra.hidden = true;
+  document.body.append(barra);
+}
+
+if (['127.0.0.1','localhost'].includes(location.hostname)) {
+  let prox = 0, consultando = false;
+  setInterval(async () => {
+    if (!user) { exibirVersaoPDV(null); return; }
+    if (document.hidden || consultando || Date.now() < prox) return;
+    consultando = true;
+    prox = Date.now()+30000;
+    try {
+      const r = await api('/api/sistema-atualizacao',{signal:AbortSignal.timeout(5000)});
+      if (!r.ok) throw Error();
+      const info = await r.json();
+      exibirVersaoPDV(user ? info : null);
+      const sp = document.querySelector('header.top .sp');
+      if (sp && info.versao && !document.querySelector('.versoes-pdv')) sp.insertAdjacentHTML('afterend',botaoVersaoPDV());
+      if (info.versao && info.situacao !== 'desativado') prox = 0;
+    } catch { exibirVersaoPDV(null); }
+    finally { consultando = false; }
+  },500);
+}
