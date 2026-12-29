@@ -1,0 +1,37 @@
+{
+  "models": [
+    {
+      "model": "Teste Alfa",
+      "brand": "Exemplo",
+      "groups": [
+        "C001"
+      ],
+      "status": "T"
+    },
+    {
+      "model": "Teste Beta",
+      "brand": "Exemplo",
+      "groups": [
+        "C001"
+      ],
+      "status": "T"
+    }
+  ],
+  "groups": [
+    {
+      "id": "C001",
+      "grade": "T",
+      "models": [
+        "Teste Alfa",
+        "Teste Beta"
+      ],
+      "evidence": [
+        {
+          "type": "Exemplo fictício",
+          "notes": "Testar botões e câmera.",
+          "source": ""
+        }
+      ]
+    }
+  ]
+}

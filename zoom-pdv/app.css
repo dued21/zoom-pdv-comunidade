@@ -954,3 +954,21 @@ img.foto.cart { width: 40px; height: 40px; border-radius: 9px; flex: none; }
 .zp-extra .zp-bar:last-child{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
 .zp-extra a{color:var(--accent-txt);text-decoration:underline}
 .zp-extra .zp-actions,.zp-extra details{margin-top:12px}
+
+/* Consulta de capinhas por molde */
+.cp-bar,.cp-top,.cp-pares{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.cp-top{justify-content:space-between;margin-bottom:12px}
+.cp-bar .input{flex:1 1 155px;min-width:0;width:100%}
+.cp-bar #cp-q{flex:3 1 265px}
+#cp-grid{display:grid;grid-template-columns:minmax(285px,2fr) minmax(0,3fr);align-items:start;gap:15px;margin-top:15px}
+#cp-detalhe{grid-column:2;grid-row:1;overflow-wrap:anywhere}
+.cp-lista{grid-column:1;grid-row:1;max-height:65vh;overflow:auto}
+.cp-op{width:100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap;font:inherit;color:inherit;text-align:left;padding:12px;border:1px solid var(--line);border-radius:10px;cursor:pointer;background:transparent;margin:8px 0}
+.cp-op strong{width:100%}.cp-op small{color:var(--muted)}
+.cp-op:hover,.cp-op[aria-pressed=true]{border-color:var(--accent);background:var(--accent-soft)}
+.cp-tag{display:inline-block;padding:4px 9px;border-radius:12px;font-size:12px;font-weight:600}
+.cp-A{background:#d6f7e8;color:#12604a}.cp-B{background:#dcecff;color:#194f97}.cp-T{background:#ffebbc;color:#804600}.cp-N{background:#e9eaf0;color:#444955}
+.cp-info h2{margin:4px 0 12px}.cp-info section{border-top:1px solid var(--line);padding:15px 0}
+.cp-pares{margin:14px 0}.cp-pares .btn{white-space:normal;height:auto;min-height:36px}
+.cp-fonte{font-size:13px;line-height:1.55;margin:8px 0}.cp-fonte a{color:var(--accent-txt);margin-left:6px}.cp-info summary{cursor:pointer}
+@media(max-width:950px){#cp-grid{display:flex;flex-direction:column}#cp-grid>*{width:100%;min-width:0}.cp-bar #cp-q{flex-basis:100%}.cp-lista{max-height:none}}

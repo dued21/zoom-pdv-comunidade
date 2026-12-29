@@ -1072,6 +1072,7 @@ const NAV = [
   { id: 'dashboard', label: 'Início', icon: 'home' },
   { id: 'pdv', label: 'Vender', icon: 'cart' },
   { id: 'peliculas', label: 'Películas Compatíveis', icon: 'layers' },
+  { id: 'capinhas', label: 'Capinhas Compatíveis', icon: 'phone' },
   { id: 'caixa', label: 'Caixa', icon: 'wallet' },
   { id: 'os', label: 'Assistência', icon: 'wrench' },
   { id: 'diagnostico', label: 'Diagnóstico', icon: 'pulse' },
@@ -1093,7 +1094,7 @@ let ultimaView = null;
 const NAV_MOVEL = ['dashboard', 'pdv', 'os', 'estoque', 'produtos'];
 function podeVerTela(id) {
   if (VIEWS[id]?.admin && !isAdmin()) return false;
-  return srv.escopo !== 'estoque' || ['estoque', 'produtos', 'peliculas'].includes(id);
+  return srv.escopo !== 'estoque' || ['estoque', 'produtos', 'peliculas', 'capinhas'].includes(id);
 }
 function navItem(n, nOs, extra = '') {
   const atual = view === n.id;

@@ -1,6 +1,7 @@
 'use strict';
 // English interface catalog. Business values are kept in the source language.
 const mensagensIngles = Object.freeze({
+  "Capinhas Compatíveis": "Compatible Cases",
   "Preço na venda": "Price at checkout",
   "Digitar preço": "Enter price",
   "Este valor vale só para esta venda.": "This price applies only to this sale.",

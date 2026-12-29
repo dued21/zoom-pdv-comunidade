@@ -24,6 +24,7 @@ const ESTATICOS = {
   '/resultado-loja.js': ['resultado-loja.js', 'text/javascript; charset=utf-8'],
   '/gestao-ui.js': ['gestao-ui.js', 'text/javascript; charset=utf-8'],
   '/peliculas.js': ['peliculas.js','text/javascript; charset=utf-8'],
+  '/capinhas.js': ['capinhas.js','text/javascript; charset=utf-8'],
   '/peliculas-ui.js': ['peliculas-ui.js','text/javascript; charset=utf-8'],
   '/peliculas-exportar.js': ['peliculas-exportar.js','text/javascript; charset=utf-8'],
   '/balcao-ui.js': ['balcao-ui.js', 'text/javascript; charset=utf-8'],
