@@ -3243,8 +3243,121 @@ function osFiltradas() {
     return norm(`${pad(o.num, 4)} ${c.nome} ${c.telefone} ${o.aparelho.marca} ${o.aparelho.modelo} ${o.aparelho.imei || ''} ${o.aparelho.imei2 || ''} ${o.aparelho.serial || ''} ${o.defeito}`).includes(t);
   }).reverse();
 }
+const osTexto = (pt,en) => idiomaPdv === 'en' ? en : pt;
+function modoQuadro() {
+  if (osUI.quadro === undefined) {
+    try { osUI.quadro = localStorage.getItem('zoom-os-quadro') === '1'; } catch { osUI.quadro=false; }
+  }
+  return osUI.quadro;
+}
+function osModos() {
+  return '<div class="os-modos" role="group" aria-label="'+osTexto('Visualização','View')+'">'+
+    ['lista','quadro'].map((m,i)=>'<button type="button" data-act="osModo" data-modo="'+m+'" aria-pressed="'+
+      (modoQuadro()===!!i)+'">'+(i?'Kanban':osTexto('Lista','List'))+'</button>').join('')+'</div>';
+}
+ACT.osModo = el => {
+  osUI.quadro = el.dataset.modo === 'quadro';
+  try { localStorage.setItem('zoom-os-quadro',osUI.quadro?'1':'0'); } catch {}
+  render();
+};
+const etapasOS = OS_STATUS.filter(s=>!['Entregue','Cancelada'].includes(s));
+function quadroOS(lista) {
+  const hoje=dayKey(), t=osTexto;
+  const etapas = osUI.tab==='todas' ? OS_STATUS : OS_STATUS.includes(osUI.tab) ? [osUI.tab] : etapasOS;
+  const cores=['#3986ef','#7869db','#dc8c15','#13a89a','#d67038','#8559d6','#179bc7','#219663','#808694','#db5151'];
+  const opcoes = etapasOS.map(s=>'<option value="'+esc(s)+'">'+esc(traduzirTexto(s))+'</option>').join('');
+  const cartao = o => {
+    const atraso=osAtiva(o) && o.previsao && o.previsao<hoje;
+    const num=pad(o.num,4);
+    return `<article class="os-cartao" data-os="${o.id}" data-origem="${esc(o.status)}" draggable="${osAtiva(o)}">
+      <button class="os-ficha" data-act="osAbrir" data-id="${o.id}">
+        <span><b>OS #${num}</b><small class="${atraso?'overdue':''}">${atraso?t('Atrasada · ','Late · '):''}${o.previsao ? fmtKey(o.previsao) : t('Sem prazo','No due date')}</small></span>
+        <strong>${esc(aparelhoTxt(o))}</strong>
+        <span>${esc(cliById(o.clienteId)?.nome || '—')}</span>
+        <p>${esc(o.defeito)}</p>
+        <small>${esc(o.tecnico || t('Sem técnico','Unassigned'))}</small>
+      </button>
+      ${osAtiva(o)?`<select data-ch="osMover" aria-label="${t('Mover OS','Move ticket')} ${num}"><option value="">${t('Mover para…','Move to…')}</option>${opcoes}</select>`:''}
+    </article>`;
+  };
+  return `<div class="os-kbar"><span>${lista.length} OS · ${t('Arraste o cartão ou escolha “Mover para…”','Drag a card or select “Move to…”')}</span>
+    ${etapas.length>1?`<div><button class="btn sm" data-act="osRolar" data-dir="-1" aria-label="${t('Etapa anterior','Previous stage')}">←</button>
+    <button class="btn sm" data-act="osRolar" data-dir="1" aria-label="${t('Próxima etapa','Next stage')}">→</button></div>`:''}</div>
+    <div class="os-quadro" tabindex="0" aria-label="Kanban">${etapas.map(s=>{
+      const grupo=lista.filter(o=>o.status===s).sort((a,b)=>(a.previsao||'9999').localeCompare(b.previsao||'9999'));
+      return `<section class="os-coluna" style="--etapa:${cores[OS_STATUS.indexOf(s)]}" data-etapa="${esc(s)}">
+        <h3>${esc(traduzirTexto(s))}<span>${grupo.length}</span></h3>
+        ${grupo.map(cartao).join('') || '<div class="os-vazia">'+t('Nenhuma OS','No tickets')+'</div>'}</section>`;
+    }).join('')}</div>`;
+}
+ACT.osRolar = el => {
+  const board=$('.os-quadro');
+  board.scrollBy({left:(board.firstElementChild.offsetWidth+12)*Number(el.dataset.dir),behavior:'smooth'});
+};
+let osArraste=null;
+function fimArrasteOS() {
+  osArraste=null;
+  document.querySelectorAll('.os-coluna.destino').forEach(el=>el.classList.remove('destino'));
+}
+document.addEventListener('dragstart',e=>{
+  const cartao=e.target.closest?.('.os-cartao[draggable="true"]');
+  if (!cartao || e.target.closest('select')) return;
+  osArraste={...cartao.dataset};
+  e.dataTransfer.effectAllowed='move';
+  e.dataTransfer.setData('text/plain','OS '+cartao.dataset.os);
+});
+document.addEventListener('dragend',fimArrasteOS);
+document.addEventListener('dragover',e=>{
+  if (!osArraste) return;
+  const col=e.target.closest?.('.os-coluna');
+  if (!col || !etapasOS.includes(col.dataset.etapa)) return;
+  e.preventDefault();
+  document.querySelectorAll('.os-coluna.destino').forEach(c=>{if(c!==col)c.classList.remove('destino');});
+  col.classList.add('destino');
+  const board=col.parentElement, r=board.getBoundingClientRect();
+  if(e.clientX<r.left+36)board.scrollLeft-=30;
+  else if(e.clientX>r.right-36)board.scrollLeft+=30;
+});
+document.addEventListener('drop',e=>{
+  if (!osArraste) return;
+  const etapa=e.target.closest?.('.os-coluna')?.dataset.etapa;
+  const origem=osArraste;
+  fimArrasteOS();
+  if (etapa) { e.preventDefault(); moverOrdemOS(origem,etapa); }
+});
+CH.osMover = el => {
+  const etapa=el.value;
+  el.value='';
+  return moverOrdemOS(el.closest('.os-cartao').dataset,etapa);
+};
+async function moverOrdemOS({os,origem}, destino) {
+  if (!user || view!=='os' || !podeVerTela('os') || !etapasOS.includes(destino) || destino===origem) return;
+  const antes=osById(+os), operador=user.id;
+  if(!antes || !osAtiva(antes) || antes.status!==origem) return;
+  const resposta=antes.respostaOrcamentoPortal?.data;
+  if (destino==='Aprovada' && !await confirmDialog(osTexto('O cliente aprovou o orçamento da OS #','Has the customer approved ticket #')+pad(antes.num,4)+'?')) return;
+  const o=osById(+os);
+  if (!o || user?.id!==operador || !podeVerTela('os') || o.status!==origem || o.respostaOrcamentoPortal?.data!==resposta) {
+    return toast(osTexto('A OS mudou. Confira antes de mover.','The ticket changed. Review it before moving.'),'warn');
+  }
+  const pos=$('.os-quadro')?.scrollLeft || 0;
+  o.status=destino;
+  (o.historico ||= []).push({data:nowISO(),status:destino,userId:user.id,obs:'Kanban'});
+  save();
+  if (OS_STATUS.includes(osUI.tab)) osUI.tab=destino;
+  render();
+  const board=$('.os-quadro');
+  if (board) {
+    board.scrollLeft=pos;
+    board.querySelector('[data-os="'+o.id+'"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
+  }
+  toast('OS #'+pad(o.num,4)+' · '+traduzirTexto(destino),'ok');
+}
+
+
 function osTable() {
   const list = osFiltradas(); const hoje = dayKey();
+  if (modoQuadro()) return quadroOS(list);
   if (!list.length) return ("<div class=\"empty\">" + traduzirTextoHtml("Nenhuma ordem de serviço aqui.") + "</div>");
   return `<div class="tbl-wrap"><table class="t lista-movel ordens-movel"><thead><tr><th>OS</th><th>${traduzirTextoHtml("Entrada")}</th><th>${traduzirTextoHtml("Cliente")}</th><th>${traduzirTextoHtml("Aparelho")}</th><th>${traduzirTextoHtml("Defeito")}</th><th>Status</th><th>${traduzirTextoHtml("Previsão")}</th><th class="right">${traduzirTextoHtml("Valor")}</th></tr></thead><tbody>
   ${list.map(o => { const c = cliById(o.clienteId) || {}; const atraso = osAtiva(o) && o.previsao && o.previsao < hoje; return `<tr class="click" data-act="osAbrir" data-id="${o.id}"><td class="b" data-rotulo="OS">${pad(o.num, 4)}</td><td data-rotulo="${traduzirTextoHtml('Entrada')}">${fmtD(o.data)}</td><td>${esc(c.nome || '-')}<small>${esc(c.telefone || '')}</small></td><td>${esc(aparelhoTxt(o))}<small>${esc(o.aparelho.imei || '')}</small></td><td data-rotulo="${traduzirTextoHtml('Defeito')}">${esc(o.defeito.length > 50 ? o.defeito.slice(0, 50) + '…' : o.defeito)}</td><td>${badge(traduzirTexto(o.status), OS_COR[o.status])}</td><td class="${atraso ? 'overdue' : ''}" data-rotulo="${traduzirTextoHtml('Previsão')}">${o.previsao ? fmtKey(o.previsao) : '—'}${atraso ? ' (atrasada)' : ''}</td><td class="right num" data-rotulo="${traduzirTextoHtml('Valor')}">${brl(osTotais(o).total)}</td></tr>`; }).join('')}
@@ -3257,7 +3370,7 @@ VIEWS.os = {
       ['Em teste','Em teste'], ['Pronta','Pronta para retirada'],
       ['atrasadas','Atrasadas',state.os.filter(o => osAtiva(o) && o.previsao && o.previsao < dayKey()).length]];
     const tabs = [['ativas', 'Em andamento', state.os.filter(osAtiva).length], ...OS_STATUS.map(s => [s, s, cnt(s)]).filter(([, , n], i) => n || ['Pronta', 'Entregue'].includes(OS_STATUS[i])), ['todas', 'Todas', state.os.length]];
-    return `<div class="toolbar"><input class="search" data-in="osBusca" placeholder="${traduzirTextoHtml("Buscar OS, cliente, aparelho, IMEI ou série")}" value="${esc(osUI.busca)}" autocomplete="off"><div class="sp"></div><button class="btn primary" data-act="novaOS">${traduzirTextoHtml("+ Nova OS")}</button></div>
+    return `<div class="toolbar"><input class="search" data-in="osBusca" placeholder="${traduzirTextoHtml("Buscar OS, cliente, aparelho, IMEI ou série")}" value="${esc(osUI.busca)}" autocomplete="off"><div class="sp"></div>${osModos()}<button class="btn primary" data-act="novaOS">${traduzirTextoHtml("+ Nova OS")}</button></div>
     <div class="os-pendencias">${pendencias.map(([k,l,n]) => `<button class="btn" data-act="osTab" data-t="${esc(k)}"
       aria-pressed="${osUI.tab === k}"><b>${n ?? cnt(k)}</b> ${l}</button>`).join('')}</div>
     <div class="chips" style="margin-bottom:16px">${tabs.filter(([k]) => !pendencias.some(([p]) => p === k)).map(([k, l, n]) => `<button class="chip ${osUI.tab === k ? 'on' : ''}" data-act="osTab" data-t="${esc(k)}">${esc(l)}<em>${n}</em></button>`).join('')}</div>
@@ -5332,7 +5445,7 @@ function itensComGarantia(v) {
     return qtd > 0 && dias > 0 ? [{ item, qtd, dias, indice }] : [];
   });
 }
-const garBtn = v => v.osId ? `<button class="btn" data-act="osReparoId" data-id="${v.osId}">${traduzirTextoHtml("Nota de reparo")}</button>` : v.status === 'ok' && itensComGarantia(v).length ? `<button class="btn" data-act="printGarantia" data-id="${v.id}">${traduzirTextoHtml("Certificado de garantia")}</button>` : '';
+const garBtn = v => v.osId ? `<button class="btn" data-act="osReparoId" data-id="${v.osId}">${traduzirTextoHtml("Nota de reparo")}</button><button class="btn" data-act="osTecnicoPrint" data-id="${v.osId}">${osTexto("Relatório sem valores","Report without prices")}</button>` : v.status === 'ok' && itensComGarantia(v).length ? `<button class="btn" data-act="printGarantia" data-id="${v.id}">${traduzirTextoHtml("Certificado de garantia")}</button>` : '';
 const garUI = { tab: 'vigentes', busca: '' };
 function garantiasLista() {
   const L = [];
@@ -5443,6 +5556,39 @@ function osOrcHTML(o) {
   <div class="box" style="margin-top:14px"><b>${traduzirTextoHtml("Autorização do cliente")}</b><div class="small">( &nbsp; ) Autorizo a execução do serviço descrito acima pelo valor de ${brl(osTotais(o).total)}. &nbsp;&nbsp; ( &nbsp; ) Não autorizo. Retirarei o aparelho no estado em que se encontra.</div></div>
   <div class="sign"><div>${esc((cliById(o.clienteId) || {}).nome || 'Cliente')}<br><span class="small">${traduzirTextoHtml("Cliente")}</span></div><div>${esc(state.config.loja.nome)}<br><span class="small">${traduzirTextoHtml("Loja")}</span></div></div>`;
 }
+// O relatório técnico usa apenas campos de assistência, sem dados de pagamento.
+function osRelatorioTecnico(o, termica) {
+  const t=osTexto, titulo=t('RELATÓRIO DE REPARO','REPAIR REPORT');
+  const ref='OS #'+pad(o.num,4)+' · '+fmtDT(o.data);
+  const livre = v => esc(String(v || '').replace(/(?:R\s*\$|US\$|\$|€|BRL\s*)\s*[\d.,]+|\b\d[\d.,]*\s*(?:reais|BRL)\b|\b(?:custo|preço|valor|total|desconto|pagamento|orçamento)\s*[:=]?\s*\d[\d.,]*/gi,'').trim() || '—');
+  const bloco=(nome,conteudo)=>`<div class="${termica?'':'box'}" style="margin:9px 0;break-inside:avoid"><div class="${termica?'b':'k'}">${nome}</div><div style="white-space:pre-wrap">${conteudo}</div></div>`;
+  const garantia=o.garantiaDias ? o.garantiaDias+t(' dias',' days')+(o.entregueEm?' · '+t('até ','until ')+fmtKey(addDays(dayKey(o.entregueEm),o.garantiaDias)):'') : t('Sem garantia','No warranty');
+  const cliente=cliById(o.clienteId) || {};
+  const servicos=(o.servicos||[]).filter(s=>s.desc).map(s=>livre(s.desc));
+  const pecas=(o.pecas||[]).map(p=>esc(p.qtd || 1)+' × '+livre(p.desc));
+  return `<div style="overflow-wrap:anywhere">
+    ${termica ? lojaHeaderCupom()+'<div class="c b">'+titulo+'</div><div class="c">'+ref+'</div>' : lojaHeaderA4(titulo,ref)}
+    <div class="g2">${bloco(t('Cliente','Customer'),esc(cliente.nome || '—'))}
+    ${bloco(t('Aparelho','Device'),esc([aparelhoTxt(o),o.aparelho.cor,o.aparelho.imei || o.aparelho.serial].filter(Boolean).join(' · ')))}</div>
+    <div class="g2">${bloco('Status',esc(traduzirTexto(o.status))+(o.entregueEm?' · '+fmtDT(o.entregueEm):''))}
+    ${bloco(t('Técnico','Technician'),livre(o.tecnico))}</div>
+    ${bloco(t('Defeito relatado','Reported problem'),livre(o.defeito))}
+    ${o.laudo?bloco(t('Laudo técnico','Technical findings'),livre(o.laudo)):''}
+    ${servicos.length?bloco(t('Serviços','Services'),servicos.join('<br>')):''}
+    ${pecas.length?bloco(t('Peças','Parts'),pecas.join('<br>')):''}
+    ${bloco(t('Garantia do serviço','Service warranty'),garantia)}
+    <div style="margin-top:38px;border-top:1px solid;text-align:center;padding-top:6px">${t('Assinatura do cliente','Customer signature')}</div>
+    </div>`;
+}
+ACT.osTecnicoPrint = el => {
+  const o=osById(+el.dataset.id);
+  if (!o) return;
+  const termica=el.dataset.formato==='cupom';
+  printHTML(osRelatorioTecnico(o,termica),termica?'cupom':'a4');
+};
+ACT.osTecnicoCupom = el => ACT.osTecnicoPrint({dataset:{id:el.dataset.id,formato:'cupom'}});
+
+
 function osReparoHTML(o) {
   const v = o.vendaId ? state.vendas.find(x => x.id === o.vendaId) : null;
   const ent = o.entregueEm || nowISO(); const ate = addDays(dayKey(ent), o.garantiaDias || 0);
@@ -5472,6 +5618,8 @@ function osDocsModal(o) {
     ${docBtn('osPrintId', o.id, 'Ordem de serviço (entrada)', 'A4, 2 vias, com checklist, termos e assinatura')}
     ${docBtn('osCupomId', o.id, 'Comprovante de entrada (80mm)', 'Para o cliente guardar até a retirada')}
     ${tem ? docBtn('osOrcId', o.id, 'Orçamento de reparo', 'Valores, validade e campo para o cliente autorizar') : ("<p class=\"hint\">" + traduzirTextoHtml("Preencha os serviços ou peças para gerar o orçamento.") + "</p>")}
+    ${docBtn('osTecnicoPrint',o.id,osTexto('Relatório de reparo sem valores (A4)','Repair report without prices (A4)'),osTexto('Laudo, serviços, peças e garantia','Findings, services, parts and warranty'))}
+    ${docBtn('osTecnicoCupom',o.id,osTexto('Relatório sem valores (80 mm)','Report without prices (80 mm)'),osTexto('Impressora térmica','Thermal printer'))}
     ${docBtn('osReparoId', o.id, 'Nota de reparo com garantia (A4)', pronta ? 'Serviço executado, pagamento e prazo da garantia' : 'Use quando o aparelho estiver pronto')}
     ${docBtn('osReparoCupomId', o.id, 'Nota de reparo (80mm)', 'Versão para a impressora térmica')}
     ${o.diagId ? docBtn('dgLaudoId', o.diagId, 'Laudo de diagnóstico (A4)', 'Bateria, armazenamento, testes e otimizações feitas pelo cabo USB') : ''}
