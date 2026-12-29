@@ -40,7 +40,7 @@ function catalogoContagem(estado) {
   const ultimos = new Map();
   for (const m of estado.mov || []) ultimos.set(m.prodId, m.id);
   return (estado.produtos || []).filter(p => p.ativo !== false).map(p => ({
-    id: p.id, nome: p.nome, barras: p.barras, codigo: p.codigo, estoque: p.estoque, movimento: ultimos.get(p.id) ?? null,
+    id: p.id, nome: p.nome, barras: p.barras, codigo: p.codigo, estoque: p.estoque, ...(p.estoqueIndeterminado ? { estoqueIndeterminado: true } : {}), movimento: ultimos.get(p.id) ?? null,
   }));
 }
 function contagem(estado, corpo, contexto) {
@@ -66,6 +66,10 @@ function contagem(estado, corpo, contexto) {
   for (const linha of linhas) {
     const p = produtoPorId(estado, linha.prodId);
     const delta = linha.contado - linha.esperado;
+    if (p.estoqueIndeterminado === true) {
+      delete p.estoqueIndeterminado;
+      delete p.saldoProvisorio;
+    }
     if (!delta) continue;
     gravarMovimento(estado, p, 'ajuste', delta, contexto, obs || 'Contagem física', 'Inventário ' + corpo.id, null);
     registrarAuditoria(estado, 'Ajuste de inventário', p.nome, contexto.operador, contexto.data,

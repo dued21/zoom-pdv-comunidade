@@ -31,6 +31,7 @@ function conferirDisponivel(estado, itens, data, ignorar, permitirSemEstoque = f
     const p = (estado.produtos || []).find(p => p.id === id);
     const reservado = reservas.get(id) || 0;
     if (!p || !Number.isSafeInteger(qtd) || qtd <= 0) falha(409, 'Há um produto indisponível no atendimento.');
+    if (p.estoqueIndeterminado === true && !p.imei) continue;
     if (qtd > p.estoque - reservado && (reservado || !permitirSemEstoque)) {
       falha(409, `Estoque disponível insuficiente para ${p.nome}.`);
     }
@@ -204,6 +205,7 @@ function conferirReservas(estado, data) {
   const reservados = reservadoPorOutros(estado, data);
   for (const [id, qtd] of reservados) {
     const produto = estado.produtos.find(p => p.id === id);
+    if (produto?.estoqueIndeterminado === true && !produto.imei) continue;
     if (!produto || produto.estoque < qtd) falha(422, `Libere as reservas de ${produto?.nome || 'um produto'} antes de reduzir o estoque.`);
   }
 }

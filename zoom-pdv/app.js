@@ -1323,7 +1323,7 @@ VIEWS.dashboard = {
     const ontem = metricas(vendasNoPeriodo(diaAnterior, diaAnterior), devolucoesNoPeriodo(diaAnterior, diaAnterior));
     const cx = caixaAberto();
     const dias = []; for (let i = 6; i >= 0; i--) { const k = addDays(hoje, -i); dias.push({ label: i === 0 ? 'Hoje' : DIAS[keyDate(k).getDay()], value: faturamentoNoPeriodo(k, k), title: fmtKey(k), hl: i === 0 }); }
-    const baixo = state.produtos.filter(p => p.ativo && p.estoque <= p.estoqueMin).sort((a, b) => a.estoque - b.estoque);
+    const baixo = state.produtos.filter(p => p.ativo && !semContagemFisica(p) && p.estoque <= p.estoqueMin).sort((a, b) => a.estoque - b.estoque);
     const ultimas = state.vendas.slice(-6).reverse();
     const osAt = state.os.filter(osAtiva);
     const porStatus = OS_STATUS.filter(s => osAt.some(o => o.status === s)).map(s => [s, osAt.filter(o => o.status === s).length]);
@@ -1362,7 +1362,7 @@ VIEWS.dashboard = {
         ${receber ? `<div class="list-item click" data-act="nav" data-v="clientes"><div class="grow">${traduzirTextoHtml("Crediário a receber")}<small>${traduzirTextoHtml("soma do fiado dos clientes")}</small></div><b>${brl(receber)}</b></div>` : ''}
       </div>
       <div class="card"><div class="card-h"><h3>${traduzirTextoHtml("Estoque baixo")}</h3><div class="sp"></div>${baixo.length ? `<span class="badge b-red">${baixo.length}</span>` : ''}</div>
-        ${baixo.length ? baixo.slice(0, 7).map(p => `<div class="list-item click" data-act="estMov" data-id="${p.id}"><div class="grow">${esc(nomeProduto(p))}<small>mínimo ${p.estoqueMin}</small></div><b class="${p.estoque <= 0 ? 'neg' : ''}">${p.estoque}</b></div>`).join('') + (baixo.length > 7 ? `<button class="btn sm ghost" data-act="estoqueRepor">Ver os ${baixo.length}</button>` : '') : ("<div class=\"empty\">" + traduzirTextoHtml("Tudo certo com o estoque.") + "</div>")}
+        ${baixo.length ? baixo.slice(0, 7).map(p => `<div class="list-item click" data-act="estMov" data-id="${p.id}"><div class="grow">${esc(nomeProduto(p))}<small>mínimo ${p.estoqueMin}</small></div><b class="${p.estoque <= 0 ? 'neg' : ''}">${saldoExibido(p)}</b></div>`).join('') + (baixo.length > 7 ? `<button class="btn sm ghost" data-act="estoqueRepor">Ver os ${baixo.length}</button>` : '') : ("<div class=\"empty\">" + traduzirTextoHtml("Tudo certo com o estoque.") + "</div>")}
       </div>
       <div class="card"><div class="card-h"><h3>${traduzirTextoHtml("Últimas vendas")}</h3><div class="sp"></div><button class="btn sm ghost" data-act="nav" data-v="vendas">${traduzirTextoHtml("Ver todas")}</button></div>
         ${ultimas.length ? ultimas.map(v => `<div class="list-item click" data-act="vendaDet" data-id="${v.id}"><div class="grow">Nº ${pad(v.num, 6)} ${v.status === 'cancelada' ? badge('cancelada', 'red') : ''}<small>${fmtDT(v.data)} · ${esc(v.clienteId ? (cliById(v.clienteId) || {}).nome || '' : 'Consumidor final')}</small></div><b class="num">${brl(v.total)}</b></div>`).join('') : ("<div class=\"empty\">" + traduzirTextoHtml("Nenhuma venda ainda.") + "</div>")}
@@ -1425,10 +1425,13 @@ function reservadoBalcao(prodId) {
     !(r.tipo === 'carrinho' && r.origemId === pdv.checkoutId) && !(r.tipo === 'os' && r.origemId === pdv.osId)),
   r => sum(r.itens.filter(i => i.prodId === prodId), i => i.qtd));
 }
+// O saldo contábil acompanha movimentos até a primeira contagem física.
+const semContagemFisica = p => p?.estoqueIndeterminado === true && !p.imei;
+const saldoExibido = p => semContagemFisica(p) ? (idiomaPdv === 'en' ? 'Not counted' : 'A conferir') : p.estoque;
 function estoqueBalcao(p) { return p.estoque - reservadoBalcao(p.id); }
 function podeVenderQuantidade(p, qtd) {
   const reservas = reservadoBalcao(p.id);
-  return qtd <= p.estoque - reservas || (!reservas && state.config.permitirSemEstoque);
+  return semContagemFisica(p) || qtd <= p.estoque - reservas || (!reservas && state.config.permitirSemEstoque);
 }
 const pdvUI = { busca: '', cat: 'Todas', carrinhoMovel: false, rolagemCatalogo: 0 };
 const lineTotal = i => i.preco * i.qtd - (i.desc || 0);
@@ -1485,11 +1488,11 @@ function pdvGrid() {
   const destaque = comp ? pelGradeCaixa(comp) : '';
   const list = filtrarProdutosTexto(pdvUI.busca).filter(p=>!comp || !p.pelicula).slice(0,90);
   if (!list.length && !comp) return `<div class="empty" style="grid-column:1/-1">${traduzirTextoHtml("Nenhum produto encontrado.")} <button class="btn sm ghost" data-act="novoProduto">${traduzirTextoHtml("Cadastrar produto")}</button></div>`;
-  return destaque + list.map(p => `<button class="pcard ${p.estoque <= 0 ? 'zero' : ''}${fotoUrl(p.foto) ? ' com-foto' : ''}" data-act="addProd" data-id="${p.id}">
+  return destaque + list.map(p => `<button class="pcard ${!semContagemFisica(p) && p.estoque <= 0 ? 'zero' : ''}${fotoUrl(p.foto) ? ' com-foto' : ''}" data-act="addProd" data-id="${p.id}">
     ${fotoUrl(p.foto) ? `<span class="pfoto">${fotoTag(p.foto)}</span>` : ''}
     <span class="tag" style="${catStyle(p.categoria)}">${esc(p.categoria)}</span>
     <span class="pn">${esc(nomeProduto(p))}</span><span class="ps">${esc(p.marca || '')}${p.codigo ? ' · ' + esc(p.codigo) : ''}</span>
-    <span class="pp num">${p.precoNaVenda ? traduzirTextoHtml("Digitar preço") : brl(p.preco)}</span><span class="ps ${estoqueBalcao(p) <= p.estoqueMin ? 'low' : ''}">${estoqueBalcao(p) <= 0 ? 'Sem saldo disponível' : (p.saldoProvisorio ? 'Saldo provisório: ' : 'Disponível: ') + estoqueBalcao(p)}</span></button>`).join('');
+    <span class="pp num">${p.precoNaVenda ? traduzirTextoHtml("Digitar preço") : brl(p.preco)}</span><span class="ps ${!semContagemFisica(p) && estoqueBalcao(p) <= p.estoqueMin ? 'low' : ''}">${semContagemFisica(p) ? (idiomaPdv === 'en' ? 'Stock not counted' : 'Estoque indeterminado') : estoqueBalcao(p) <= 0 ? 'Sem saldo disponível' : (p.saldoProvisorio ? 'Saldo provisório: ' : 'Disponível: ') + estoqueBalcao(p)}</span></button>`).join('');
 }
 function pdvCart() {
   const t = cartTotals();
@@ -1935,7 +1938,7 @@ ACT.finalizar = async () => {
   for (const id of new Set(pdv.itens.map(i => i.prodId).filter(Boolean))) {
     const p = prodById(id);
     const qtd = sum(pdv.itens.filter(i => i.prodId === id), i => i.qtd);
-    if (!p || (vendaOffline() ? qtd > estoqueBalcao(p) : !podeVenderQuantidade(p, qtd))) {
+    if (!p || (vendaOffline() ? !semContagemFisica(p) && qtd > estoqueBalcao(p) : !podeVenderQuantidade(p, qtd))) {
       return toast('Confira o estoque disponível de ' + (p?.nome || 'um produto que foi removido') + '.', 'warn');
     }
   }
@@ -2373,8 +2376,8 @@ function prodFiltrados() {
   return state.produtos.filter(p => {
     if (prodUI.filtro === 'ativos' && !p.ativo) return false;
     if (prodUI.filtro === 'inativos' && p.ativo) return false;
-    if (prodUI.filtro === 'baixo' && !(p.ativo && p.estoque <= p.estoqueMin)) return false;
-    if (prodUI.filtro === 'zerado' && !(p.ativo && p.estoque <= 0)) return false;
+    if (prodUI.filtro === 'baixo' && !(p.ativo && !semContagemFisica(p) && p.estoque <= p.estoqueMin)) return false;
+    if (prodUI.filtro === 'zerado' && !(p.ativo && !semContagemFisica(p) && p.estoque <= 0)) return false;
     if (prodUI.cat !== 'Todas' && p.categoria !== prodUI.cat) return false;
     return t.every(w => norm(`${nomeProduto(p)} ${p.marca} ${p.modelo || ''} ${p.codigo} ${p.barras} ${p.variacao?.grupo || ''}`).includes(w));
   }).sort((a, b) => a.nome.localeCompare(b.nome));
@@ -2385,9 +2388,9 @@ function prodTable() {
   return `<div class="tbl-wrap"><table class="t lista-movel produtos-movel"><thead><tr><th>${traduzirTextoHtml("Código")}</th><th>${traduzirTextoHtml("Produto")}</th><th>${traduzirTextoHtml("Categoria")}</th><th class="right">${traduzirTextoHtml("Custo")}</th><th class="right">${traduzirTextoHtml("Preço")}</th><th class="right">${traduzirTextoHtml("Margem")}</th><th class="right">${traduzirTextoHtml("Estoque")}</th><th></th></tr></thead><tbody>
   ${list.map(p => `<tr class="click ${p.ativo ? '' : 'off'}" data-act="prodEdit" data-id="${p.id}"><td class="num" data-rotulo="${traduzirTextoHtml('Código')}">${esc(p.codigo)}</td><td><div class="prod-nome">${fotoTag(p.foto, 'mini') || `<span class="foto mini vazia">${icon('camera')}</span>`}<div><b>${esc(nomeProduto(p))}</b><small>${esc([p.marca, p.barras].filter(Boolean).join(' · '))}${p.imei ? ' · controla IMEI' : ''}</small></div></div></td><td><span class="tag" style="${catStyle(p.categoria)}">${esc(p.categoria)}</span></td>
     <td class="right num" data-rotulo="${traduzirTextoHtml('Custo')}">${valorPrivado(temCustoRegistrado(p) ? brl(p.custo) : traduzirTexto("A confirmar"))}</td><td class="right num b" data-rotulo="${traduzirTextoHtml('Preço')}">${p.precoNaVenda ? traduzirTextoHtml("Preço na venda") : brl(p.preco)}</td><td class="right num" data-rotulo="${traduzirTextoHtml('Margem')}">${valorPrivado(p.precoNaVenda || !temCustoRegistrado(p) ? "—" : fmtPct(pct(p.preco - p.custo, p.preco)))}</td>
-    <td class="right" data-rotulo="${traduzirTextoHtml('Estoque')}">${p.estoque <= 0 ? badge(p.estoque, 'red') : p.estoque <= p.estoqueMin ? badge(p.estoque, 'orange') : `<b>${p.estoque}</b>`}</td>
+    <td class="right" data-rotulo="${traduzirTextoHtml('Estoque')}">${semContagemFisica(p) ? badge(saldoExibido(p), 'blue') : p.estoque <= 0 ? badge(p.estoque, 'red') : p.estoque <= p.estoqueMin ? badge(p.estoque, 'orange') : `<b>${saldoExibido(p)}</b>`}</td>
     <td><div class="acts"><button class="btn sm" data-act="estMov" data-id="${p.id}">${traduzirTextoHtml("Estoque")}</button><button class="btn sm" data-act="prodHist" data-id="${p.id}">${traduzirTextoHtml("Histórico")}</button></div></td></tr>`).join('')}
-  </tbody><tfoot><tr><td colspan="3">${list.length} produto(s)</td><td colspan="5" class="right muted">Em estoque: ${sum(list, p => Math.max(0, p.estoque))} un. · custo registrado ${valorPrivado(brl(sum(list, p => custoEstoque.saldo(p).total ?? 0)))}</td></tr></tfoot></table></div>`;
+  </tbody><tfoot><tr><td colspan="3">${list.length} produto(s)</td><td colspan="5" class="right muted">Em estoque: ${sum(list, p => semContagemFisica(p) ? 0 : Math.max(0, p.estoque))} un. · custo registrado ${valorPrivado(brl(sum(list, p => semContagemFisica(p) ? 0 : custoEstoque.saldo(p).total ?? 0)))}</td></tr></tfoot></table></div>`;
 }
 VIEWS.produtos = {
   title: 'Produtos', render() {
@@ -2464,7 +2467,7 @@ function prodModal(id, modelo, seminovo = false) {
     ${custosDoOperador() ? `
     <div class="field c3"><label>${traduzirTextoHtml("Margem de lucro")}</label><div id="prod-margem" style="padding:9px 0;font-weight:600">${valorPrivado(p.preco ? fmtPct(pct(p.preco - p.custo, p.preco)) + ' · ' + brl(p.preco - p.custo) : '—')}</div></div>
     <p class="hint c12">${traduzirTextoHtml("Informe quanto você pagou por uma unidade. Digite 0,00 se o produto realmente teve custo zero.")}</p>` : ''}
-    ${id ? `<div class="field c3"><label>${traduzirTextoHtml("Estoque atual")}</label><div style="padding:9px 0"><b>${p.estoque}</b> <button type="button" class="btn sm ghost" data-act="estMov" data-id="${id}">${traduzirTextoHtml("ajustar")}</button></div></div>` : fld(traduzirTexto("Estoque inicial"), 'estoque', seminovo ? 1 : 0, 'c3', seminovo ? 'type="number" readonly' : 'type="number" step="1" min="0"')}
+    ${id ? `<div class="field c3"><label>${traduzirTextoHtml("Estoque atual")}</label><div style="padding:9px 0"><b>${saldoExibido(p)}</b> <button type="button" class="btn sm ghost" data-act="estMov" data-id="${id}">${traduzirTextoHtml("ajustar")}</button></div></div>` : fld(traduzirTexto("Estoque inicial"), 'estoque', seminovo ? 1 : 0, 'c3', seminovo ? 'type="number" readonly' : 'type="number" step="1" min="0"')}
     ${fld(traduzirTexto("Estoque mínimo"), 'estoqueMin', p.estoqueMin, 'c3', 'type="number" step="1" min="0"')}
     <div class="c6" style="display:flex;flex-direction:column;justify-content:flex-end">${chk(traduzirTexto("Controlar IMEI / nº de série na venda (celulares)"), 'imei', seminovo || p.imei, '', seminovo ? 'disabled' : '')}${chk(traduzirTexto("Produto ativo (aparece na venda)"), 'ativo', p.ativo !== false, '')}</div>
     ${seminovo ? '' : chk(traduzirTexto("Digitar preço no caixa a cada venda"), 'precoNaVenda', p.precoNaVenda, 'c12', 'data-ch="precoNaVenda"')}
@@ -2635,12 +2638,12 @@ ACT.prodDel = async el => {
 };
 ACT.prodHist = el => {
   const p = prodById(+el.dataset.id); const movs = state.mov.filter(m => m.prodId === p.id).slice(-200).reverse();
-  openModal({ title: traduzirTexto("Histórico de estoque"), size: 'lg', html: `<div class="modal-b"><p><b>${esc(p.nome)}</b> ${traduzirTextoHtml("· estoque atual")} <b>${p.estoque}</b></p>${movTable(movs, false)}</div>` });
+  openModal({ title: traduzirTexto("Histórico de estoque"), size: 'lg', html: `<div class="modal-b"><p><b>${esc(p.nome)}</b> ${traduzirTextoHtml("· estoque atual")} <b>${saldoExibido(p)}</b></p>${movTable(movs, false)}</div>` });
 };
 ACT.estMov = el => estMovModal(+el.dataset.id);
 function estMovModal(id) {
   const p = prodById(id);
-  openModal({ title: traduzirTexto("Movimentar estoque"), size: 'sm', html: `<form data-form="estMov" data-id="${id}"><div class="modal-b"><p><b>${esc(p.nome)}</b><br><span class="muted">Estoque atual: ${p.estoque}</span></p><div class="form-grid">
+  openModal({ title: traduzirTexto("Movimentar estoque"), size: 'sm', html: `<form data-form="estMov" data-id="${id}"><div class="modal-b"><p><b>${esc(p.nome)}</b><br><span class="muted">Estoque atual: ${saldoExibido(p)}</span></p><div class="form-grid">
     ${sel(traduzirTexto("Tipo"), 'tipo', [['entrada', 'Entrada (+) chegou mercadoria'], ['saida', 'Saída (−) consumo interno'],
       ['perda', 'Perda ou avaria (−)'], ['ajuste', 'Ajuste: definir quantidade exata']], 'entrada', 'c12')}
     ${fld(traduzirTexto("Quantidade"), 'qtd', '', 'c6', 'type="number" min="0" step="1" required autofocus')}${custosDoOperador() ? moneyFld(traduzirTexto("Custo unit. (opcional)"), 'custo', 0, 'c6') : ''}${fld(traduzirTexto("Motivo / observação"), 'obs', '', 'c12')}
@@ -2651,12 +2654,13 @@ FORMS.estMov = async f => {
   const p = prodById(+f.dataset.id); const d = formData(f); const q = parseInt(d.qtd, 10);
   if (isNaN(q) || q < 0 || (q === 0 && d.tipo !== 'ajuste')) return toast(traduzirTexto("Quantidade inválida"), 'warn');
   const delta = d.tipo === 'entrada' ? q : ['saida', 'perda'].includes(d.tipo) ? -q : q - p.estoque;
-  if (delta === 0) return toast(traduzirTexto("O estoque já está nessa quantidade"), 'warn');
+  if (delta === 0 && !(semContagemFisica(p) && d.tipo === 'ajuste')) return toast(traduzirTexto("O estoque já está nessa quantidade"), 'warn');
   if (d.tipo === 'perda' && !d.obs.trim()) return toast(traduzirTexto("Informe o motivo da perda ou avaria."), 'warn');
   if (d.tipo === 'perda' && p.estoque + delta < 0) return toast(traduzirTexto("A perda é maior que o estoque registrado."), 'warn');
   const custo = custosDoOperador() && d.tipo === 'entrada' && d.custo?.trim() ? parseMoney(d.custo) : null;
   if (custo !== null && (!Number.isSafeInteger(custo) || custo < 0)) return toast(traduzirTexto("Informe um custo válido."), 'warn');
   if (!await prepararAutorizacao({ tipo: 'estoque', ref: p.id + '/' + (p.estoque + delta), valor: Math.abs(delta) })) return;
+  if (d.tipo === 'ajuste' && semContagemFisica(p)) { delete p.estoqueIndeterminado; delete p.saldoProvisorio; }
   addMov(p, d.tipo, delta, d.obs.trim(), '', custo); save(); closeAllModals(); toast(traduzirTexto("Estoque atualizado"), 'ok'); render();
 };
 // entrada de mercadoria (várias linhas)
@@ -2672,7 +2676,7 @@ function entBody() {
   const tot = sum(entDraft.rows, r => (parseInt(r.qtd, 10) || 0) * parseMoney(r.custo));
   return `<div class="form-grid">${fld(traduzirTexto("Fornecedor"), 'fornecedor', entDraft.fornecedor, 'c8')}${fld(traduzirTexto("Nº da nota / pedido"), 'nota', entDraft.nota, 'c4')}</div>
   <table class="t mt"><thead><tr><th>${traduzirTextoHtml("Produto")}</th><th style="width:90px">${traduzirTextoHtml("Qtd")}</th>${financeiro ? `<th style="width:130px">${traduzirTextoHtml("Custo unit.")}</th><th class="right" style="width:110px">Subtotal</th>` : ''}<th style="width:36px"></th></tr></thead><tbody>
-  ${entDraft.rows.map((r, i) => `<tr class="ent-row"><td><select name="prod" data-ch="entProd" data-i="${i}"><option value="">${traduzirTextoHtml("Selecione…")}</option>${prods.map(p => `<option value="${p.id}" ${String(p.id) === String(r.prodId) ? 'selected' : ''}>${esc(p.nome)} (est. ${p.estoque})</option>`).join('')}</select></td>
+  ${entDraft.rows.map((r, i) => `<tr class="ent-row"><td><select name="prod" data-ch="entProd" data-i="${i}"><option value="">${traduzirTextoHtml("Selecione…")}</option>${prods.map(p => `<option value="${p.id}" ${String(p.id) === String(r.prodId) ? 'selected' : ''}>${esc(p.nome)} (est. ${saldoExibido(p)})</option>`).join('')}</select></td>
     <td><input name="qtd" type="number" min="1" value="${esc(r.qtd)}" data-in="entCalc"></td>${financeiro ? `<td><input name="custo" class="money" inputmode="decimal" autocomplete="off" ${entradaPrivada()} value="${esc(r.custo)}" placeholder="0,00" data-in="entCalc"></td>
     <td class="right num">${valorPrivado(brl((parseInt(r.qtd, 10) || 0) * parseMoney(r.custo)))}</td>` : ''}<td><button class="icon-btn" data-act="entDel" data-i="${i}">×</button></td></tr>`).join('')}
   </tbody></table><button class="btn sm ghost mt" data-act="entAdd">${traduzirTextoHtml("+ Adicionar produto")}</button>
@@ -2773,8 +2777,8 @@ function painelModelos(movimentos) {
     const linhas = saldosModelos(p, movimentos);
     const alertas = linhas.filter(l => l.saldo !== null && l.saldo <= l.minimo);
     const semContagem = linhas.filter(l => l.saldo === null).length;
-    const divergente = sum(linhas, l => Math.max(0, l.saldo)) > p.estoque || linhas.some(l => l.saldo < 0);
-    return `<details class="card mt" ${alertas.length ? 'open' : ''}><summary class="click"><b>${esc(nomeProduto(p))}</b> · ${p.estoque} un. · ${traduzirTextoHtml("Repor")} (${alertas.length}) · ${traduzirTextoHtml("Sem contagem")} (${semContagem})</summary>
+    const divergente = !semContagemFisica(p) && sum(linhas, l => Math.max(0, l.saldo)) > p.estoque || linhas.some(l => l.saldo < 0);
+    return `<details class="card mt" ${alertas.length ? 'open' : ''}><summary class="click"><b>${esc(nomeProduto(p))}</b> · ${semContagemFisica(p) ? saldoExibido(p) : p.estoque+' un.'} · ${traduzirTextoHtml("Repor")} (${alertas.length}) · ${traduzirTextoHtml("Sem contagem")} (${semContagem})</summary>
       ${divergente ? `<p class="neg">${traduzirTextoHtml("Confira os saldos por modelo e o estoque geral.")}</p>` : ''}
       <div class="tbl-wrap"><table class="t"><thead><tr>${['Modelo','Saídas','Saldo estimado','Mínimo','Situação',''].map(t => `<th>${t ? traduzirTextoHtml(t) : ''}</th>`).join('')}</tr></thead><tbody>
       ${[...alertas,...linhas.filter(l => !alertas.includes(l))].map(l => `<tr><td>${esc(l.modelo)}</td><td>${l.saidas}</td><td>${l.saldo ?? '—'}</td><td>${l.saldo === null ? '—' : l.minimo}</td>
@@ -2826,12 +2830,12 @@ VIEWS.estoque = {
     else if (estUI.tab === 'mov') {
       body = `<div class="toolbar"><input class="search" data-in="estBusca" placeholder="${traduzirTextoHtml("Filtrar por produto")}" value="${esc(estUI.busca)}"><select data-ch="estTipo"><option value="todos">${traduzirTextoHtml("Todos os tipos")}</option>${Object.entries(MOV_TIPO).map(([k, v]) => `<option value="${k}" ${estUI.tipo === k ? 'selected' : ''}>${v}</option>`).join('')}</select><div class="sp"></div><button class="btn primary" data-act="entradaModal">${traduzirTextoHtml("Entrada de mercadoria")}</button></div><div class="card" id="est-mov">${movTable(estMovFiltrados())}</div>`;
     } else if (estUI.tab === 'repor') {
-      const list = state.produtos.filter(p => p.ativo && p.estoque <= p.estoqueMin).sort((a, b) => a.categoria.localeCompare(b.categoria) || a.nome.localeCompare(b.nome));
+      const list = state.produtos.filter(p => p.ativo && !semContagemFisica(p) && p.estoque <= p.estoqueMin).sort((a, b) => a.categoria.localeCompare(b.categoria) || a.nome.localeCompare(b.nome));
       const sug = p => Math.max(p.estoqueMin * 2 - p.estoque, 1);
       body = `<div class="toolbar"><span class="muted">${traduzirTextoHtml("Produtos no estoque mínimo ou abaixo. A sugestão de compra leva o estoque ao dobro do mínimo.")}</span><div class="sp"></div>${list.length ? ("<button class=\"btn\" data-act=\"copiarRepor\">" + traduzirTextoHtml("Copiar lista para o fornecedor") + "</button><button class=\"btn primary\" data-act=\"entradaModal\">" + traduzirTextoHtml("Lançar entrada") + "</button>") : ''}</div>
-      <div class="card">${list.length ? `<table class="t"><thead><tr><th>${traduzirTextoHtml("Produto")}</th><th>${traduzirTextoHtml("Categoria")}</th><th class="right">${traduzirTextoHtml("Estoque")}</th><th class="right">${traduzirTextoHtml("Mínimo")}</th><th class="right">${traduzirTextoHtml("Comprar")}</th><th class="right">${traduzirTextoHtml("Custo estimado")}</th></tr></thead><tbody>${list.map(p => `<tr class="click" data-act="estMov" data-id="${p.id}"><td><b>${esc(nomeProduto(p))}</b></td><td>${esc(p.categoria)}</td><td class="right ${p.estoque <= 0 ? 'neg b' : ''}">${p.estoque}</td><td class="right">${p.estoqueMin}</td><td class="right b">${sug(p)}</td><td class="right num">${valorPrivado(brl(sug(p) * p.custo))}</td></tr>`).join('')}</tbody><tfoot><tr><td colspan="5">${traduzirTextoHtml("Total estimado da compra")}</td><td class="right num">${valorPrivado(brl(sum(list, p => sug(p) * p.custo)))}</td></tr></tfoot></table>` : ("<div class=\"empty\">" + traduzirTextoHtml("Nenhum produto precisa de reposição.") + "</div>")}</div>`;
+      <div class="card">${list.length ? `<table class="t"><thead><tr><th>${traduzirTextoHtml("Produto")}</th><th>${traduzirTextoHtml("Categoria")}</th><th class="right">${traduzirTextoHtml("Estoque")}</th><th class="right">${traduzirTextoHtml("Mínimo")}</th><th class="right">${traduzirTextoHtml("Comprar")}</th><th class="right">${traduzirTextoHtml("Custo estimado")}</th></tr></thead><tbody>${list.map(p => `<tr class="click" data-act="estMov" data-id="${p.id}"><td><b>${esc(nomeProduto(p))}</b></td><td>${esc(p.categoria)}</td><td class="right ${p.estoque <= 0 ? 'neg b' : ''}">${saldoExibido(p)}</td><td class="right">${p.estoqueMin}</td><td class="right b">${sug(p)}</td><td class="right num">${valorPrivado(brl(sug(p) * p.custo))}</td></tr>`).join('')}</tbody><tfoot><tr><td colspan="5">${traduzirTextoHtml("Total estimado da compra")}</td><td class="right num">${valorPrivado(brl(sum(list, p => sug(p) * p.custo)))}</td></tr></tfoot></table>` : ("<div class=\"empty\">" + traduzirTextoHtml("Nenhum produto precisa de reposição.") + "</div>")}</div>`;
     } else {
-      const ps = state.produtos.filter(p => p.ativo && p.estoque > 0);
+      const ps = state.produtos.filter(p => p.ativo && !semContagemFisica(p) && p.estoque > 0);
       const cats = {};
       for (const p of ps) {
         const c = cats[p.categoria] ||= { q: 0, custo: 0, venda: 0, incompleto: false };
@@ -2855,7 +2859,7 @@ ACT.estTab = el => { estUI.tab = el.dataset.t; render(); };
 IN.estBusca = el => { estUI.busca = el.value; $('#est-mov').innerHTML = movTable(estMovFiltrados()); };
 CH.estTipo = el => { estUI.tipo = el.value; $('#est-mov').innerHTML = movTable(estMovFiltrados()); };
 ACT.copiarRepor = () => {
-  const list = state.produtos.filter(p => p.ativo && p.estoque <= p.estoqueMin);
+  const list = state.produtos.filter(p => p.ativo && !semContagemFisica(p) && p.estoque <= p.estoqueMin);
   const txt = `Pedido ${state.config.loja.nome} (${fmtKey(dayKey())}):\n` + list.map(p => `• ${Math.max(p.estoqueMin * 2 - p.estoque, 1)}x ${nomeProduto(p)}`).join('\n');
   navigator.clipboard.writeText(txt).then(() => toast(traduzirTexto("Lista copiada. Cole no WhatsApp do fornecedor."), 'ok'), () => toast(traduzirTexto("Não foi possível copiar"), 'bad'));
 };
@@ -3284,7 +3288,7 @@ function osModal() {
     },
   });
 }
-function prodOptions(selId) { return state.produtos.filter(p => p.ativo || p.id === selId).sort((a, b) => (b.categoria === 'Peças') - (a.categoria === 'Peças') || nomeProduto(a).localeCompare(nomeProduto(b))).map(p => `<option value="${p.id}" ${p.id === selId ? 'selected' : ''}>${esc(nomeProduto(p))} · ${brl(p.preco)} (est. ${p.estoque})</option>`).join(''); }
+function prodOptions(selId) { return state.produtos.filter(p => p.ativo || p.id === selId).sort((a, b) => (b.categoria === 'Peças') - (a.categoria === 'Peças') || nomeProduto(a).localeCompare(nomeProduto(b))).map(p => `<option value="${p.id}" ${p.id === selId ? 'selected' : ''}>${esc(nomeProduto(p))} · ${brl(p.preco)} (est. ${saldoExibido(p)})</option>`).join(''); }
 const OS_TESTES_BANCADA = [
   'Confirmar o sintoma informado', 'Inspecionar o aparelho e registrar evidências',
   'Testar a função afetada', 'Repetir o teste após o reparo',
@@ -4814,7 +4818,7 @@ VIEWS.relatorios = {
   title: 'Relatórios', admin: true, render() {
     const [de, ate] = periodoRange(relUI.periodo); const r = relatorio(de, ate);
     const P = [['hoje', 'Hoje'], ['ontem', 'Ontem'], ['7d', '7 dias'], ['30d', '30 dias'], ['mes', 'Este mês'], ['mesAnt', 'Mês passado'], ['ano', 'Este ano'], ['custom', 'Personalizado']];
-    const emEstoque = state.produtos.filter(p => p.ativo && p.estoque > 0);
+    const emEstoque = state.produtos.filter(p => p.ativo && !semContagemFisica(p) && p.estoque > 0);
     const variavel = emEstoque.some(p => p.precoNaVenda);
     const vendaPotencial = sum(emEstoque, p => p.estoque * p.preco);
     const saldos = emEstoque.map(p => custoEstoque.saldo(p).total);

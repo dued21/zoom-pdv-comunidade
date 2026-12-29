@@ -6,7 +6,7 @@ function inventarioTabela() {
   const linhas = [...contagemFisica.contados.values()];
   if (!linhas.length) return ("<div class=\"empty\">" + traduzirTextoHtml("Bipe um produto ou adicione pelo nome.") + "</div>");
   return `<div class="tbl-wrap"><table class="t"><thead><tr><th>${traduzirTextoHtml("Produto")}</th><th>${traduzirTextoHtml("Estoque no início")}</th><th>${traduzirTextoHtml("Contado")}</th><th>${traduzirTextoHtml("Diferença")}</th><th></th></tr></thead>
-    <tbody>${linhas.map(i => `<tr><td>${esc(i.nome)}</td><td>${i.estoque}</td>
+    <tbody>${linhas.map(i => `<tr><td>${esc(i.nome)}</td><td>${i.estoqueIndeterminado ? 'A conferir' : i.estoque}</td>
       <td><input aria-label="Contagem de ${esc(i.nome)}" type="number" min="0" max="1000000" step="1"
         value="${i.contado === null ? '' : i.contado}" data-in="inventarioQuantidade" data-id="${i.id}"></td>
       <td id="inventario-dif-${i.id}">${i.contado === null ? '—' : i.contado - i.estoque}</td>
