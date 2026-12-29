@@ -1035,3 +1035,11 @@ body:has(.cart-line,.modal-bg,.zoom-update:not([hidden]) section,#zu-barra:not([
 .os-cartao select { margin-top:10px; width:100%; font-size:12px; padding:7px }
 .os-vazia { border:1px dashed var(--line); border-radius:10px; text-align:center; padding:20px 4px }
 @media(max-width:700px){.os-coluna{flex-basis:85%}.os-cartao select{min-height:42px;font-size:15px}.os-modos button{min-height:36px}}
+
+.os-orc-lista {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,325px),1fr));gap:14px}
+.os-orc-card {padding:18px;display:flex;flex-direction:column;gap:9px;overflow-wrap:anywhere;min-width:0}
+.os-orc-card .row-flex {flex-wrap:wrap}
+.os-orc-card strong {font-size:18px}
+.os-orc-card .small + strong {margin-top:auto}
+.os-orc-form .hint:first-child {margin:0 0 16px}
+@media(max-width:520px){.os-modos button{padding-inline:7px}}

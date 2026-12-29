@@ -1406,7 +1406,7 @@ function painelPendenciasHoje(hoje, ordens) {
 ACT.novaOS = () => osNovo();
 ACT.novoProduto = () => prodModal(null);
 ACT.novoCliente = () => clienteModal(null);
-ACT.osFiltro = el => { osUI.tab = el.dataset.s; view = 'os'; render(); };
+ACT.osFiltro = el => { osUI.orcamentos = false; osUI.tab = el.dataset.s; view = 'os'; render(); };
 ACT.estoqueRepor = () => { estUI.tab = 'repor'; view = 'estoque'; render(); };
 ACT.whatsAniv = el => { const c = cliById(+el.dataset.id); whats(c.telefone, `Feliz aniversário, ${c.nome.split(' ')[0]}! 🎉 A ${state.config.loja.nome} deseja um ótimo dia. Passe na loja este mês e ganhe um desconto especial no seu presente!`); };
 ACT.limparExemplo = async () => {
@@ -3231,13 +3231,13 @@ function osFotos(o, fase) {
 }
 function osTotais(o) { const serv = sum(o.servicos, s => s.valor || 0); const pec = sum(o.pecas, p => (p.valor || 0) * (p.qtd || 1)); return { serv, pec, total: Math.max(0, serv + pec - (o.desconto || 0)) }; }
 const aparelhoTxt = o => [o.aparelho.marca, o.aparelho.modelo].filter(Boolean).join(' ') || o.aparelho.tipo;
-function osFiltradas() {
+function osFiltradas(tab=osUI.tab) {
   const t = norm(osUI.busca);
   return state.os.filter(o => {
-    if (osUI.tab === 'atrasadas') return osAtiva(o) && o.previsao && o.previsao < dayKey() &&
+    if (tab === 'atrasadas') return osAtiva(o) && o.previsao && o.previsao < dayKey() &&
       (!t || norm(`${pad(o.num, 4)} ${cliById(o.clienteId)?.nome || ''} ${aparelhoTxt(o)} ${o.defeito}`).includes(t));
-    if (osUI.tab === 'ativas' && !osAtiva(o)) return false;
-    if (osUI.tab !== 'ativas' && osUI.tab !== 'todas' && o.status !== osUI.tab) return false;
+    if (tab === 'ativas' && !osAtiva(o)) return false;
+    if (tab !== 'ativas' && tab !== 'todas' && o.status !== tab) return false;
     if (!t) return true;
     const c = cliById(o.clienteId) || {};
     return norm(`${pad(o.num, 4)} ${c.nome} ${c.telefone} ${o.aparelho.marca} ${o.aparelho.modelo} ${o.aparelho.imei || ''} ${o.aparelho.imei2 || ''} ${o.aparelho.serial || ''} ${o.defeito}`).includes(t);
@@ -3250,12 +3250,43 @@ function modoQuadro() {
   }
   return osUI.quadro;
 }
+const temOrcamentoOS = o => o.servicos.some(s=>s.desc?.trim() || s.valor) || o.pecas.some(p=>p.prodId || p.desc?.trim() || p.valor);
+ACT.novoOrcOS = () => osNovo(null,true);
+ACT.filtroOrcOS = el => { osUI.filtroOrc = el.dataset.filtro; render(); };
+function orcamentosOS() {
+  const t=osTexto, filtro=osUI.filtroOrc || '';
+  const lista=osFiltradas('todas').filter(temOrcamentoOS);
+  const filtros=[['',t('Todos','All')],['Aguardando aprovação',t('Aguardando aprovação','Awaiting approval')],['Aprovada',t('Aprovada','Approved')],['Cancelada',t('Cancelada','Cancelled')]];
+  return `<div class="toolbar">${osModos()}<div class="sp"></div><button class="btn primary" data-act="novoOrcOS">${t('+ Novo orçamento','+ New estimate')}</button></div>
+    <p class="muted">${t('Cada orçamento fica na própria OS. Para orçar uma OS já aberta, edite os serviços e peças nela.','Each estimate belongs to its work order. For existing orders, edit their services and parts.')}</p>
+    <div class="toolbar"><input class="search" data-in="osBusca" placeholder="${traduzirTextoHtml('Buscar OS, cliente, aparelho, IMEI ou série')}" value="${esc(osUI.busca)}"><div class="chips">
+    ${filtros.map(([k,l])=>`<button class="chip ${k===filtro?'on':''}" data-act="filtroOrcOS" data-filtro="${k}">${l}<em>${lista.filter(o=>!k||o.status===k).length}</em></button>`).join('')}</div></div>
+    <div id="os-table" class="os-orc-lista">${listaOrcOS()}</div>`;
+}
+function listaOrcOS(){
+  const t=osTexto;
+  return osFiltradas(osUI.filtroOrc || 'todas').filter(temOrcamentoOS).map(o=>{
+    const c=cliById(o.clienteId), total=osTotais(o);
+    return `<article class="card os-orc-card">
+      <div class="row-flex"><b>OS ${pad(o.num,4)}</b><span class="muted small">${fmtD(o.data)}</span><div class="sp"></div>${badge(traduzirTexto(o.status),OS_COR[o.status])}</div>
+      <strong>${esc(aparelhoTxt(o))}</strong><div>${esc(c?.nome || '—')}</div>
+      <div class="muted small">${esc(o.defeito)}</div>
+      <div class="small">${t('Serviços','Labor')} ${brl(total.serv)} · ${t('Peças','Parts')} ${brl(total.pec)}${o.desconto?' − '+brl(o.desconto):''}</div>
+      <strong>${brl(total.total)}</strong>
+      <div class="row-flex"><button class="btn sm" data-act="osAbrir" data-id="${o.id}">${t('Abrir OS','Open order')}</button><button class="btn sm primary" data-act="osOrcId" data-id="${o.id}">${t('Imprimir orçamento','Print estimate')}</button>
+      ${c?.telefone && o.status==='Aguardando aprovação'?`<button class="btn sm" data-act="osWhatsId" data-id="${o.id}">WhatsApp</button>`:''}</div>
+    </article>`;
+  }).join('') || `<p class="muted">${t('Nenhum orçamento encontrado.','No estimates found.')}</p>`;
+}
+
 function osModos() {
   return '<div class="os-modos" role="group" aria-label="'+osTexto('Visualização','View')+'">'+
-    ['lista','quadro'].map((m,i)=>'<button type="button" data-act="osModo" data-modo="'+m+'" aria-pressed="'+
-      (modoQuadro()===!!i)+'">'+(i?'Kanban':osTexto('Lista','List'))+'</button>').join('')+'</div>';
+    ['lista','quadro','orcamentos'].map((m,i)=>'<button type="button" data-act="osModo" data-modo="'+m+'" aria-pressed="'+
+      (i===2 ? !!osUI.orcamentos : !osUI.orcamentos && modoQuadro()===!!i)+'">'+(i===2?osTexto('Orçamentos','Estimates'):i?'Kanban':osTexto('Lista','List'))+'</button>').join('')+'</div>';
 }
 ACT.osModo = el => {
+  osUI.orcamentos = el.dataset.modo === 'orcamentos';
+  if (osUI.orcamentos) return render();
   osUI.quadro = el.dataset.modo === 'quadro';
   try { localStorage.setItem('zoom-os-quadro',osUI.quadro?'1':'0'); } catch {}
   render();
@@ -3365,6 +3396,7 @@ function osTable() {
 }
 VIEWS.os = {
   title: 'Assistência técnica', render() {
+    if (osUI.orcamentos) return orcamentosOS();
     const cnt = s => state.os.filter(o => o.status === s).length;
     const pendencias = [['Aguardando aprovação','Aguardando aprovação'], ['Aguardando peça','Aguardando peça'],
       ['Em teste','Em teste'], ['Pronta','Pronta para retirada'],
@@ -3377,11 +3409,22 @@ VIEWS.os = {
     <div class="card" id="os-table">${osTable()}</div>`;
   }
 };
-IN.osBusca = el => { osUI.busca = el.value; $('#os-table').innerHTML = osTable(); };
+IN.osBusca = el => {
+  osUI.busca = el.value;
+  if (osUI.orcamentos) {
+    const lista=osFiltradas('todas').filter(temOrcamentoOS);
+    for (const el of $$('[data-act="filtroOrcOS"]')) {
+      const filtro=el.dataset.filtro;
+      el.querySelector('em').textContent=lista.filter(o=>!filtro || o.status===filtro).length;
+    }
+  }
+  $('#os-table').innerHTML = osUI.orcamentos ? listaOrcOS() : osTable();
+};
 ACT.osTab = el => { osUI.tab = el.dataset.t; render(); };
-function osNovo(clienteId = null) {
+function osNovo(clienteId = null, orcamento = false) {
   osDraft = { id: null, clienteId, aparelho: { tipo: 'Celular', marca: '', modelo: '', cor: '', imei: '', senha: '' }, defeito: '', checklist: {}, danos: [], acessorios: '', obsEntrada: '', laudo: '', servicos: [{ desc: '', valor: 0 }], pecas: [], desconto: 0, status: 'Aberta', tecnico: '', previsao: '', garantiaDias: state.config.garantiaOS, historico: [] };
-  osModal();
+  if (orcamento) osDraft.status = 'Aguardando aprovação';
+  osModal(orcamento);
 }
 function garantiaOrigemOS(o) {
   const origem = o.garantiaOrigem;
@@ -3389,13 +3432,13 @@ function garantiaOrigemOS(o) {
   return origem.osId ? 'OS ' + pad(origem.numero, 4) : 'Venda ' + pad(origem.numero, 6) + ' · item ' + (origem.indice + 1);
 }
 ACT.osAbrir = el => { const o = state.os.find(x => x.id === +el.dataset.id); if (!o) return; osDraft = clone(o); osModal(); };
-function osModal() {
+function osModal(orcamento = false) {
   [ph3d.rx, ph3d.ry] = PH_VIEWS.front;
-  const sessao = osSessao = { fotos: new Map(), abort: new AbortController(), ocupado: '', usb: null,
+  const sessao = osSessao = { orcamento, fotos: new Map(), abort: new AbortController(), ocupado: '', usb: null,
     baseStatus: osDraft.status, baseIcloud: osDraft.icloud, baseFotos: Object.fromEntries(Object.keys(OS_FASES).map(f => [f, osFotos(osDraft, f)])) };
   openModal({
-    title: osDraft.id ? `${traduzirTextoHtml('Ordem de serviço')} Nº ${pad(osDraft.num, 4)}` : traduzirTextoHtml('Nova ordem de serviço'), size: 'xl',
-    html: `<div class="modal-b" id="os-body">${osBody()}</div><div class="modal-f" id="os-foot">${osFooter()}</div>`,
+    title: orcamento ? osTexto('Novo orçamento de reparo','New repair estimate') : osDraft.id ? `${traduzirTextoHtml('Ordem de serviço')} Nº ${pad(osDraft.num, 4)}` : traduzirTextoHtml('Nova ordem de serviço'), size: 'xl',
+    html: `<div class="modal-b ${orcamento?'os-orc-form':''}" id="os-body">${osBody()}</div><div class="modal-f" id="os-foot">${osFooter()}</div>`,
     onOpen: () => { osFotosMontar(); osSenhaMontar(); },
     onClose: () => {
       sessao.abort.abort();
@@ -3750,7 +3793,7 @@ function osIcloudHTML(registro) {
 }
 function osBody() {
   const o = osDraft; const c = o.clienteId ? cliById(o.clienteId) : null; const t = osTotais(o);
-  return `<div class="os-grid"><div>
+  return `${osSessao?.orcamento ? '<p class="hint">'+osTexto('Ao salvar, será criada uma OS aguardando aprovação, sem cobrança ou baixa de estoque.','Saving creates a work order pending approval without payment or stock changes.')+'</p>':''}<div class="os-grid"><div>
     ${o.garantiaOrigem ? `<p class="alert">Atendimento em garantia · ${esc(garantiaOrigemOS(o))}</p>` : ''}
     <div class="sect"><h3>${traduzirTextoHtml("Cliente")}</h3><div class="pick-cli"><div id="os-cli">${c ? `<b>${esc(c.nome)}</b><small>${esc(c.telefone || 'sem telefone')}</small>` : ("<span class=\"muted\">" + traduzirTextoHtml("Nenhum cliente selecionado") + "</span>")}</div><button class="btn sm" data-act="osCli">${c ? 'Trocar' : 'Selecionar cliente'}</button></div></div>
     <div class="sect"><div class="os-foto-bar"><h3>${traduzirTextoHtml("Aparelho")}</h3><div>
@@ -3767,14 +3810,14 @@ function osBody() {
     ${osSessao?.usb ? `<div class="os-foto-bar os-usb-info"><span class="muted small">${traduzirTextoHtml("Se o IMEI não veio, abra")} <b>*#06#</b> ${traduzirTextoHtml("no aparelho ou digite os 15 dígitos.")}</span><button class="btn sm" data-act="osImeiTela" ${osSessao.ocupado ? 'disabled' : ''}>${traduzirTextoHtml("Ler IMEI da tela")}</button></div>` : ''}</div>
     ${osIcloudHTML(o.icloud)}
     <div class="sect"><h3>${traduzirTextoHtml("Entrada")}</h3><div class="form-grid">${area(traduzirTexto("Defeito relatado pelo cliente *"), 'defeito', o.defeito, 'c12', 'rows="2" data-in="osTriagem"')}${fld(traduzirTexto("Acessórios deixados"), 'acessorios', o.acessorios, 'c12', 'placeholder="Ex.: chip, capinha, carregador"')}${area(traduzirTexto("Estado do aparelho / observações"), 'obsEntrada', o.obsEntrada, 'c12', 'rows="2" placeholder="Riscos, trincas, sinais de umidade, aparelho já aberto…"')}</div></div>
-    ${osBancada(o)}
+    <div ${osSessao?.orcamento ? 'hidden' : 'style="display:contents"'}>${osBancada(o)}
     ${osDiagnosticoHTML(o)}
     <div class="sect"><h3>${traduzirTextoHtml("Fotos do aparelho")}</h3>${Object.entries(OS_FASES).map(([fase, titulo]) => osFotosHTML(o, fase, titulo)).join('')}
       ${srv.on && osFotos(o, 'entrada').length && osFotos(o, 'saida').length ? '<button class="btn sm" data-act="osFotosComparar">Comparar antes e depois</button>' : ''}
       <label class="ck"><input type="checkbox" name="compartilharFotosPortal" ${o.compartilharFotosPortal ? 'checked' : ''}> Mostrar fotos no link do cliente</label></div>
     <div class="sect"><h3>${traduzirTextoHtml("Avarias do aparelho (3D)")}</h3><div id="ph3d-wrap">${ph3dHTML(o)}</div></div>
     <div class="sect"><h3>${traduzirTextoHtml("Checklist de entrada")}</h3>${o.diagId ? (() => { const d = (state.diagnosticos || []).find(x => x.id === o.diagId); return d ? `<div class="alert" style="margin-bottom:10px">Diagnóstico pelo cabo USB: laudo nº ${pad(d.num, 4)} de ${fmtDT(d.data)}. O checklist foi preenchido pelos testes.<button class="btn sm" data-act="dgLaudoId" data-id="${d.id}">${traduzirTextoHtml("Imprimir laudo")}</button></div>` : ''; })() : ''}<div class="check-grid">${CHECKLIST.map(k => `<label class="ck"><span>${esc(k)}</span><select data-ck="${esc(k)}">${['', 'OK', 'Defeito', 'Não testado'].map(x => `<option value="${x}" ${(o.checklist[k] || '') === x ? 'selected' : ''}>${x || '—'}</option>`).join('')}</select></label>`).join('')}</div></div>
-  </div><div>
+  </div></div><div>
     <div class="sect"><h3>${traduzirTextoHtml("Orçamento")}</h3>
       ${o.respostaOrcamentoPortal ? `<div class="alert">${{ aprovar: 'Aprovado pelo cliente', parcial: 'Aprovado parcialmente pelo cliente', recusar: 'Recusado pelo cliente' }[o.respostaOrcamentoPortal.tipo] || ''}
         · ${fmtDT(o.respostaOrcamentoPortal.data)}${o.respostaOrcamentoPortal.tipo !== 'recusar' ? ' · ' + brl(o.respostaOrcamentoPortal.total) : ''}</div>` : ''}
@@ -3792,14 +3835,14 @@ function osBody() {
       ${isAdmin() && o.id ? `<button class="btn sm ghost" data-act="osResultado">${traduzirTextoHtml("Resultado da OS")}</button>` : ''}
       <div class="form-grid">${area(traduzirTexto("Laudo técnico / serviço executado"), 'laudo', o.laudo, 'c12', 'rows="2"')}</div>
     </div>
-    <div class="sect"><h3>${traduzirTextoHtml("Andamento")}</h3><div class="form-grid">${sel('Status', 'status', OS_STATUS, o.status, 'c6')}${fld(traduzirTexto("Técnico"), 'tecnico', o.tecnico, 'c6')}${fld(traduzirTexto("Previsão de entrega"), 'previsao', o.previsao, 'c6', 'type="date"')}${fld(traduzirTexto("Garantia (dias)"), 'garantiaDias', o.garantiaDias, 'c6', 'type="number" min="0"')}</div></div>
+    <div class="sect"><h3>${traduzirTextoHtml("Andamento")}</h3><div class="form-grid">${sel('Status', 'status', osSessao?.orcamento ? [o.status] : OS_STATUS, o.status, 'c6')}${fld(traduzirTexto("Técnico"), 'tecnico', o.tecnico, 'c6')}${fld(traduzirTexto("Previsão de entrega"), 'previsao', o.previsao, 'c6', 'type="date"')}${fld(traduzirTexto("Garantia (dias)"), 'garantiaDias', o.garantiaDias, 'c6', 'type="number" min="0"')}</div></div>
     ${o.historico.length ? `<div class="sect"><h3>${traduzirTextoHtml("Histórico")}</h3><div class="hist">${o.historico.slice().reverse().map(h => `<div><span class="muted">${fmtDT(h.data)}</span>${badge(h.status, OS_COR[h.status])}<span>${esc(h.obs || '')} ${h.userId ? '· ' + esc((userById(h.userId) || {}).nome || '') : ''}</span></div>`).join('')}</div></div>` : ''}
   </div></div>`;
 }
 function osFooter() {
   const o = osDraft;
   const ocupado = osSessao?.ocupado;
-  return `${o.id ? `<button class="btn" data-act="osDocs" ${ocupado ? 'disabled' : ''}>${icon('doc').replace('class="i"', 'class="i" style="width:16px;height:16px"')} Imprimir documentos</button><button class="btn" data-act="osWhats" ${ocupado ? 'disabled' : ''}>${traduzirTextoHtml("Avisar no WhatsApp")}</button>${isAdmin() && srv.on ? `<button class="btn" data-act="osPortal" ${ocupado ? 'disabled' : ''}>${traduzirTextoHtml("Link do cliente")}</button>` : ''}` : ''}<div class="sp"></div><button class="btn" data-act="closeModal">${traduzirTextoHtml("Fechar")}</button>${o.id && osAtiva(o) ? `<button class="btn ok" data-act="osCobrar" ${ocupado ? 'disabled' : ''}>${traduzirTextoHtml("Cobrar e entregar")}</button>` : ''}<button class="btn primary" data-act="osSalvar" ${ocupado ? 'disabled' : ''}>${ocupado || (o.id ? 'Salvar' : 'Abrir OS')}</button>`;
+  return `${o.id ? `<button class="btn" data-act="osDocs" ${ocupado ? 'disabled' : ''}>${icon('doc').replace('class="i"', 'class="i" style="width:16px;height:16px"')} Imprimir documentos</button><button class="btn" data-act="osWhats" ${ocupado ? 'disabled' : ''}>${traduzirTextoHtml("Avisar no WhatsApp")}</button>${isAdmin() && srv.on ? `<button class="btn" data-act="osPortal" ${ocupado ? 'disabled' : ''}>${traduzirTextoHtml("Link do cliente")}</button>` : ''}` : ''}<div class="sp"></div><button class="btn" data-act="closeModal">${traduzirTextoHtml("Fechar")}</button>${o.id && osAtiva(o) ? `<button class="btn ok" data-act="osCobrar" ${ocupado ? 'disabled' : ''}>${traduzirTextoHtml("Cobrar e entregar")}</button>` : ''}<button class="btn primary" data-act="osSalvar" ${ocupado ? 'disabled' : ''}>${ocupado || (osSessao?.orcamento ? osTexto('Salvar orçamento','Save estimate') : o.id ? 'Salvar' : 'Abrir OS')}</button>`;
 }
 function osSync() {
   const b = $('#os-body'); if (!b) return;
@@ -4159,6 +4202,9 @@ ACT.osCli = () => { osSync(); clienteSelectModal(id => { osDraft.clienteId = id;
 async function osPersist() {
   if (osSessao?.ocupado) { toast(traduzirTexto("Aguarde a operação em andamento."), 'warn'); return null; }
   osSync(); const o = osDraft;
+  if (osSessao?.orcamento && (!temOrcamentoOS(o) || o.servicos.some(s=>s.valor && !s.desc.trim()) || o.pecas.some(p=>!p.prodId && !p.desc.trim()) || o.desconto > osTotais(o).serv + osTotais(o).pec)) {
+    toast(osTexto('Descreva os serviços ou peças e confira o desconto.','Describe services or parts and check the discount.'),'warn'); return null;
+  }
   if (!o.clienteId) { toast(traduzirTexto("Selecione o cliente"), 'warn'); return null; }
   if (!o.aparelho.modelo && !o.aparelho.marca) { toast(traduzirTexto("Informe a marca/modelo do aparelho"), 'warn'); return null; }
   if (!o.defeito.trim()) { toast(traduzirTexto("Descreva o defeito relatado"), 'warn'); return null; }
@@ -4239,9 +4285,13 @@ async function osPersist() {
   save(); return saved;
 }
 ACT.osSalvar = async () => {
+  const orcamento = osSessao?.orcamento;
   const novo = !osDraft.id; const o = await osPersist(); if (!o) return;
+  if (orcamento) { osUI.busca=''; osUI.filtroOrc=''; }
   closeModal(); render();
-  if (novo) {
+  if (orcamento) {
+    openModal({title:osTexto('Orçamento salvo','Estimate saved'),size:'sm',html:`<div class="modal-b">OS ${pad(o.num,4)} · ${esc(aparelhoTxt(o))} · <b>${brl(osTotais(o).total)}</b></div><div class="modal-f"><button class="btn" data-act="closeModal">${traduzirTextoHtml('Fechar')}</button><button class="btn primary" data-act="osOrcId" data-id="${o.id}">${osTexto('Imprimir orçamento','Print estimate')}</button></div>`});
+  } else if (novo) {
     const c = cliById(o.clienteId);
     openModal({ title: '', size: 'sm', html: `<div class="modal-b center"><div class="ok-ico">✓</div><h2>OS nº ${pad(o.num, 4)} aberta</h2><p class="muted">${esc(aparelhoTxt(o))} · ${esc(c.nome)}</p></div><div class="modal-f col"><button class="btn primary" data-act="osPrintId" data-id="${o.id}">${traduzirTextoHtml("Imprimir OS (A4, 2 vias)")}</button><div class="row-flex"><button class="btn" data-act="osCupomId" data-id="${o.id}">${traduzirTextoHtml("Comprovante 80mm")}</button>${c.telefone ? `<button class="btn" data-act="osWhatsId" data-id="${o.id}">${traduzirTextoHtml("Enviar no WhatsApp")}</button>` : ''}</div></div>` });
   } else toast(traduzirTexto("OS salva"), 'ok');
