@@ -81,9 +81,71 @@ FORMS.inventario = async f => {
   } catch (e) { toast(e.message, 'warn'); }
 };
 
+const faltaTxt = (pt, en) => idiomaPdv === 'en' ? en : pt;
+let abaFaltas = '';
+const faltasLoja = () => state.faltasCompra || [];
+const pendentesCompra = () => faltasLoja().filter(i => i.situacao === 'pendente');
+function painelFaltas() {
+  const t = faltaTxt, historico = abaFaltas === 'historico';
+  const lista = historico ? faltasLoja().filter(i => i.situacao !== 'pendente') : pendentesCompra();
+  lista.sort((a,b) => b.atualizado.localeCompare(a.atualizado));
+  return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center">
+    <button class="btn" data-act="faltaAba">‹ ${t('Pedidos','Orders')}</button>
+    <button class="btn ${historico?'':'primary'}" data-act="faltaAba" data-aba="pendente">${t('A comprar','To buy')} (${pendentesCompra().length})</button>
+    <button class="btn ${historico?'primary':''}" data-act="faltaAba" data-aba="historico">${t('Histórico','History')}</button>
+    <button class="btn primary" style="margin-left:auto" data-act="faltaForm">+ ${t('Adicionar falta','Add item')}</button></div>
+    <div class="card"><h2>${t('Lista de faltas','Shopping list')}</h2>
+    <p class="muted small">${t('Anote o que precisa comprar, mesmo sem fornecedor. Marcar como comprado não altera o estoque nem o caixa.','No supplier required. Marking an item as purchased does not change stock or cash.')}</p>
+    ${lista.map(i => `<div class="list-item" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:14px 0;border-top:1px solid var(--line)">
+      <div style="flex:1 1 220px;min-width:0;overflow-wrap:anywhere"><b>${i.qtd} × ${esc(i.nome)}</b>
+      ${i.obs ? '<div>'+esc(i.obs)+'</div>' : ''}
+      <small class="muted">${historico ? (i.situacao==='comprado'?t('Comprado','Purchased'):t('Arquivado','Archived'))+' · ' : ''}${fmtDT(i.atualizado)}</small></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+      ${historico ? `<button class="btn sm" data-act="faltaStatus" data-id="${esc(i.id)}" data-status="pendente">${t('Reabrir','Reopen')}</button>` :
+      `<button class="btn sm" data-act="faltaForm" data-id="${esc(i.id)}">${t('Editar','Edit')}</button>
+       <button class="btn sm" data-act="faltaStatus" data-id="${esc(i.id)}" data-status="arquivado">${t('Arquivar','Archive')}</button>
+       <button class="btn sm primary" data-act="faltaStatus" data-id="${esc(i.id)}" data-status="comprado">✓ ${t('Comprei','Purchased')}</button>`}
+      </div></div>`).join('') || `<div class="empty">${historico?t('Nenhum item no histórico.','No history yet.'):t('Nada pendente. Use “Adicionar falta” para começar.','Nothing pending. Select “Add item” to start.')}</div>`}</div>`;
+}
+ACT.faltaAba = el => { abaFaltas = el.dataset.aba || ''; render(); };
+ACT.faltaForm = el => {
+  const item = faltasLoja().find(i => i.id === el.dataset.id);
+  const t = faltaTxt;
+  openModal({ title:item?t('Editar falta','Edit item'):t('Adicionar falta','Add item'), size:'sm', html:
+    `<form data-form="faltaCompra" data-id="${esc(item?.id || idOperacao())}" data-versao="${item?.versao || 0}">
+      <div class="modal-b"><div class="form-grid">
+      ${fld(t('Produto ou modelo *','Product or model *'),'nome',item?.nome,'c12','required autofocus maxlength="160" list="sugestoes-falta" placeholder="Ex.: Tela do iPhone 11"')}
+      <datalist id="sugestoes-falta">${state.produtos.filter(p=>p.ativo).map(p=>`<option value="${esc(nomeProduto(p))}"></option>`).join('')}</datalist>
+      ${fld(t('Quantidade','Quantity'),'qtd',item?.qtd || 1,'c12','type="number" min="1" max="1000000" step="1" required')}
+      ${fld(t('Observação (opcional)','Note (optional)'),'obs',item?.obs,'c12','maxlength="300"')}
+      </div></div>${foot(t('Salvar na lista','Save to list'))}</form>` });
+};
+async function gravarFalta(dados, botao, fechar) {
+  botao.disabled = true;
+  try {
+    const {registro} = await operarLoja('compras/faltas', dados, true);
+    if (fechar && modals.at(-1)?.el.contains(botao)) closeModal();
+    abaFaltas = 'pendente';
+    render();
+    toast(registro.situacao === 'pendente' ? faltaTxt('Lista atualizada','List updated') :
+      faltaTxt('Item movido para o histórico','Item moved to history'), 'ok');
+  } catch(e) { toast(e.message,'warn'); }
+  finally { botao.disabled = false; }
+}
+FORMS.faltaCompra = f => {
+  const d = formData(f);
+  return gravarFalta({id:f.dataset.id,versao:Number(f.dataset.versao),nome:d.nome,qtd:Number(d.qtd),obs:d.obs,situacao:'pendente'},f.querySelector('.primary'),true);
+};
+ACT.faltaStatus = el => {
+  const i = faltasLoja().find(i=>i.id===el.dataset.id);
+  if (i) return gravarFalta({...i,situacao:el.dataset.status},el,false);
+};
+
 VIEWS.compras = {
   title: 'Compras', admin: true, render() {
-    return `<div class="toolbar"><button class="btn" data-act="fornecedoresAbrir">${traduzirTextoHtml("Fornecedores")}</button>
+    if (abaFaltas) return painelFaltas();
+    return `<div class="toolbar"><button class="btn" data-act="faltaAba" data-aba="pendente">${faltaTxt('Lista de faltas','Shopping list')} (${pendentesCompra().length})</button>
+      <button class="btn" data-act="fornecedoresAbrir">${traduzirTextoHtml("Fornecedores")}</button>
       <button class="btn" data-act="compraNova" data-sugestao="1">${traduzirTextoHtml("Repor estoque baixo")}</button>
       <button class="btn primary" data-act="compraNova">${traduzirTextoHtml("Novo pedido")}</button></div>
       <div class="card"><div class="tbl-wrap"><table class="t"><thead><tr><th>${traduzirTextoHtml("Pedido")}</th><th>${traduzirTextoHtml("Fornecedor")}</th><th>${traduzirTextoHtml("Situação")}</th><th>${traduzirTextoHtml("Recebido")}</th><th></th></tr></thead>

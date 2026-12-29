@@ -276,5 +276,32 @@ function baixarCreditoFornecedor(estado, corpo, contexto) {
     compensadoPor: contexto.operador.id, comprovante: texto(corpo.comprovante, 100) });
   return { registro: p, mudou: true };
 }
-module.exports = { catalogoContagem, contagem, salvarFornecedor, salvarPrecosFornecedor, criarPedido, receberPedido, cancelarPedido,
+function salvarFalta(estado, corpo, { operador, data }) {
+  const { id, versao, qtd, situacao } = corpo;
+  const nome = typeof corpo.nome === 'string' ? corpo.nome.trim().replace(/\s+/g, ' ') : '';
+  const obs = typeof corpo.obs === 'string' ? corpo.obs.trim() : '';
+  if (typeof id !== 'string' || !operacao.test(id) || !inteiro(versao) ||
+      !['pendente','comprado','arquivado'].includes(situacao) ||
+      !nome || nome.length > 160 || !inteiro(qtd, 1) || obs.length > 300)
+    falha(400, 'Confira o produto e a quantidade da lista de faltas.');
+  const lista = estado.faltasCompra ||= [];
+  const anterior = lista.find(i => i.id === id);
+  if (anterior && anterior.versao === versao + 1 && anterior.userId === operador.id &&
+      anterior.nome === nome && anterior.obs === obs && anterior.qtd === qtd && anterior.situacao === situacao)
+    return { registro: anterior, mudou: false };
+  if ((anterior?.versao ?? 0) !== versao || (!anterior && situacao !== 'pendente'))
+    falha(409, 'Esta falta mudou em outro dispositivo. Reabra a lista antes de editar.');
+  const mesma = i => i.id !== id && i.situacao === 'pendente' &&
+    i.nome.toLowerCase() === nome.toLowerCase() && i.obs.toLowerCase() === obs.toLowerCase();
+  if (situacao === 'pendente' && lista.some(mesma))
+    falha(409, 'Este produto já está na lista. Edite a quantidade ou diferencie o modelo na observação.');
+  const registro = { id, nome, qtd, obs, situacao, versao: versao + 1,
+    criado: anterior?.criado || data, atualizado: data, userId: operador.id };
+  registrarAuditoria(estado, 'Lista de faltas', nome, operador, data, anterior || null, registro);
+  if (anterior) lista[lista.indexOf(anterior)] = registro;
+  else lista.push(registro);
+  return { registro, mudou: true };
+}
+
+module.exports = { salvarFalta, catalogoContagem, contagem, salvarFornecedor, salvarPrecosFornecedor, criarPedido, receberPedido, cancelarPedido,
   devolverFornecedor, baixarCreditoFornecedor };

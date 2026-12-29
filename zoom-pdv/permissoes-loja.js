@@ -172,7 +172,7 @@ function criarControle() {
   }
   return { iniciar, sessao, sair: id => sessoes.delete(id), autorizar, verificar, consumir, revogarUsuario, revogarTodas };
 }
-const GERENCIA = ['auditoria', 'despesas', 'documentosFiscais', 'fornecedores', 'pedidosCompra', 'inventarios'];
+const GERENCIA = ['auditoria', 'despesas', 'documentosFiscais', 'fornecedores', 'faltasCompra', 'pedidosCompra', 'inventarios'];
 const ATENDIMENTO = ['clientes', 'vendas', 'caixas', 'os', 'fiado', 'orcamentos', 'diagnosticos',
   'devolucoes', 'portaisOS', 'carrinhos', 'comprovantesPix'];
 function escopoEstado(estado, operador) {
