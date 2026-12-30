@@ -262,8 +262,9 @@ const operacoesLoja = require('./operacoes-loja');
 const permissoes = require('./permissoes-loja');
 const controle = permissoes.criarControle();
 const pixIntegrado = require('./pix-integrado');
+const cofreMP = require('./mp-cofre').criarCofre(DADOS);
 const mercadoPago = () => {
-  const credencial = (process.env.ZOOM_MP_ACCESS_TOKEN || '').trim();
+  const credencial = cofreMP.token();
   return credencial ? pixIntegrado.adaptadorMercadoPago(credencial) : null;
 };
 const servicoPix = pixIntegrado.criarServicoPix({ estado: () => db.state, salvar: salvarEstado, integracao: mercadoPago });
@@ -307,6 +308,12 @@ async function apiOperacoesLoja(req, res, rota) {
     const gerenciado = permissoes.ativa(db.state);
     const operador = gerenciado ? controle.sessao(db.state, sessao, aparelho) :
       permissoes.encontrarOperador(db.state, corpo.operadorId, corpo.pinOperador ?? corpo.pin);
+    if (rota === '/api/loja/pix/credencial') {
+      if (!ehLocal(req) || req.headers.forwarded || req.headers.origin !== 'http://' + req.headers.host || operador.papel !== 'admin')
+        return enviar(res,403,{erro:'Use o acesso de administrador no PC principal.'});
+      const resultado = corpo.acao === 'info' ? cofreMP.info() : await cofreMP.alterar(corpo.acao,corpo.token);
+      return enviar(res,resultado.erro ? 400 : 200,resultado);
+    }
     if (rota.startsWith('/api/loja/peliculas/')) {
       try { return enviar(res,200,peliculas(rota.split('/').at(-1),corpo,operador)); }
       catch (e) { if (e.status === 422) return enviar(res,422,{erro:e.message}); throw e; }

@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE = 'zoom-pdv-interface-offline-18';
+const CACHE = 'zoom-pdv-interface-offline-19';
 const INTERFACE = new Set([
   '/app.css', '/app.js', '/idioma-en.js', '/idioma.js', '/microscopio.js', '/reparos.js',
   '/reparos-iphone.js', '/custo-estoque.js', '/resultado-loja.js', '/crediario-loja.js',

@@ -5037,6 +5037,60 @@ ACT.relPrint = () => {
 };
 
 // ===================== CONFIGURAÇÕES =====================
+function painelMP() {
+  const t=osTexto;
+  const local=srv.on && srv.local && ['127.0.0.1','localhost'].includes(location.hostname);
+  return `<section class="card mt" id="cfg-mp"><h3>Mercado Pago · Pix</h3>
+    ${local ? `<p class="muted" id="mp-status" role="status">${t('Consultando configuração…','Checking settings…')}</p>
+    <div id="mp-controles" hidden>
+      <p class="muted small">${t('Cole o Access Token da aplicação. A validação consulta o Mercado Pago sem criar cobrança. Confira o ambiente no painel do Mercado Pago.','Paste the application Access Token. Validation makes no charge. Check the environment in Mercado Pago.')}</p>
+      <label class="field mt">Access Token<input id="mp-token" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="420" placeholder="${t('Cole a credencial aqui','Paste credential here')}"></label>
+      <div class="row-flex mt" style="flex-wrap:wrap">
+        <button type="button" class="btn" data-act="mpChave" data-op="validar">${t('Validar','Validate')}</button>
+        <button type="button" class="btn primary" data-act="mpChave" data-op="salvar">${t('Salvar e ativar','Save and enable')}</button>
+        <button type="button" class="btn link-danger" style="display:none" hidden data-act="mpChave" data-op="remover">${t('Remover chave','Remove key')}</button>
+      </div>
+      <p class="small muted mt">${t('A chave fica protegida pelo Windows neste PC, fora do banco da loja.','Windows protects the key on this PC, outside the store database.')}</p>
+    </div>` : `<p class="muted">${t('Para configurar, abra o Zoom PDV no PC principal da loja.','Open Zoom PDV on the main store PC to configure.')}</p>`}
+  </section>`;
+}
+async function configurarMP(op='info') {
+  const box=$('#cfg-mp'), campo=$('#mp-token'), status=$('#mp-status'), t=osTexto;
+  if (!campo || !isAdmin() || box.dataset.busy) return;
+  const token=op==='salvar'||op==='validar' ? campo.value.trim() : '';
+  if (['salvar','validar'].includes(op) && !token) return campo.focus();
+  if (op==='salvar' && !confirm(t('Confirma que a chave é de PRODUÇÃO da sua loja? Isso ativa o Pix no caixa e substitui a chave salva.','Confirm this is your store’s PRODUCTION key. This enables Pix and replaces the stored key.'))) return;
+  if (op==='remover' && !confirm(t('Remover a chave salva? Se houver uma variável de ambiente, ela voltará a ser usada.','Remove the saved key? The environment key will be used if set.'))) return;
+  box.dataset.busy='1';
+  campo.disabled=true;
+  const botoes=box.querySelectorAll('button');
+  botoes.forEach(b=>b.disabled=true);
+  status.textContent=t('Verificando…','Checking…');
+  try {
+    const r=await operarLoja('pix/credencial',{acao:op,token});
+    if (!r.disponivel) {
+      status.textContent=t('Use a variável de ambiente ZOOM_MP_ACCESS_TOKEN no servidor.','Set ZOOM_MP_ACCESS_TOKEN on the server.');
+      return;
+    }
+    box.querySelector('#mp-controles').hidden=false;
+    const remover=box.querySelector('[data-op=remover]');
+    remover.hidden=!r.salva;
+    remover.style.display=r.salva?'':'none';
+    const estado=r.falhou ? t('Não foi possível abrir a chave salva.','Stored key unavailable.') :
+      r.salva ? t('Pix ativo · chave protegida no PC','Pix enabled · key protected on PC') :
+      r.ambiente ? t('Pix ativo pela variável de ambiente','Pix enabled via environment') : t('Pix integrado desativado','Integrated Pix disabled');
+    status.textContent=(op==='validar'?t('Chave aceita e Pix disponível. Nada foi salvo. ','Key accepted, Pix available. Nothing saved. '):'')+estado;
+  } catch(e) {
+    status.textContent=e.message || t('Falha na consulta.','Check failed.');
+  } finally {
+    if (op!=='validar') campo.value='';
+    campo.disabled=false;
+    botoes.forEach(b=>b.disabled=false);
+    delete box.dataset.busy;
+  }
+}
+ACT.mpChave=el=>configurarMP(el.dataset.op);
+
 VIEWS.config = {
   title: 'Configurações', admin: true, render() {
     const C = state.config, L = C.loja;
@@ -5061,6 +5115,7 @@ VIEWS.config = {
         ${srv.on && !controleAtivo() ? `<p class="muted">${traduzirTextoHtml("Permissões desligadas. Troque o PIN inicial e ative o controle por função.")}</p>` : ''}
         ${srv.on ? ("<button class=\"btn sm mt\" data-act=\"permissoesAbrir\">" + traduzirTextoHtml("Permissões por função") + "</button>") : ''}</div>
       ${srv.on && srv.local ? ("<div class=\"card mt\" id=\"cfg-protecao\"><h3>" + traduzirTextoHtml("Segurança dos dados") + "</h3><p class=\"muted\">" + traduzirTextoHtml("Carregando…") + "</p></div>") : ''}
+      ${painelMP()}
       <form class="card mt" id="cfg-pix" data-form="pix"><h3>Pix</h3><p class="muted">${traduzirTextoHtml("Com a chave cadastrada, a tela de pagamento mostra um QR code com o valor da venda. O dinheiro cai direto na sua conta, sem taxa e sem precisar de internet no PDV.")}</p>
         <div class="form-grid">${sel(traduzirTexto("Tipo de chave"), 'tipo', PIX_TIPOS, (C.pix || {}).tipo || 'cpf', 'c5')}${fld(traduzirTexto("Chave Pix"), 'chave', (C.pix || {}).chave, 'c7', 'autocomplete="off"')}
         ${fld(traduzirTexto("Nome de quem recebe (como no banco)"), 'nome', (C.pix || {}).nome || L.nome, 'c8', 'maxlength="25"')}${fld(traduzirTexto("Cidade"), 'cidade', (C.pix || {}).cidade || String(L.cidade || '').split(/[-/,]/)[0].trim(), 'c4', 'maxlength="15"')}</div>
@@ -5092,6 +5147,7 @@ VIEWS.config = {
     </div></div>`;
   },
   async mount() {
+    configurarMP();
     protCarregar();
     const el = $('#cfg-banco'); if (!el) return;
     try {

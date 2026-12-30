@@ -82,7 +82,9 @@ O código do Atende IA está em `atende-ia/`. Ele é um módulo separado e os se
 
 ### 💠 Pix com confirmação pelo Mercado Pago
 
-Configure a variável `ZOOM_MP_ACCESS_TOKEN` no ambiente do **servidor** e reinicie o Zoom PDV. Guarde a credencial no perfil da máquina que roda o servidor. No pagamento, escolha **Pix → Gerar cobrança Pix**. O servidor consulta o Mercado Pago e libera o vínculo à venda quando a confirmação, o valor e a referência conferem. As cobranças ainda sem venda podem ser recuperadas em **Cobranças pendentes** ao abrir novamente o carrinho correspondente.
+No Windows, abra **Configurações → Mercado Pago · Pix** como administrador no PC servidor. Cole o Access Token e clique em **Validar**. A consulta verifica a disponibilidade do Pix sem criar uma cobrança. Confirme a conta e o ambiente de produção no painel do Mercado Pago antes de usar **Salvar e ativar**. A chave fica protegida pelo Windows (DPAPI) para o usuário do servidor, fora do banco. Ao trocar de computador, configure novamente. **Remover chave** volta a usar a variável de ambiente se ela estiver configurada.
+
+Como alternativa ou no Linux, configure a variável `ZOOM_MP_ACCESS_TOKEN` no ambiente do **servidor** e reinicie o Zoom PDV. Guarde a credencial no perfil da máquina que roda o servidor. No pagamento, escolha **Pix → Gerar cobrança Pix**. O servidor consulta o Mercado Pago e libera o vínculo à venda quando a confirmação, o valor e a referência conferem. As cobranças ainda sem venda podem ser recuperadas em **Cobranças pendentes** ao abrir novamente o carrinho correspondente.
 
 Sem integração configurada, o caixa pode usar a chave Pix manual. A confirmação automática requer internet e uma conta habilitada no Mercado Pago. [Documentação do Pix no Mercado Pago](https://www.mercadopago.com.br/developers/pt/docs/checkout-api-payments/integration-configuration/integrate-pix)
 
