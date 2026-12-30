@@ -1839,7 +1839,7 @@ async function payPixAtualizar() {
 }
 function desenharPix() {
   const b = $('#pix-box'), campo = $('#pay-valor');
-  if (campo) campo.readOnly = Boolean(pay.pix.cobranca && pay.pix.modo !== 'manual');
+  if (campo) campo.readOnly = Boolean(pay.pix.gerando || pay.pix.cobranca && pay.pix.modo !== 'manual');
   if (b && campo) b.innerHTML = payPixHTML(parseMoney(campo.value || '0'));
 }
 IN.payPixValor = () => desenharPix();
@@ -5050,6 +5050,7 @@ function painelMP() {
         <button type="button" class="btn primary" data-act="mpChave" data-op="salvar">${t('Salvar e ativar','Save and enable')}</button>
         <button type="button" class="btn link-danger" style="display:none" hidden data-act="mpChave" data-op="remover">${t('Remover chave','Remove key')}</button>
       </div>
+      <div id="mp-qr" class="mt"></div>
       <p class="small muted mt">${t('A chave fica protegida pelo Windows neste PC, fora do banco da loja.','Windows protects the key on this PC, outside the store database.')}</p>
     </div>` : `<p class="muted">${t('Para configurar, abra o Zoom PDV no PC principal da loja.','Open Zoom PDV on the main store PC to configure.')}</p>`}
   </section>`;
@@ -5076,6 +5077,9 @@ async function configurarMP(op='info') {
     const remover=box.querySelector('[data-op=remover]');
     remover.hidden=!r.salva;
     remover.style.display=r.salva?'':'none';
+    box.querySelector('#mp-qr').innerHTML=!r.ativo?'':`<b>QR presencial</b>
+      <p class="muted small">${r.caixaQR?'Ativo · '+esc(r.caixaQR)+' · Sem pedir e-mail ou CPF no balcão.':'Vincule um caixa para gerar o QR sem pedir e-mail ou CPF.'}</p>
+      ${r.fixoQR?'':r.caixaQR?'<button type="button" class="btn sm" data-act="mpCaixas" data-op="desligarQR">Desativar QR presencial</button>':'<button type="button" class="btn sm" data-act="mpCaixas" data-op="listarQR">Buscar caixas do Mercado Pago</button><div class="row-flex mt" id="mp-lista-qr"></div>'}`;
     const estado=r.falhou ? t('Não foi possível abrir a chave salva.','Stored key unavailable.') :
       r.salva ? t('Pix ativo · chave protegida no PC','Pix enabled · key protected on PC') :
       r.ambiente ? t('Pix ativo pela variável de ambiente','Pix enabled via environment') : t('Pix integrado desativado','Integrated Pix disabled');
@@ -5089,6 +5093,27 @@ async function configurarMP(op='info') {
     delete box.dataset.busy;
   }
 }
+ACT.mpCaixas=async el=>{
+  if (el.disabled) return;
+  const acao=el.dataset.op;
+  if (acao==='criarQR' && !confirm('Criar um caixa integrado chamado Zoom PDV na loja da conta Mercado Pago e ativar o QR presencial? O caixa avulso será preservado.')) return;
+  if (acao==='desligarQR' && !confirm('Voltar ao Pix com dados do pagador? O caixa no Mercado Pago será mantido.')) return;
+  el.disabled=true;
+  try {
+    const r=await operarLoja('pix/credencial',{acao,id:el.dataset.id});
+    if (acao==='listarQR') {
+      const lista=$('#mp-lista-qr');
+      if(!lista) return;
+      lista.innerHTML=r.caixas.map(c=>`<button type="button" class="btn sm" data-act="mpCaixas" data-op="vincularQR" data-id="${esc(c.id)}">Usar ${esc(c.nome)} · ${esc(c.id)}</button>`).join('') ||
+        (r.criar ? '<button type="button" class="btn primary" data-act="mpCaixas" data-op="criarQR">Criar caixa Zoom PDV e ativar</button>' : '<p>Cadastre um caixa integrado com identificador externo na sua loja Mercado Pago.</p>');
+    } else {
+      await configurarMP();
+      toast(acao==='desligarQR'?'QR presencial desativado':'QR presencial ativado','ok');
+    }
+  } catch(e) { toast(e.message,'warn'); }
+  finally { el.disabled=false; }
+};
+
 ACT.mpChave=el=>configurarMP(el.dataset.op);
 
 VIEWS.config = {
@@ -6196,12 +6221,12 @@ function dgLaudoHTML(d) {
 // modo byte, correção de erro nível M, versões 1 a 10
 function qrMatriz(texto) {
   const dados = [...new TextEncoder().encode(texto)];
-  const ECC = [0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26], BLOCOS = [0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5];
+  const ECC = [0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26], BLOCOS = [0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16];
   const rawMod = v => { let r = (16 * v + 128) * v + 64; if (v >= 2) { const n = Math.floor(v / 7) + 2; r -= (25 * n - 10) * n - 55; if (v >= 7) r -= 36; } return r; };
   const capDados = v => Math.floor(rawMod(v) / 8) - ECC[v] * BLOCOS[v];
   let ver = 1;
-  for (; ver <= 10; ver++) if (4 + (ver < 10 ? 8 : 16) + dados.length * 8 <= capDados(ver) * 8) break;
-  if (ver > 10) throw new Error('Texto grande demais para o QR');
+  for (; ver < ECC.length; ver++) if (4 + (ver < 10 ? 8 : 16) + dados.length * 8 <= capDados(ver) * 8) break;
+  if (ver >= ECC.length) throw new Error('Texto grande demais para o QR');
   // bits
   const bits = []; const put = (val, n) => { for (let i = n - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
   put(4, 4); put(dados.length, ver < 10 ? 8 : 16); dados.forEach(b => put(b, 8));

@@ -567,6 +567,7 @@ FORMS.politicaOperadores = async f => {
 };
 
 const PIX_ROTULOS = {
+  conferir: 'Confira o pagamento no Mercado Pago. Pix não confirmado. Não cobre novamente.',
   criando: 'Aguardando resposta da criação', pending: 'Aguardando pagamento', in_process: 'Em processamento',
   approved: 'Pagamento confirmado pelo Mercado Pago', rejected: 'Pagamento recusado', cancelled: 'Cobrança cancelada',
   refunded: 'Pagamento estornado', charged_back: 'Pagamento contestado', authorized: 'Em autorização', in_mediation: 'Em análise',
@@ -574,15 +575,17 @@ const PIX_ROTULOS = {
 function pixIntegradoHTML(valor) {
   const c = pay.pix.cobranca;
   const final = c && ['rejected', 'cancelled', 'refunded', 'charged_back'].includes(c.status);
-  const qr = c?.imagem ? `<img width="164" height="164" alt="QR Code Pix do Mercado Pago" src="data:image/png;base64,${esc(c.imagem)}">`
-    : c?.codigo ? qrSVG(c.codigo, 164) : '';
+  const qr = c?.presencial && c.status!=='pending' ? '' : c?.imagem ? `<img width="164" height="164" alt="QR Code Pix do Mercado Pago" src="data:image/png;base64,${esc(c.imagem)}">`
+    : c?.codigo ? qrSVG(c.codigo, c.presencial ? 240 : 164) : '';
   return `<div class="pix-box" role="status"><div>
     <b>${traduzirTextoHtml("Pix pelo Mercado Pago")}</b>
+    ${pay.pix.config.presencial ? '<p>QR presencial · Escolha Pix no aplicativo do banco.</p>' : ''}
+    ${c?.presencial && !c.codigo && c.status==='pending' ? '<p>O Mercado Pago não retornou QR Pix legível. Confira a cobrança antes de tentar novamente.</p>' : ''}
     ${c ? `<p>${esc(PIX_ROTULOS[c.status] || c.status)} · ${brl(c.valor)}</p>
       ${c.status !== 'approved' && !final ? qr : ''}
-      ${c.status !== 'approved' && !final && c.codigo ? `<button class="btn sm" data-act="pixCopiar" data-c="${esc(c.codigo)}">${traduzirTextoHtml("Copiar código Pix")}</button>` : ''}`
+      ${c.status !== 'approved' && !final && qr && c.codigo ? `<button class="btn sm" data-act="pixCopiar" data-c="${esc(c.codigo)}">${traduzirTextoHtml("Copiar código Pix")}</button>` : ''}`
       : `<p>Crie uma cobrança de ${brl(valor)} para confirmar o recebimento.</p>
-      <button class="btn sm primary" data-act="pixGerar" ${valor > 0 ? '' : 'disabled'}>${traduzirTextoHtml("Gerar cobrança Pix")}</button>`}
+      <button class="btn sm primary" data-act="pixGerar" ${valor>0 && !pay.pix.gerando ? '' : 'disabled'}>${pay.pix.gerando ? 'Gerando QR…' : traduzirTextoHtml("Gerar cobrança Pix")}</button>`}
     ${pay.pix.erro ? `<p class="neg">${esc(pay.pix.erro)}</p>` : ''}
     <button class="btn sm" data-act="pixCobrancas">${traduzirTextoHtml("Cobranças pendentes")}</button>
     ${!c || final ? ("<button class=\"btn sm\" data-act=\"pixManual\">" + traduzirTextoHtml("Usar Pix manual") + "</button>") : ''}
@@ -600,12 +603,29 @@ ACT.pixManual = () => {
   desenharPix();
 };
 ACT.pixNovaTentativa = () => { pay.pix = { config: pay.pix.config }; desenharPix(); };
-ACT.pixGerar = () => {
+ACT.pixGerar = async () => {
   const campo = $('#pay-valor');
   if (!campo || pay.pix.cobranca || !pay.pix.config?.integrado) return;
   const id = pay.pix.cria?.id || idOperacao();
   const valor = pay.pix.cria?.valor || parseMoney(campo.value);
   if (!valor) return toast(traduzirTexto("Informe o valor do Pix."), 'warn');
+  if (pay.pix.config.presencial) {
+    const atual=pay.pix;
+    if (atual.gerando) return;
+    atual.gerando=true;
+    atual.cria={id,valor};
+    atual.erro='';
+    desenharPix();
+    try {
+      const c=await operarLoja('pix/criar',{id,valor,presencial:true,checkoutId:pdv.checkoutId,...dadosCarrinhoPix()});
+      if (atual!==pay.pix) return;
+      atual.cobranca=c;
+      atual.modo='integrado';
+      campo.value=moneyIn(c.valor);
+    } catch(e) { atual.erro=e.message; }
+    finally { atual.gerando=false; if (atual===pay.pix) desenharPix(); }
+    return;
+  }
   openModal({ title: traduzirTexto("Gerar cobrança no Mercado Pago"), size: 'sm', html: `<form data-form="pixIntegrado" data-id="${id}" data-valor="${valor}"><div class="modal-b">
     <p>${traduzirTextoHtml("Valor da cobrança")} <b>${brl(valor)}</b>${traduzirTextoHtml(". Os dados do pagador serão enviados ao Mercado Pago.")}</p>
     ${fld(traduzirTexto("E-mail do pagador"), 'email', '', 'c12', 'type="email" required maxlength="250" autocomplete="off" autofocus')}

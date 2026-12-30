@@ -263,9 +263,19 @@ const permissoes = require('./permissoes-loja');
 const controle = permissoes.criarControle();
 const pixIntegrado = require('./pix-integrado');
 const cofreMP = require('./mp-cofre').criarCofre(DADOS);
+function arquivoCaixa(token) {
+  return path.join(DADOS,'mp-caixa-'+crypto.createHash('sha256').update(token).digest('hex').slice(0,24)+'.txt');
+}
+function caixaPresencial() {
+  let id=process.env.ZOOM_MP_POS_ID;
+  if (!id) {
+    try { id=fs.readFileSync(arquivoCaixa(cofreMP.token()),'utf8').trim(); } catch { return ''; }
+  }
+  return /^[A-Za-z0-9]{1,40}$/.test(id) ? id : '';
+}
 const mercadoPago = () => {
   const credencial = cofreMP.token();
-  return credencial ? pixIntegrado.adaptadorMercadoPago(credencial) : null;
+  return credencial ? pixIntegrado.adaptadorMercadoPago(credencial,globalThis.fetch,caixaPresencial()) : null;
 };
 const servicoPix = pixIntegrado.criarServicoPix({ estado: () => db.state, salvar: salvarEstado, integracao: mercadoPago });
 const gestaoEstoque = require('./gestao-estoque');
@@ -311,7 +321,23 @@ async function apiOperacoesLoja(req, res, rota) {
     if (rota === '/api/loja/pix/credencial') {
       if (!ehLocal(req) || req.headers.forwarded || req.headers.origin !== 'http://' + req.headers.host || operador.papel !== 'admin')
         return enviar(res,403,{erro:'Use o acesso de administrador no PC principal.'});
+      if (['listarQR','vincularQR','criarQR','desligarQR'].includes(corpo.acao)) {
+        const token=cofreMP.token();
+        if (!token || process.env.ZOOM_MP_POS_ID) return enviar(res,409,{erro:'Confira a configuração do servidor.'});
+        const arquivo=arquivoCaixa(token);
+        if (corpo.acao==='desligarQR') fs.rmSync(arquivo,{force:true});
+        else {
+          const r=await pixIntegrado.caixaBalcao(token,corpo.acao,corpo.id);
+          if (corpo.acao==='listarQR') return enviar(res,200,r);
+          if (token!==cofreMP.token()) return enviar(res,409,{erro:'A conta mudou. Confira a configuração.'});
+          const tmp=arquivo+'.'+crypto.randomUUID();
+          fs.writeFileSync(tmp,r.id,{flag:'wx',mode:0o600});
+          fs.renameSync(tmp,arquivo);
+        }
+        return enviar(res,200,{ok:true});
+      }
       const resultado = corpo.acao === 'info' ? cofreMP.info() : await cofreMP.alterar(corpo.acao,corpo.token);
+      if (!resultado.erro) Object.assign(resultado,{caixaQR:caixaPresencial(),fixoQR:!!process.env.ZOOM_MP_POS_ID});
       return enviar(res,resultado.erro ? 400 : 200,resultado);
     }
     if (rota.startsWith('/api/loja/peliculas/')) {
@@ -597,7 +623,7 @@ async function api(req, res, rota) {
 
   if (rota === '/api/pix-config' && req.method === 'GET') {
     const config = db.state?.config;
-    return enviar(res, 200, { pix: config?.pix || {}, loja: { nome: config?.loja?.nome, cidade: config?.loja?.cidade }, integrado: Boolean(mercadoPago()) });
+    return enviar(res, 200, { pix: config?.pix || {}, loja: { nome: config?.loja?.nome, cidade: config?.loja?.cidade }, integrado: Boolean(mercadoPago()), presencial: Boolean(caixaPresencial()) });
   }
   if (rota === '/api/rev' && req.method === 'GET') return enviar(res, 200, { rev: db.rev });
   if (rota === '/api/estado' && req.method === 'GET') {
