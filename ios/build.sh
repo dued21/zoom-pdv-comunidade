@@ -9,7 +9,7 @@ xcrun --sdk iphoneos swiftc -swift-version 5 -O -parse-as-library -sdk "$sdk" -t
 cp ios/Info.plist "$app/"
 plutil -lint "$app/Info.plist"
 xcrun swift ios/Icon.swift "$app"
-lipo -verify_arch arm64 "$app/ZoomPDV"
+lipo "$app/ZoomPDV" -verify_arch arm64
 cd build
 /usr/bin/ditto -c -k --keepParent Payload ZoomPDV.ipa
 unzip -t ZoomPDV.ipa
