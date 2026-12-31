@@ -22,3 +22,9 @@ stage-*/
 *.dll
 servidor.json
 estado.json*
+/iphone-server/config.json
+/iphone-server/push.json*
+*.p8
+*.mobileprovision
+*.p12
+/build/

@@ -1,0 +1,23 @@
+<!doctype html><html lang="pt-BR"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="apple-touch-icon" href="/iphone.png"><link rel="manifest" href="/manifest.webmanifest">
+<title>Zoom PDV</title>
+<style>
+*{box-sizing:border-box}body{background:#11141c;color:#f6f8ff;font:16px/1.5 system-ui;margin:0;min-height:100dvh;display:grid;place-items:center}
+main{width:min(88vw,370px)}p{color:#b6bfd3}h1{margin-bottom:0}input,button{border-radius:15px;padding:16px;width:100%;font:inherit;border:1px solid #39435e;background:#1c2230;color:white;margin:8px 0}button{background:#2862e9;border:none;font-weight:600}img{border-radius:18px}output{color:#ffb892}
+</style><main><img src="/iphone.png" width="68" alt=""><h1>Zoom PDV</h1>
+<p>Vincule este iPhone com o PIN do administrador da loja.</p>
+<form><input type="password" inputmode="numeric" pattern="[0-9]{4,12}" autocomplete="off" placeholder="PIN do administrador" required><button>Vincular iPhone</button></form>
+<output role="alert"></output><p>Para usar pelo Safari, toque em Compartilhar e selecione Adicionar à Tela de Início. Abra o ícone para ativar os avisos em Sincronização.</p></main>
+<script>
+document.querySelector('form').onsubmit=async e=>{
+ e.preventDefault();
+ const input=document.querySelector('input'),out=document.querySelector('output');
+ try{
+ const r=await fetch('/iphone/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:input.value})});
+ input.value='';
+ if(r.ok)location.replace('/');
+ else out.textContent=r.status===429?'Aguarde cinco minutos antes de tentar novamente.':'Confira o PIN do administrador.';
+ }catch{out.textContent='Confira o Tailscale e o PC principal.'}
+}
+</script></html>
