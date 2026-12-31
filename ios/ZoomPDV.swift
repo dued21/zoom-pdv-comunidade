@@ -92,7 +92,7 @@ struct Home: View {
                 }
             } else {
                 VStack(spacing:20) {
-                    Image(systemName:"storefront.fill").font(.system(size:48)).foregroundStyle(.blue)
+                    Image(systemName:"bag.fill").font(.system(size:48)).foregroundStyle(.blue)
                     Text("Zoom PDV").font(.largeTitle.bold())
                     if !unlocked {
                         Button("Desbloquear",action:unlock).buttonStyle(.borderedProminent)
@@ -132,7 +132,7 @@ struct StoreView: UIViewRepresentable {
             else {message="Confira o vínculo e a configuração APNs do servidor. Você também pode ativar os avisos pelo Safari."}
         }
     }
-    final class Delegate:NSObject,WKNavigationDelegate {
+    @MainActor final class Delegate:NSObject,WKNavigationDelegate {
         let store:StoreView
         var busy=false
         init(_ store:StoreView){self.store=store}
