@@ -507,7 +507,7 @@ function srvLer(versao) {
 }
 async function operarLoja(rota, dados = {}, atualizar = false) {
   if (!srv.on || !user) throw new Error('Entre no servidor da loja.');
-  if (!['autorizar', 'pix/listar', 'pix/status', 'preco-minimo'].includes(rota)) {
+  if (!['ajuda', 'autorizar', 'pix/listar', 'pix/status', 'preco-minimo'].includes(rota)) {
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await persist(); }
     for (let i = 0; i < 25 && (srv.pendente || srv.enviando); i++) {
       await new Promise(resolve => setTimeout(resolve, 120));
@@ -516,7 +516,7 @@ async function operarLoja(rota, dados = {}, atualizar = false) {
   }
   const r = await api('/api/loja/' + rota, { method: 'POST', body: JSON.stringify({
     ...dados, bancoId: srv.bancoId, operadorId: user.id, pinOperador: controleAtivo() ? undefined : String(user.pin),
-  }), signal: AbortSignal.timeout(rota.startsWith('peliculas/') ? 90000 : 15000) });
+  }), signal: AbortSignal.timeout(rota==='ajuda' ? 97000 : rota.startsWith('peliculas/') ? 90000 : 15000) });
   const resposta = await r.json();
   if (!r.ok) {
     const erro = new Error(resposta.erro || 'Não foi possível concluir a operação.');
@@ -1169,6 +1169,7 @@ VIEWS.microscopio = { title: 'Microscópio', render: microscopio.render, mount: 
 VIEWS.reparos = { title: 'Central de reparos', render: reparos.render, mount: reparos.montar };
 VIEWS['reparos-iphone'] = { title: 'Acervo iPhone', render: reparosIphone.render, mount: reparosIphone.montar };
 function updateSaveInd() {
+  window.zoomAjuda?.();
   if (typeof atualizarPainelSincronizacao === 'function') atualizarPainelSincronizacao();
   const movel = $('.sync-movel');
   if (movel) {

@@ -1,11 +1,11 @@
 'use strict';
 
-const CACHE = 'zoom-pdv-interface-offline-20';
+const CACHE = 'zoom-pdv-interface-offline-23';
 const INTERFACE = new Set([
   '/app.css', '/app.js', '/idioma-en.js', '/idioma.js', '/microscopio.js', '/reparos.js',
   '/reparos-iphone.js', '/custo-estoque.js', '/resultado-loja.js', '/crediario-loja.js',
   '/capinhas.js', '/peliculas.js', '/peliculas-exportar.js', '/peliculas-ui.js',
-  '/gestao-ui.js', '/balcao-ui.js', '/icone.svg', '/manifest.webmanifest',
+  '/ajuda.js', '/gestao-ui.js', '/balcao-ui.js', '/icone.svg', '/manifest.webmanifest',
 ]);
 const raiz = new URL('/', self.location.origin).href;
 const principal = new Set(['/', '/index.html']);

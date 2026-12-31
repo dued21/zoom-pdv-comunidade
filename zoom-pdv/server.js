@@ -22,6 +22,7 @@ const ESTATICOS = {
   '/idioma.js': ['idioma.js', 'text/javascript; charset=utf-8'],
   '/custo-estoque.js': ['custo-estoque.js', 'text/javascript; charset=utf-8'],
   '/resultado-loja.js': ['resultado-loja.js', 'text/javascript; charset=utf-8'],
+  '/ajuda.js': ['ajuda.js', 'text/javascript; charset=utf-8'],
   '/gestao-ui.js': ['gestao-ui.js', 'text/javascript; charset=utf-8'],
   '/peliculas.js': ['peliculas.js','text/javascript; charset=utf-8'],
   '/capinhas.js': ['capinhas.js','text/javascript; charset=utf-8'],
@@ -318,6 +319,12 @@ async function apiOperacoesLoja(req, res, rota) {
     const gerenciado = permissoes.ativa(db.state);
     const operador = gerenciado ? controle.sessao(db.state, sessao, aparelho) :
       permissoes.encontrarOperador(db.state, corpo.operadorId, corpo.pinOperador ?? corpo.pin);
+    if (rota === '/api/loja/ajuda') {
+      if (process.env.ZOOM_CHAT_CODEX !== '1') return enviar(res,503,{erro:'O responsável precisa ativar ZOOM_CHAT_CODEX no servidor.'});
+      if (!operador || !['admin','vendedor','tecnico'].includes(operador.papel)) return enviar(res,403,{erro:'Entre no PDV.'});
+      try { return enviar(res,200,{texto:await require('./chat.cjs')(corpo.pergunta)}); }
+      catch(e){return enviar(res,503,{erro:e.message});}
+    }
     if (rota === '/api/loja/pix/credencial') {
       if (!ehLocal(req) || req.headers.forwarded || req.headers.origin !== 'http://' + req.headers.host || operador.papel !== 'admin')
         return enviar(res,403,{erro:'Use o acesso de administrador no PC principal.'});

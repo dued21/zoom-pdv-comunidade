@@ -116,3 +116,11 @@ O build Windows usa o Node.js x64 ativo, o compilador C# do .NET Framework e o I
 ## 📄 Licença e créditos
 
 O código do Zoom PDV Comunidade segue a [licença MIT](LICENSE). O mapa de identificadores de iPhone usa o [DeviceKit](https://github.com/devicekit/DeviceKit) sob a [licença MIT do DeviceKit](licenses/DeviceKit.txt). O runtime incluído no instalador segue as [licenças do Node.js](licenses/Node.txt). Os links de reparo apontam para seus fornecedores e mantenedores.
+
+### Assistente flutuante opcional
+
+No Windows, instale o Codex CLI e faça login no perfil que executa o servidor. Defina `ZOOM_CHAT_CODEX=1` no ambiente do servidor antes de iniciá-lo. A versão comunitária mantém a integração desligada por padrão. Se ativar, operadores autenticados poderão consumir a cota da conta do servidor. Avise a equipe antes de usar.
+
+O botão IA abre uma conversa de orientação. Arraste o botão ou o cabeçalho para mover. O servidor chama uma ferramenta MCP privada por entrada e saída padrão. O texto digitado e parte da troca anterior são enviados ao Codex. Nunca envie chaves, senhas ou dados de clientes. Limpar remove a conversa da interface local. A ferramenta não recebe o banco de dados e não tem operações de venda ou edição.
+
+Se aparecer o aviso de conexão, mantenha a aba aberta, confira o aplicativo local e a rede e clique em **Tentar sincronizar**. Antes de repetir uma operação, confira o histórico.
