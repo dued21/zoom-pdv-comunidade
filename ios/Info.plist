@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.zoompdv.comunidade.iphone</string>
+<key>CFBundleName</key><string>ZoomPDV</string>
+<key>CFBundleDisplayName</key><string>Zoom PDV</string>
+<key>CFBundleExecutable</key><string>ZoomPDV</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>MinimumOSVersion</key><string>16.4</string>
+<key>UIDeviceFamily</key><array><integer>1</integer></array>
+<key>LSRequiresIPhoneOS</key><true/>
+<key>UILaunchScreen</key><dict/>
+<key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>Icon60</string></array></dict></dict>
+<key>NSFaceIDUsageDescription</key><string>Desbloquear o painel da loja.</string>
+<key>NSCameraUsageDescription</key><string>Registrar fotos no PDV.</string>
+<key>NSPhotoLibraryUsageDescription</key><string>Selecionar fotos para o cadastro.</string>
+<key>NSMicrophoneUsageDescription</key><string>Gravar áudio durante o diagnóstico.</string>
+</dict></plist>
